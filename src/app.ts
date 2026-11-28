@@ -103,7 +103,7 @@ export interface Page {
    * index -> image id). Only valid while that full frame is imageIds[0].
    */
   shown?: { raster: Raster; base: number; patches: Map<number, number> };
-  /** Its changes last cost about a full frame (a video playing): frames painted since. */
+  /** Its changes last cost about a full frame (a video playing, scrolling): frames painted since. */
   costly?: { frames: number };
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
@@ -2045,13 +2045,16 @@ export class App {
     const r = g.content;
     if (r.cols < 1 || r.rows < 1) return false;
     if (this.placeholders) return this.paintPlaceholders(page, r, done);
-    // Decoded (to compare with the next) only when it fits the cell grid exactly: patches need that.
-    // While changes cost about a full frame (a video), only one frame in four is kept to compare
-    // the next with (patches are tried again then): decoding and encoding every one slows the frame rate.
-    const size = pngSize(page.lastFrame);
+    // Patches need a frame that fits the cell grid exactly. It's decoded now only to compare with what
+    // the pane shows; a frame that goes whole is decoded once the terminal has taken it (and the browser
+    // has its ack), to compare the next with. While changes cost about a full frame (a video, scrolling),
+    // only one frame in eight is kept for that (patches are tried again on the next): decoding every one
+    // slows the frame rate.
+    const frame = page.lastFrame;
+    const size = pngSize(frame);
     const fits = size?.w === r.cols * this.cellW && size?.h === r.rows * this.cellH;
-    const probe = !page.costly || page.costly.frames++ % 4 === 0;
-    const raster = fits && (probe || page.shown) ? decodePng(Buffer.from(page.lastFrame, "base64")) : null;
+    const probe = !page.costly || page.costly.frames++ % 8 === 0;
+    const raster = fits && page.shown ? decodePng(Buffer.from(frame, "base64")) : null;
     const patches = this.paintChanges(page, r, raster);
     if (patches !== null) {
       // Nothing changed (a screenshot's frame, say): nothing to send.
@@ -2063,10 +2066,21 @@ export class App {
     // New picture placed first, old one (and the patches over it) deleted after, in one synchronized update.
     const replaces = page.imageIds[0] ?? null;
     this.staleImages.push(...page.imageIds.slice(1));
-    out(this.sync(drawImage(page.lastFrame, id, replaces, r.row, r.col, r.cols, r.rows) + this.takeStale() + this.cursorSeq()), done);
+    page.shown = raster && probe ? { raster, base: id, patches: new Map() } : undefined;
+    const keep = fits && probe && !raster;
+    out(this.sync(drawImage(frame, id, replaces, r.row, r.col, r.cols, r.rows) + this.takeStale() + this.cursorSeq()), () => {
+      done?.();
+      if (!keep) return;
+      // After the browser has been asked for the next frame (that goes on in promise callbacks).
+      setImmediate(() => {
+        // Still this picture on screen (not hidden, redrawn or replaced meanwhile)?
+        if (page.shown || page.imageIds[0] !== id) return;
+        const decoded = decodePng(Buffer.from(frame, "base64"));
+        if (decoded) page.shown = { raster: decoded, base: id, patches: new Map() };
+      });
+    });
     page.imageIds = [id];
     page.placed = { ...r };
-    page.shown = raster && probe ? { raster, base: id, patches: new Map() } : undefined;
     return true;
   }
 
@@ -2093,7 +2107,10 @@ export class App {
     if (!tiles) return null;
     const total = tileCount(r.cols, r.rows, this.cellW, this.cellH);
     const fresh = tiles.filter((t) => !shown.patches.has(t.index)).length;
-    if (tiles.length > total / 2 || shown.patches.size + fresh > (total * 3) / 4) return null;
+    if (tiles.length > total / 2 || shown.patches.size + fresh > (total * 3) / 4) {
+      page.costly = { frames: 1 }; // (scrolling, a big video: likely so for the next frames too)
+      return null;
+    }
     // A patch only covers what's under it: where the new picture isn't opaque, the old one would show through.
     if (!tiles.every((t) => opaque(raster, t))) return null;
     // (Small pictures: worth compressing harder than a whole frame.) Given
