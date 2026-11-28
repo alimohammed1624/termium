@@ -37,6 +37,7 @@ import {
   transmitVirtual,
 } from "./terminal";
 import { decodePng, encodeRegion, type Raster } from "./png";
+import { changedTiles, opaque, pngSize, tileCount } from "./dirty";
 import { SELECT_POPUP } from "./select-popup";
 import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -96,6 +97,14 @@ export interface Page {
   phIds: number[];
   /** Where its image currently sits, so a stale placement can be redrawn. */
   placed: Rect | null;
+  /**
+   * What its pane shows (direct placement only): the frame's pixels, the
+   * full frame's image id, and the patch over each changed tile (tile
+   * index -> image id). Only valid while that full frame is imageIds[0].
+   */
+  shown?: { raster: Raster; base: number; patches: Map<number, number> };
+  /** Its changes last cost about a full frame (a video playing, scrolling): frames painted since. */
+  costly?: { frames: number };
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -1513,7 +1522,12 @@ export class App {
   /** Sends every visible page's picture again (the client's terminal may have lost them). */
   repaintVisible(): void {
     if (!this.attached || this.closingAll || this.covered()) return;
-    for (const page of this.geom.keys()) if (page.imageIds.length) this.paint(page);
+    for (const page of this.geom.keys()) {
+      if (!page.imageIds.length) continue;
+      // Whole pictures: patches over what the terminal may have lost would show nothing new.
+      page.shown = undefined;
+      this.paint(page);
+    }
   }
 
   /** The terminal went away: stop drawing and stop the screencasts until one attaches again. */
@@ -1873,6 +1887,7 @@ export class App {
       page.imageIds = [];
       page.placed = null;
     }
+    page.shown = undefined;
     this.releasePlaceholder(page);
   }
 
@@ -2035,14 +2050,102 @@ export class App {
     const r = g.content;
     if (r.cols < 1 || r.rows < 1) return false;
     if (this.placeholders) return this.paintPlaceholders(page, r, done);
-    const id = this.nextImage++;
-    if (this.nextImage > 0xfffffff0) this.nextImage = 1;
-    // New picture placed first, old one deleted after, in one synchronized update.
+    // Patches need a frame that fits the cell grid exactly. It's decoded now only to compare with what
+    // the pane shows; a frame that goes whole is decoded once the terminal has taken it (and the browser
+    // has its ack), to compare the next with. While changes cost about a full frame (a video, scrolling),
+    // only one frame in eight is kept for that (patches are tried again on the next): decoding every one
+    // slows the frame rate.
+    const frame = page.lastFrame;
+    const size = pngSize(frame);
+    const fits = size?.w === r.cols * this.cellW && size?.h === r.rows * this.cellH;
+    const probe = !page.costly || page.costly.frames++ % 8 === 0;
+    const raster = fits && page.shown ? decodePng(Buffer.from(frame, "base64")) : null;
+    const patches = this.paintChanges(page, r, raster);
+    if (patches !== null) {
+      // Nothing changed (a screenshot's frame, say): nothing to send.
+      if (!patches && !this.staleImages.length) done?.();
+      else out(this.sync(patches + this.takeStale() + this.cursorSeq()), done);
+      return true;
+    }
+    const id = this.newImageId();
+    // New picture placed first, old one (and the patches over it) deleted after, in one synchronized update.
     const replaces = page.imageIds[0] ?? null;
-    out(this.sync(drawImage(page.lastFrame, id, replaces, r.row, r.col, r.cols, r.rows) + this.takeStale() + this.cursorSeq()), done);
+    this.staleImages.push(...page.imageIds.slice(1));
+    page.shown = raster && probe ? { raster, base: id, patches: new Map() } : undefined;
+    const keep = fits && probe && !raster;
+    out(this.sync(drawImage(frame, id, replaces, r.row, r.col, r.cols, r.rows) + this.takeStale() + this.cursorSeq()), () => {
+      done?.();
+      if (!keep) return;
+      // After the browser has been asked for the next frame (that goes on in promise callbacks).
+      setImmediate(() => {
+        // Still this picture on screen (not hidden, redrawn or replaced meanwhile)?
+        if (page.shown || page.imageIds[0] !== id) return;
+        const decoded = decodePng(Buffer.from(frame, "base64"));
+        if (decoded) page.shown = { raster: decoded, base: id, patches: new Map() };
+      });
+    });
     page.imageIds = [id];
     page.placed = { ...r };
     return true;
+  }
+
+  private newImageId(): number {
+    const id = this.nextImage++;
+    if (this.nextImage > 0xfffffff0) this.nextImage = 1;
+    return id;
+  }
+
+  /**
+   * Only what changed (issue #5): each tile of the frame that differs from
+   * what the pane shows goes as a small picture over the full frame, one
+   * per tile (replacing that tile's earlier one). Null when a full frame
+   * should go instead: nothing to compare with (another size or place, a
+   * pane redrawn), or so much changed (scrolling, a new page) that it costs
+   * about as much and the patches would pile up.
+   */
+  private paintChanges(page: Page, r: Rect, raster: Raster | null): string | null {
+    const shown = page.shown;
+    const p = page.placed;
+    if (!raster || !shown || shown.base !== page.imageIds[0]) return null;
+    if (!p || p.row !== r.row || p.col !== r.col || p.cols !== r.cols || p.rows !== r.rows) return null;
+    const tiles = changedTiles(shown.raster, raster, r.cols, r.rows, this.cellW, this.cellH);
+    if (!tiles) return null;
+    const total = tileCount(r.cols, r.rows, this.cellW, this.cellH);
+    const fresh = tiles.filter((t) => !shown.patches.has(t.index)).length;
+    if (tiles.length > total / 2 || shown.patches.size + fresh > (total * 3) / 4) {
+      page.costly = { frames: 1 }; // (scrolling, a big video: likely so for the next frames too)
+      return null;
+    }
+    // A patch only covers what's under it: where the new picture isn't opaque, the old one would show through.
+    if (!tiles.every((t) => opaque(raster, t))) return null;
+    // (Small pictures: worth compressing harder than a whole frame.) Given
+    // up as soon as they'd cost more than half of it.
+    const data: string[] = [];
+    let bytes = 0;
+    for (const t of tiles) {
+      data.push(encodeRegion(raster, t.x, t.y, t.w, t.h, 6).toString("base64"));
+      bytes += data[data.length - 1]!.length;
+      if (bytes > page.lastFrame!.length / 2) {
+        page.costly = { frames: 1 };
+        return null;
+      }
+    }
+    page.costly = undefined;
+    let s = "";
+    tiles.forEach((t, i) => {
+      const id = this.newImageId();
+      s += drawImage(data[i]!, id, null, r.row + t.row, r.col + t.col, t.cols, t.rows, 1);
+      const old = shown.patches.get(t.index);
+      if (old !== undefined) {
+        this.staleImages.push(old);
+        const k = page.imageIds.indexOf(old);
+        if (k > 0) page.imageIds.splice(k, 1);
+      }
+      shown.patches.set(t.index, id);
+      page.imageIds.push(id);
+    });
+    shown.raster = raster;
+    return s;
   }
 
   /**
