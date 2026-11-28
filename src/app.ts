@@ -1522,7 +1522,12 @@ export class App {
   /** Sends every visible page's picture again (the client's terminal may have lost them). */
   repaintVisible(): void {
     if (!this.attached || this.closingAll || this.covered()) return;
-    for (const page of this.geom.keys()) if (page.imageIds.length) this.paint(page);
+    for (const page of this.geom.keys()) {
+      if (!page.imageIds.length) continue;
+      // Whole pictures: patches over what the terminal may have lost would show nothing new.
+      page.shown = undefined;
+      this.paint(page);
+    }
   }
 
   /** The terminal went away: stop drawing and stop the screencasts until one attaches again. */
