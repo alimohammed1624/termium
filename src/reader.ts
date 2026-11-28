@@ -564,7 +564,11 @@ export function toMarkdown(a: Article): string {
     const mk = "mk" in b && b.mk ? (b.mk === "*" ? "- " : `${b.mk} `) : b.ind > 0 ? "  " : "";
     let text: string;
     if (b.k === "h") text = `${"#".repeat(b.lv ?? 2)} ${inline(b.c)}`;
-    else if (b.k === "pre") text = "```" + (b.lang ?? "") + "\n" + b.text + "\n```";
+    else if (b.k === "pre") {
+      // A fence longer than any run of backticks in the code, so none of it can close it.
+      const fence = "`".repeat(Math.max(3, ...(b.text.match(/`+/g) ?? []).map((r) => r.length + 1)));
+      text = fence + (b.lang ?? "") + "\n" + b.text + "\n" + fence;
+    }
     else if (b.k === "hr") text = "---";
     else text = inline(b.c);
     out.push(text.split("\n").map((l, i) => q + pad + (i === 0 ? mk : " ".repeat(mk.length)) + l).join("\n"));
@@ -592,6 +596,14 @@ export class ReaderView {
   private anchor: Position | null = null;
 
   constructor(public status: "loading" | "ready" = "loading") {}
+
+  /** A new document is on its way: nothing (no links either) until its article is read. */
+  loading(): void {
+    this.status = "loading";
+    this.article = null;
+    this.lay = null;
+    this.focus = -1;
+  }
 
   setArticle(a: Article, url: string, at: Position | null = null): void {
     this.article = a;
@@ -742,7 +754,7 @@ export class ReaderView {
           used += width(c.t);
         }
       } else if (i === 1) {
-        const msg = "Reading the article…";
+        const msg = fitTo("Reading the article…", Math.max(0, r.cols - left)).trimEnd();
         body = CSI + "2m" + msg;
         used = width(msg);
       }
@@ -826,8 +838,14 @@ interface PageState {
   doc: string;
   /** termium's isolated world in the current document. */
   world?: { seq: number; id: number };
-  /** The #fragment of the address (where to start reading). */
-  hash: string;
+  /**
+   * Where the next article read starts: the #fragment of the address ("":
+   * the top), or null for the remembered reading position (no fragment, or
+   * Back/Forward/reload, where a browser restores the scroll position too).
+   */
+  jump: string | null;
+  /** The navigation under way goes through history (or reloads). */
+  historyNav?: boolean;
   /** set() is reading the article (newDocument leaves it to it). */
   asking?: boolean;
   /** When the current document came (pages may fill their article in a while after). */
@@ -851,10 +869,6 @@ const hashOf = (url: string) => {
   }
 };
 
-/** Keys that scroll and leave select mode on. */
-const SCROLL_KEYS: Record<string, "line" | "page" | "end"> = {
-  arrowdown: "line", arrowup: "line", pagedown: "page", pageup: "page", home: "end", end: "end",
-};
 
 export class ReaderMode<P extends ReaderPage> {
   private state = new WeakMap<P, PageState>();
@@ -871,6 +885,10 @@ export class ReaderMode<P extends ReaderPage> {
       const page = host.page(sid);
       return page && frameId === page.targetId ? page : undefined;
     };
+    cdp.on("Page.frameStartedNavigating", (p, sid) => {
+      const page = main(sid, p.frameId);
+      if (page) this.st(page).historyNav = /^(history|reload|restore)/i.test(String(p.navigationType ?? ""));
+    });
     cdp.on("Page.frameNavigated", (p, sid) => {
       const page = main(sid, p.frame?.parentId ? null : p.frame?.id);
       // (The #fragment comes apart from the address, in urlFragment.)
@@ -884,17 +902,17 @@ export class ReaderMode<P extends ReaderPage> {
       if (noHash(url) !== this.st(page).doc) return this.newDocument(page, url, 800);
       // A jump within the page (a #fragment link): the reader follows.
       const s = this.st(page);
-      s.hash = hashOf(url);
+      s.jump = url.includes("#") ? hashOf(url) : null;
       if (s.view?.article) {
-        if (s.view.scrollToId(s.hash)) host.redraw(page);
-        s.hash = "";
+        if (s.jump !== null && s.view.scrollToId(s.jump)) host.redraw(page);
+        s.jump = null;
       }
     });
   }
 
   private st(page: P): PageState {
     let s = this.state.get(page);
-    if (!s) this.state.set(page, (s = { readable: false, seq: 0, view: null, doc: "", hash: "", since: 0 }));
+    if (!s) this.state.set(page, (s = { readable: false, seq: 0, view: null, doc: "", jump: null, since: 0 }));
     return s;
   }
 
@@ -933,14 +951,14 @@ export class ReaderMode<P extends ReaderPage> {
     const s = this.st(page);
     const seq = ++s.seq;
     s.doc = noHash(url);
-    s.hash = hashOf(url);
+    s.jump = url.includes("#") && !s.historyNav ? hashOf(url) : null;
+    s.historyNav = false;
     s.since = Date.now();
     const wasReadable = s.readable;
     s.readable = false;
     if (s.view) {
       this.remember(s.view);
-      s.view.status = "loading";
-      s.view.article = null;
+      s.view.loading();
       this.host.redraw(page);
     }
     if (wasReadable) this.host.chrome();
@@ -977,7 +995,7 @@ export class ReaderMode<P extends ReaderPage> {
 
   /**
    * Evaluates in termium's isolated world (the page's own scripts can't see
-   * or change it), else, or for `main`, in the page's.
+   * or change it); for `main` (readyState only), in the page's.
    */
   private async evaluate(page: P, expression: string, timeoutMs: number, main = false): Promise<unknown> {
     const sid = page.sessionId;
@@ -1024,6 +1042,9 @@ export class ReaderMode<P extends ReaderPage> {
    */
   private async read(page: P, seq: number, asked: boolean, until = Infinity): Promise<boolean | null> {
     const s = this.st(page);
+    // The view this is for: turned off (or off and on again) meanwhile, this read is over.
+    const view = s.view;
+    const current = () => s.seq === seq && !!view && s.view === view && this.host.isOpen(page);
     let article: Article | null = null;
     for (;;) {
       const left = until - Date.now();
@@ -1034,22 +1055,25 @@ export class ReaderMode<P extends ReaderPage> {
         if (until - Date.now() <= 0) return null;
         this.host.log(`reader: ${e}`);
       }
-      if (s.seq !== seq || !s.view || !this.host.isOpen(page)) return false;
+      if (!current()) return false;
       const late = s.since + LATE_MS - Date.now();
       if (article || late <= 0) break;
-      await Bun.sleep(Math.min(1500, late));
-      if (s.seq !== seq || !s.view || !this.host.isOpen(page)) return false;
+      const left2 = until - Date.now();
+      if (left2 <= 0) return null;
+      await Bun.sleep(Math.min(1500, late, left2));
+      if (!current()) return false;
     }
+    if (!view) return false;
     if (!article) {
       this.off(page);
       this.host.toast(asked ? "No article found on this page" : "Not an article: showing the page");
       return false;
     }
     const doc = s.doc || noHash(page.url);
-    s.view.setArticle(article, doc, this.positions.get(doc) ?? null);
+    view.setArticle(article, doc, this.positions.get(doc) ?? null);
     // An address with a #fragment starts there (once: coming back later, the reading position wins).
-    if (s.hash) s.view.scrollToId(s.hash);
-    s.hash = "";
+    if (s.jump !== null) view.scrollToId(s.jump);
+    s.jump = null;
     this.host.redraw(page);
     return true;
   }
@@ -1065,7 +1089,7 @@ export class ReaderMode<P extends ReaderPage> {
       return false;
     }
     if (s.view) return true;
-    s.view = new ReaderView("loading");
+    const view = (s.view = new ReaderView("loading"));
     this.host.shown(page, true);
     s.asking = true;
     try {
@@ -1074,7 +1098,7 @@ export class ReaderMode<P extends ReaderPage> {
       const end = Math.min(until, Date.now() + 20_000);
       let r: boolean | null = null;
       for (;;) {
-        if (s.view === null || !this.host.isOpen(page)) return false;
+        if (s.view !== view || !this.host.isOpen(page)) return false;
         if (Date.now() >= until) break;
         if (this.host.navigating(page) && Date.now() < end) {
           await Bun.sleep(100);
@@ -1082,16 +1106,17 @@ export class ReaderMode<P extends ReaderPage> {
         }
         const seq = s.seq;
         const same = await this.settled(page, seq, until);
-        if (s.view === null) return false;
+        if (s.view !== view) return false;
         if (Date.now() >= until) break;
         if (!same && s.seq !== seq && Date.now() < end) continue;
         r = await this.read(page, s.seq, true, until);
         break;
       }
-      if (r === null) this.off(page);
+      // Out of time: off, unless it was turned off (and maybe on again) meanwhile.
+      if (r === null && s.view === view) this.off(page);
       return r;
     } finally {
-      s.asking = false;
+      if (s.view === view || s.view === null) s.asking = false;
     }
   }
 
@@ -1138,14 +1163,11 @@ export class ReaderMode<P extends ReaderPage> {
   }
 
   /**
-   * A key while selecting: scroll keys scroll, s and Esc go back to reading
-   * (consumed), anything else ends select mode and goes on as usual.
-   * True if consumed.
+   * A key while selecting ends select mode: s and Esc just do that
+   * (consumed); any other key then goes on as usual. True if consumed.
    */
-  selectKey(combo: string, rect: Rect | undefined): boolean {
-    const page = this.selecting;
-    if (!page) return false;
-    if (SCROLL_KEYS[combo] && rect) return this.key(page, combo, rect);
+  selectKey(combo: string): boolean {
+    if (!this.selecting) return false;
     this.select(null);
     return combo === "s" || combo === "escape";
   }

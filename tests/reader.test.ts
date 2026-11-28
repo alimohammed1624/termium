@@ -112,6 +112,11 @@ test("toMarkdown", () => {
   expect(md).toContain("```js\nlet x = 1;\n\tindented();\n```");
 });
 
+test("toMarkdown fences code so backticks inside can't close it", () => {
+  const md = toMarkdown({ title: "", byline: "", site: "", blocks: [{ k: "pre", text: "a\n```\nb ````", ind: 0, q: 0 }] });
+  expect(md).toBe("`````\na\n```\nb ````\n`````\n");
+});
+
 describe("ReaderView", () => {
   const long: Article = {
     title: "Long",
@@ -243,6 +248,22 @@ describe("ReaderView", () => {
     expect(v.linkAt(rect, left + width("para 15 "), statusRow - 1)).toBeNull(); // para 14
     v.scroll(1);
     expect(v.linkAt(rect, left + width("para 15 "), statusRow - 1)).toBe("https://e.x/15");
+  });
+
+  test("a view waiting for a new article has no links, and stays inside a narrow pane", () => {
+    const v = new ReaderView();
+    v.setArticle(long, "u");
+    v.draw(rect, "h", false);
+    v.moveFocus(1);
+    expect(v.focusedHref()).not.toBeNull();
+    v.loading();
+    expect(v.focusedHref()).toBeNull();
+    expect(v.moveFocus(1)).toBe(false);
+    const narrow = { col: 5, row: 3, cols: 12, rows: 6 };
+    const out = v.draw(narrow, "hint", false);
+    for (const line of out.split(/\x1b\[\d+;\d+H/).slice(1)) {
+      expect(width(line.replace(/\x1b\[[0-9;]*m/g, ""))).toBeLessThanOrEqual(narrow.cols);
+    }
   });
 
   test("output has no stray controls beyond SGR, cursor moves and OSC 8", () => {

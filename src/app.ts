@@ -3057,7 +3057,7 @@ export class App {
 
     // Select mode in reader mode (the terminal selecting text): keys bring it back first.
     if (this.reader.selecting && this.mode === "normal" && !this.prompt &&
-        this.reader.selectKey(combo, this.geom.get(this.reader.selecting)?.content)) return;
+        this.reader.selectKey(combo)) return;
     if (this.mode === "update") return this.updateKey(ev, combo);
     if (this.mode === "help") {
       this.mode = "normal";
@@ -4006,7 +4006,8 @@ export class App {
   /** Turns reader mode on, off or over for a page: whether it's on now, and whether the page looks like an article. */
   async agentReader(page: Page, want: "on" | "off" | "toggle", until: number): Promise<{ on: boolean; readable: boolean } | null> {
     const on = await this.reader.set(page, want === "toggle" ? !this.reader.isOn(page) : want === "on", until);
-    return on === null ? null : { on, readable: this.reader.readable(page) };
+    // (Whether it's on now: the person may have turned it off, or on again, meanwhile.)
+    return on === null ? null : { on: this.reader.isOn(page), readable: this.reader.readable(page) };
   }
 
   /** Answers a page's JavaScript dialog (alert, confirm, prompt, "Leave this page?"). */

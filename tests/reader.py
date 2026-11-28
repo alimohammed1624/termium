@@ -230,6 +230,28 @@ try:
     else:
         check("the outside link is on screen", False, pane())
 
+    # Any key ends select mode (a scroll key too: it then scrolls).
+    t.key("g"); time.sleep(0.2)
+    t.key("s"); time.sleep(0.3)
+    raw_s = len(t.raw)
+    t.key("down"); time.sleep(0.3)
+    check("a scroll key ends select mode", b"\x1b[?1003h" in bytes(t.raw[raw_s:]) and "SELECT" not in t.line(t.rows), t.line(t.rows))
+
+    # Back to an address with a #fragment returns to where you were, not to the fragment.
+    t.key("g"); time.sleep(0.2)
+    row = next((r for r in range(3, t.rows) if "the last step" in t.line(r)), None)
+    if row is not None:
+        t.click_cell(t.line(row).index("the last step") + 3, row)
+        t.wait_for(lambda: "3. Read." in t.line(3), 5)
+        t.key("j"); t.key("j"); t.key("j"); time.sleep(0.4)
+        mid = t.line(3)
+        ctl("open", f"{BASE}/article-docs.html")
+        t.wait_text("Configuring the widget server", 15)
+        ctl("eval", "history.back()")
+        check("Back returns to the reading position, not the #fragment", t.wait_for(lambda: t.line(3) == mid, 15), (t.line(3), mid))
+    else:
+        check("the last-step link is on screen (for Back)", False, pane())
+
     # Select mode in a pane that closes: mouse reporting comes back.
     leader("v"); time.sleep(1.5)
     t.key("escape"); time.sleep(0.3)
@@ -270,6 +292,32 @@ try:
     # In reader mode, a page whose article comes late is read once it's there.
     ctl("open", f"{BASE}/article-late.html")
     check("a late article is read (reader mode stays on)", t.wait_text("An article that arrives late", 15) and "^B R: page" in t.line(t.rows), pane()[:300])
+
+    # While a late article is still coming, ctl reader keeps to a short --timeout (exit 4, left off).
+    ctl("reader", "off")
+    ctl("open", f"{BASE}/article-late.html?n=1")
+    t0 = time.time()
+    r = ctl("--timeout", "0.25", "reader", "on")
+    took = time.time() - t0
+    check("ctl --timeout 0.25 during a late read exits 4 in time", r.get("code") == 4 and took < 1.5, (r, round(took, 2)))
+    time.sleep(2.5)
+    check("...and reader mode stays off", "^B R: page" not in t.line(t.rows), t.line(t.rows))
+
+    # A timed-out ctl reader never turns off reader mode the person turned on again meanwhile.
+    ctl("reader", "off")
+    ctl("open", f"{BASE}/article-late.html?n=2")
+    env = dict(os.environ, XDG_RUNTIME_DIR=t.runtime_dir, TERMIUM_NO_UPDATE_CHECK="1")
+    t0 = time.time()
+    slow = subprocess.Popen(MAIN + ["ctl", "-s", SESSION, "--json", "--timeout", "0.6", "reader", "on"], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    time.sleep(0.3)
+    t.key("escape"); time.sleep(0.15)
+    leader("shift+r")
+    slow.wait(10)
+    took = time.time() - t0
+    # (Exit 0 if it saw the person's Esc end its request, 4 if its time ran out first: either way, in time.)
+    check("ctl --timeout 0.6 during a late read returns in time", slow.returncode in (0, 4) and took < 2.5, (slow.returncode, round(took, 2)))
+    check("...and the reader turned on again meanwhile stays on and reads", t.wait_text("An article that arrives late", 10) and "^B R: page" in t.line(t.rows), t.line(t.rows))
 
     # ctl reader keeps to its --timeout while the page is still on its way.
     r = ctl("reader", "off")
