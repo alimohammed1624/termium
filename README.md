@@ -1,10 +1,4 @@
-<p align="center">
-  <picture>
-    <source srcset="media/wordmark-dark.svg" media="(prefers-color-scheme: dark)">
-    <source srcset="media/wordmark-light.svg" media="(prefers-color-scheme: light)">
-    <img src="media/wordmark-light.svg" alt="termium" width="380">
-  </picture>
-</p>
+<h1 align="center">termium</h1>
 
 <p align="center">A Chromium (<a href="https://helium.computer">Helium</a>) browser in your terminal, rendered with the kitty graphics protocol.</p>
 
