@@ -64,7 +64,9 @@ your `PATH`). The binary bundles the Bun runtime, so Bun is not needed.
   [Ghostty](https://ghostty.org) is recommended.
 
 **Update:** `termium update`, or run the install command again (see
-[Updates](#updates)). **Uninstall:** delete the binary (`rm ~/.local/bin/termium`).
+[Updates](#updates)).
+
+**Uninstall:** delete the binary (`rm ~/.local/bin/termium`).
 
 <details>
 <summary><strong>Installer options and reading the script first</strong></summary>
@@ -329,7 +331,7 @@ termium --skill                # a SKILL.md that teaches an agent all this
 ```
 
 > [!WARNING]
-> The endpoint has no authentication: while a session runs, any program
+> The DevTools endpoint has no authentication: while a session runs, any program
 > on this machine that can reach `127.0.0.1` (another user's included) can
 > drive its browser and read its pages and cookies. Use a separate
 > session (`-s NAME`, its own profile) or `--incognito` for anything an
@@ -376,10 +378,6 @@ termium --skill                # a SKILL.md that teaches an agent all this
 
 Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 
-<table>
-<tr>
-<td valign="top" width="50%">
-
 | Key | Action |
 | --- | --- |
 | Ctrl+L, F6, Alt+D | edit the address (Enter goes, Esc cancels) |
@@ -389,9 +387,6 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | Alt+= / Alt+- / Alt+0 | zoom in / out / reset |
 | Ctrl+C | copy the selection to the clipboard |
 | Ctrl+Q | quit (works everywhere, even mid-prompt) |
-
-</td>
-<td valign="top" width="50%">
 
 | Ctrl+B then | Action |
 | --- | --- |
@@ -408,10 +403,6 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `d` | detach (the session keeps running; `termium attach` resumes) |
 | `U` | update termium, or restart the session into an installed update |
 | `q` / `?` | quit / show keys |
-
-</td>
-</tr>
-</table>
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
 `Ctrl+B` prefix still work, and Ctrl+W closes the tab as in Chrome; its own
