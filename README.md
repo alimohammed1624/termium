@@ -1,17 +1,147 @@
-# termium
+<p align="center">
+  <picture>
+    <source srcset="media/wordmark-dark.svg" media="(prefers-color-scheme: dark)">
+    <source srcset="media/wordmark-light.svg" media="(prefers-color-scheme: light)">
+    <img src="media/wordmark-light.svg" alt="termium" width="380">
+  </picture>
+</p>
 
-A Chromium browser in your terminal: termium drives a headless
-[Helium](https://helium.computer) (Chromium) over the DevTools protocol and
-draws the page with the kitty graphics protocol. Written in TypeScript for
-[Bun](https://bun.sh).
+<p align="center">A Chromium (<a href="https://helium.computer">Helium</a>) browser in your terminal, rendered with the kitty graphics protocol.</p>
 
-![termium in Ghostty: Wikipedia and Hacker News side by side](docs/screenshots/split.png)
+<p align="center">
+  <a href="https://github.com/alimohammed1624/termium/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/alimohammed1624/termium?style=flat-square"></a>
+  <a href="https://github.com/alimohammed1624/termium/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/alimohammed1624/termium/ci.yml?branch=main&style=flat-square&label=CI"></a>
+  <img alt="Platform: Linux | macOS" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-informational?style=flat-square">
+  <img alt="TypeScript on Bun" src="https://img.shields.io/badge/TypeScript-Bun-3178c6?style=flat-square">
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green?style=flat-square"></a>
+</p>
+
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#keys">Keys</a> ·
+  <a href="#agents">Agents</a> ·
+  <a href="docs/updates.md">Updates</a> ·
+  <a href="docs/development.md">Development</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/split.png" width="100%" alt="termium in Ghostty: Wikipedia and Hacker News side by side">
+</p>
+
+## What it is
+
+termium drives a headless [Helium](https://helium.computer) (Chromium) over
+the DevTools protocol and draws the page with the kitty graphics protocol.
+Written in TypeScript for [Bun](https://bun.sh).
 
 It is to [Carbonyl](https://github.com/fathyb/carbonyl) what
 [Browsh](https://www.brow.sh) is to Firefox, minus the fork: no Chromium
 build, just your installed Helium (so you get its patches, including the
 built-in content blocker) running headless. Pages are drawn as real images,
 not character art, so text is sharp and video, canvas and WebGL work.
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh | sh
+```
+
+The script picks the prebuilt binary for your machine — Linux x86_64 or
+aarch64 (glibc, or musl on Alpine and similar), macOS Intel or Apple
+silicon — from the latest
+[GitHub release](https://github.com/alimohammed1624/termium/releases),
+checks it against the release's `SHA256SUMS` and installs it to
+`~/.local/bin` without sudo (it tells you the line to add if that is not on
+your `PATH`). The binary bundles the Bun runtime, so Bun is not needed.
+
+**What termium needs at run time:**
+
+- [Helium](https://helium.computer) (or another Chromium-based browser)
+  installed.
+- A terminal that speaks the kitty graphics protocol.
+  [Ghostty](https://ghostty.org) is recommended.
+
+**Update:** `termium update`, or run the install command again (see
+[Updates](#updates)). **Uninstall:** delete the binary (`rm ~/.local/bin/termium`).
+
+<details>
+<summary><strong>Installer options and reading the script first</strong></summary>
+
+<br>
+
+| Variable | Effect |
+| --- | --- |
+| `TERMIUM_INSTALL_DIR=/some/dir` | install somewhere else |
+| `TERMIUM_VERSION=v0.1.0` | install a specific release instead of the latest |
+| `TERMIUM_TARGET=x86_64-apple-darwin` | pick the archive yourself (any target from the table below) |
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh | TERMIUM_INSTALL_DIR=~/bin sh
+```
+
+To read the script before running it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh -o install.sh
+less install.sh
+sh install.sh
+```
+
+</details>
+
+<details>
+<summary><strong>Release archives by hand</strong></summary>
+
+<br>
+
+Each release has these archives plus
+`SHA256SUMS`; each `termium-<target>.tar.gz` contains a `termium-<target>/`
+directory with the binary:
+
+| Archive | Platform |
+| --- | --- |
+| `termium-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 (glibc) |
+| `termium-aarch64-unknown-linux-gnu.tar.gz` | Linux aarch64 (glibc) |
+| `termium-x86_64-unknown-linux-musl.tar.gz` | Linux x86_64 (musl; needs `libstdc++`, `libgcc`) |
+| `termium-aarch64-unknown-linux-musl.tar.gz` | Linux aarch64 (musl; needs `libstdc++`, `libgcc`) |
+| `termium-x86_64-apple-darwin.tar.gz` | macOS Intel |
+| `termium-aarch64-apple-darwin.tar.gz` | macOS Apple silicon |
+
+```sh
+base=https://github.com/alimohammed1624/termium/releases/latest/download
+curl -fsSLO "$base/termium-aarch64-apple-darwin.tar.gz" -O "$base/SHA256SUMS"
+grep ' termium-aarch64-apple-darwin.tar.gz$' SHA256SUMS | shasum -a 256 -c
+tar xzf termium-aarch64-apple-darwin.tar.gz
+install -m 755 termium-aarch64-apple-darwin/termium ~/.local/bin/
+```
+
+On Linux, use `sha256sum -c` and the `-unknown-linux-gnu` archive name.
+
+</details>
+
+<details>
+<summary><strong>With Bun, or from source</strong></summary>
+
+<br>
+
+**With Bun:**
+
+```sh
+bun install -g github:alimohammed1624/termium
+```
+
+**From source:**
+
+```sh
+git clone https://github.com/alimohammed1624/termium && cd termium
+bun install
+bun src/main.ts                  # run it straight from source
+bun run build                    # standalone binary: dist/termium
+```
+
+</details>
 
 ## Features
 
@@ -42,14 +172,40 @@ not character art, so text is sharp and video, canvas and WebGL work.
   font size by default.
 - A persistent profile (logins survive restarts), or `--incognito`.
 
-| | |
-| --- | --- |
-| ![Browsing Wikipedia](docs/screenshots/browse.png) | ![A second space with two tabs](docs/screenshots/spaces.png) |
-| Browsing | Spaces in the sidebar, tabs on top |
-| ![Split view](docs/screenshots/split.png) | ![Key reference](docs/screenshots/help.png) |
-| Two panes in one tab | Ctrl+B ? shows every key |
-| ![termium in a tmux split](docs/screenshots/tmux-split.png) | ![Re-attached in another tmux window](docs/screenshots/tmux-reattach.png) |
-| In a tmux split | Detached, then attached from another tmux window |
+## Gallery
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/browse.png" width="100%" alt="Browsing Wikipedia">
+      <p align="center"><sub>Browsing</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/spaces.png" width="100%" alt="A second space with two tabs">
+      <p align="center"><sub>Spaces in the sidebar, tabs on top</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/tmux-split.png" width="100%" alt="termium in a tmux split">
+      <p align="center"><sub>In a tmux split</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/tmux-reattach.png" width="100%" alt="Re-attached in another tmux window">
+      <p align="center"><sub>Detached, then attached from another tmux window</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/help.png" width="100%" alt="Key reference">
+      <p align="center"><sub><code>Ctrl+B ?</code> shows every key</sub></p>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/screenshots/split.png" width="100%" alt="Split view">
+      <p align="center"><sub>Two panes in one tab</sub></p>
+    </td>
+  </tr>
+</table>
 
 ## Usage
 
@@ -60,11 +216,14 @@ termium --incognito             # throwaway profile, deleted when the session en
 termium --help
 ```
 
-Options: `--browser <path>` (default: Helium on `PATH`, or
-`$TERMIUM_BROWSER`), `--profile <dir>` (default
-`~/.local/share/termium/profile`, or `.../profiles/NAME` for a session
-started with `-s NAME`), `--incognito`, `--scale <n>` (device
-pixels per CSS pixel), `--search <url-with-%s>` (or `$TERMIUM_SEARCH`).
+| Option | Meaning |
+| --- | --- |
+| `--browser <path>` | default: Helium on `PATH`, or `$TERMIUM_BROWSER` |
+| `--profile <dir>` | default `~/.local/share/termium/profile`, or `.../profiles/NAME` for a session started with `-s NAME` |
+| `--incognito` | throwaway profile, deleted when the session ends |
+| `--scale <n>` | device pixels per CSS pixel |
+| `--search <url-with-%s>` | search URL (or `$TERMIUM_SEARCH`) |
+
 They apply when a session starts. `--no-update-check` turns off the
 [update check](#updates).
 
@@ -82,6 +241,11 @@ termium attach [name]    # attach to a running session
 termium ls               # list sessions (attached or detached, pages, profile)
 termium kill [name]      # end a session and its browser
 ```
+
+<details>
+<summary><strong>Detaching, takeover and session details</strong></summary>
+
+<br>
 
 - `Ctrl+B d` detaches: the terminal gets its shell back, the browser and
   every page keep running. Attaching again, from
@@ -103,6 +267,8 @@ termium kill [name]      # end a session and its browser
   by a session that was killed outright is removed by `termium ls`,
   `termium kill` or the next start.
 
+</details>
+
 ### tmux and herdr
 
 **tmux** (3.3 or later) passes termium's pictures on only if you allow it,
@@ -112,14 +278,7 @@ in `~/.tmux.conf`:
 set -g allow-passthrough on
 ```
 
-termium says so if it's off. The terminal running tmux must support the
-kitty graphics protocol (Ghostty, kitty, WezTerm). Inside tmux, pages are
-drawn with unicode placeholders, so they stay in their pane through splits,
-zoom and redraws, and pictures are handed to the terminal as temporary
-files (in `/dev/shm`) when it runs on the same machine. `allow-passthrough
-all` also keeps pictures current while the pane is in a hidden window;
-with `on`, a page that changed while hidden shows its old picture until it
-changes again.
+termium says so if it's off.
 
 **herdr** needs no setup: it draws termium's pictures itself. (The first
 time herdr runs it shows an introduction that takes the keyboard until you
@@ -128,6 +287,22 @@ dismiss it: Enter, then Esc.)
 tmux and herdr both use `Ctrl+B` as their prefix too: press it twice to
 reach termium (`Ctrl+B Ctrl+B d` detaches termium), or change one of the
 prefixes.
+
+<details>
+<summary><strong>More on tmux</strong></summary>
+
+<br>
+
+The terminal running tmux must support the
+kitty graphics protocol (Ghostty, kitty, WezTerm). Inside tmux, pages are
+drawn with unicode placeholders, so they stay in their pane through splits,
+zoom and redraws, and pictures are handed to the terminal as temporary
+files (in `/dev/shm`) when it runs on the same machine. `allow-passthrough
+all` also keeps pictures current while the pane is in a hidden window;
+with `on`, a page that changed while hidden shows its old picture until it
+changes again.
+
+</details>
 
 ### Agents
 
@@ -152,6 +327,18 @@ termium ctl -s agent text      # the page's text; also: shot, eval, key, scroll,
 termium devtools agent         # http://127.0.0.1:PORT for Puppeteer, Playwright, MCP
 termium --skill                # a SKILL.md that teaches an agent all this
 ```
+
+> [!WARNING]
+> The endpoint has no authentication: while a session runs, any program
+> on this machine that can reach `127.0.0.1` (another user's included) can
+> drive its browser and read its pages and cookies. Use a separate
+> session (`-s NAME`, its own profile) or `--incognito` for anything an
+> agent does if that matters to you.
+
+<details>
+<summary><strong><code>termium ctl</code>, <code>termium start</code>, the DevTools endpoint and <code>--skill</code></strong></summary>
+
+<br>
 
 - **`termium ctl`** speaks to the session over its socket (no terminal
   needed) and acts through the session's own DevTools connection:
@@ -178,19 +365,20 @@ termium --skill                # a SKILL.md that teaches an agent all this
   while they're connected (termium shows the page stretched to the pane,
   says so once, and maps the mouse to match) and termium's own comes back
   when they disconnect.
-- The endpoint has no authentication: while a session runs, any program
-  on this machine that can reach `127.0.0.1` (another user's included) can
-  drive its browser and read its pages and cookies. Use a separate
-  session (`-s NAME`, its own profile) or `--incognito` for anything an
-  agent does if that matters to you.
 - `termium --skill` prints a `SKILL.md` (with `name` and `description`
   frontmatter) covering all of this for an agent: save it as
   `~/.claude/skills/termium/SKILL.md` for Claude Code, or point any agent
   at it.
 
+</details>
+
 ### Keys
 
 Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
+
+<table>
+<tr>
+<td valign="top" width="50%">
 
 | Key | Action |
 | --- | --- |
@@ -201,7 +389,12 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | Alt+= / Alt+- / Alt+0 | zoom in / out / reset |
 | Ctrl+C | copy the selection to the clipboard |
 | Ctrl+Q | quit (works everywhere, even mid-prompt) |
-| **Ctrl+B then** | |
+
+</td>
+<td valign="top" width="50%">
+
+| Ctrl+B then | Action |
+| --- | --- |
 | `c`, `n` / `p`, `1`-`9`, `X` | new / next / previous / go to / close tab |
 | `v` / `-` | split right / down |
 | `h` `j` `k` `l` (or arrows) | focus the pane in that direction |
@@ -215,6 +408,10 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `d` | detach (the session keeps running; `termium attach` resumes) |
 | `U` | update termium, or restart the session into an installed update |
 | `q` / `?` | quit / show keys |
+
+</td>
+</tr>
+</table>
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
 `Ctrl+B` prefix still work, and Ctrl+W closes the tab as in Chrome; its own
@@ -232,98 +429,19 @@ termium check-update     # is there a newer release? (one line)
 termium update           # update to it (a release binary only)
 ```
 
-- **The check.** When a terminal attaches, the session asks GitHub for
-  termium's latest release in the background, after the UI is up:
-  `GET https://github.com/alimohammed1624/termium/releases/latest` (the tag
-  is read from the redirect, which is not followed), falling back to
-  `https://api.github.com/repos/alimohammed1624/termium/releases/latest`.
-  The request carries only a `termium/<version>` User-Agent. It never
-  delays anything: failures are silent (offline means no badge) and it
-  gives up after 3 s in all (both sources together), or as soon as the
-  terminal detaches (nothing is recorded then). The answer is cached (best
-  effort: if another termium holds the cache's lock, it isn't written) in
-  `~/.local/state/termium/update-check.json` (`$XDG_STATE_HOME`); a cached
-  newer release shows at once, then the check refreshes it (a failed check
-  keeps what was cached). Pre-releases are never offered.
-- **Once per session.** The session server owns the check, its cache and
-  the update box, so attaching, detaching and taking over don't repeat
-  them: it checks on the first attach and then at most once a day while a
-  terminal stays attached, never while detached, and offers each release
-  once in a session's life.
-- **What you see.** A newer release shows `↑ vX.Y.Z` at the right end of
-  the tab bar (just `↑` in a narrow terminal), and `Ctrl+B ?` shows the
-  upgrade command. It's offered once, as a notice at the right of the
-  address line, "termium X is available (you have Y) · Ctrl+B U", shown
-  while nothing else is open there (no dialog, address editing, help).
-  The notice never takes the keyboard: everything you type or paste goes
-  to the page as usual. To answer it, press `Ctrl+B U` or click the notice
-  or the badge: a box opens with `u` update now, `l` later (not offered
-  again in this session unless a newer release comes out; asked again when
-  the session restarts) and `s` skip this version (never offered again;
-  the badge stays; if another termium keeps the update cache locked for
-  10 s, it holds for this session only, and termium says so). Only those letters act: `Esc` closes the box, and
-  any other key (Enter and Space included) closes it and goes on to the
-  page. A terminal that attaches or takes over always starts typing into
-  the page: an open box, help or address editing is closed. Any other key closes the box and goes on as usual, and
-  a paste closes it and reaches the page.
-- **Updating.** `u` (or `termium update` from a shell) downloads this
-  platform's archive and `SHA256SUMS` from the release, checks the
-  archive's SHA-256, checks that it holds a native executable for this
-  machine (ELF or Mach-O, right CPU, about the right size; nothing else is
-  ever run), runs the new binary's `--version` and renames it over
-  the running binary (symlinks resolved; written beside it first, so the
-  old one is never half-replaced). On any failure nothing changes and
-  termium shows the `install.sh` command to update by hand. termium
-  refuses to update itself when it runs from source (`bun src/main.ts`, or
-  a `bun install -g` install: use `git pull` or `bun install -g` again),
-  when there is no prebuilt binary for the platform, or when it can't
-  write to the binary's folder.
-- **Restarting.** A running session keeps running the old version until
-  it restarts. After `u`, the box offers `r`: restart now. The session
-  closes its browser and starts again from the binary the update replaced
-  (the session's own, whichever termium the attached terminal runs) in the
-  same terminal, with its spaces, tabs, splits and zoom: pages reload from
-  their addresses, logins survive in the profile (not with
-  `--incognito`), anything typed into a page and not saved is lost, so if
-  a page may have unsaved changes (or a download is running) termium asks
-  first, as `Ctrl+Q` does. `l` leaves it for later (`Ctrl+B U` offers it
-  again; the badge shows `↻ vX.Y.Z`). After `termium update` from a shell, the next attach
-  (from the new binary) offers the same restart, as a notice, and the
-  restart runs that newer binary whichever terminal presses `r` (once it's
-  checked to still be there and report that version; if not, there's no
-  restart and termium says so). If a
-  restart fails to start the session, its spaces and tabs are kept: the
-  next `termium` (or `termium -s NAME`) within 10 minutes starts it with
-  the profile and options it had and reopens them; started with any other
-  launch option (another `--profile`, `--scale`, …), the snapshot is kept
-  and termium says so. It's removed only once every page in it reopened;
-  otherwise it's kept and termium says so. Two updates at once
-  (two sessions, or a shell) take turns, and never replace a newer
-  termium with an older one.
-- **Older copies.** A terminal whose termium is older than the session's
-  (another copy was updated) is told so when it detaches.
-- **Sessions of older termiums.** A session started by termium 0.2.0 (before
-  an update) can't restart itself or keep its pages across a restart: when
-  a newer termium attaches to it, it says so in the shell and asks, once
-  per session, whether to restart it now (its pages close; logins stay in
-  the profile), and reminds you how when you detach (not with the
-  opt-outs below). A session started by
-  a termium whose session protocol differs can't be attached; termium says
-  so and how to end it (`termium kill NAME`).
-- **Turning it off.** `--no-update-check`, `TERMIUM_NO_UPDATE_CHECK=1`,
-  or a set `CI` variable (empty, `0` and `false` don't count) turn off the
-  check and all update news (badge, notice, box, the question about older
-  sessions) for that terminal, even
-  when it takes over a session another terminal had them in. termium has no config
-  file, so there's no config option. `termium ls`, `kill`, `--version`
-  and `--help` never go online. `termium check-update` checks on demand
-  (ignoring the opt-outs and refreshing the cache) and exits 0 when up to
-  date, 100 when a newer release is available and 1 when it could not
-  check; `termium update` exits 0 when updated or already up to date and
-  1 on failure (always with the `install.sh` command to update by hand);
-  both exit 2 on bad usage.
+When a terminal attaches, the session checks GitHub for a newer release in
+the background; a newer one shows as `↑ vX.Y.Z` at the right end of the
+tab bar, and `Ctrl+B U` offers to update. `--no-update-check`, `TERMIUM_NO_UPDATE_CHECK=1` or a
+set `CI` variable turn it off. The full behaviour (what is requested, the
+cache, self-update, restarting a session into a new version, exit codes) is
+in **[docs/updates.md](docs/updates.md)**.
 
 ### Good to know
+
+<details>
+<summary><strong>First page load, profiles, logs, downloads and known limits</strong></summary>
+
+<br>
 
 - Helium holds network requests for a few seconds after it starts while its
   built-in content blocker loads, so the very first page can take a moment,
@@ -369,7 +487,14 @@ termium update           # update to it (a release binary only)
 - The page is a bitmap, so termium needs a graphics-capable terminal. It
   checks on startup and says so if yours is not.
 
+</details>
+
 ## How it works
+
+<details>
+<summary><strong>Client, session server and the DevTools protocol</strong></summary>
+
+<br>
 
 `termium` is a thin client: it sets up the terminal, works out what it
 supports, parses its input and draws what it is sent. The session server
@@ -392,115 +517,7 @@ terminal has taken them, so the frame rate adapts to the terminal. Input
 arrives through the kitty keyboard protocol and SGR-pixel mouse reports and
 goes back as `Input.dispatchKeyEvent` / `Input.dispatchMouseEvent`.
 
-## Install
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh | sh
-```
-
-The script picks the prebuilt binary for your machine — Linux x86_64 or
-aarch64 (glibc, or musl on Alpine and similar), macOS Intel or Apple
-silicon — from the latest
-[GitHub release](https://github.com/alimohammed1624/termium/releases),
-checks it against the release's `SHA256SUMS` and installs it to
-`~/.local/bin` without sudo (it tells you the line to add if that is not on
-your `PATH`). The binary bundles the Bun runtime, so Bun is not needed.
-Options:
-
-- `TERMIUM_INSTALL_DIR=/some/dir` — install somewhere else.
-- `TERMIUM_VERSION=v0.1.0` — install a specific release instead of the latest.
-- `TERMIUM_TARGET=x86_64-apple-darwin` — pick the archive yourself (any
-  target from the table below).
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh | TERMIUM_INSTALL_DIR=~/bin sh
-```
-
-To read the script before running it:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/alimohammed1624/termium/main/install.sh -o install.sh
-less install.sh
-sh install.sh
-```
-
-**What termium needs at run time:**
-
-- [Helium](https://helium.computer) (or another Chromium-based browser)
-  installed.
-- A terminal that speaks the kitty graphics protocol.
-  [Ghostty](https://ghostty.org) is recommended.
-
-**Update:** `termium update`, or run the install command again (see
-[Updates](#updates)).
-
-**Uninstall:** delete the binary (`rm ~/.local/bin/termium`).
-
-**Release archives by hand.** Each release has these archives plus
-`SHA256SUMS`; each `termium-<target>.tar.gz` contains a `termium-<target>/`
-directory with the binary:
-
-| Archive | Platform |
-| --- | --- |
-| `termium-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 (glibc) |
-| `termium-aarch64-unknown-linux-gnu.tar.gz` | Linux aarch64 (glibc) |
-| `termium-x86_64-unknown-linux-musl.tar.gz` | Linux x86_64 (musl; needs `libstdc++`, `libgcc`) |
-| `termium-aarch64-unknown-linux-musl.tar.gz` | Linux aarch64 (musl; needs `libstdc++`, `libgcc`) |
-| `termium-x86_64-apple-darwin.tar.gz` | macOS Intel |
-| `termium-aarch64-apple-darwin.tar.gz` | macOS Apple silicon |
-
-```sh
-base=https://github.com/alimohammed1624/termium/releases/latest/download
-curl -fsSLO "$base/termium-aarch64-apple-darwin.tar.gz" -O "$base/SHA256SUMS"
-grep ' termium-aarch64-apple-darwin.tar.gz$' SHA256SUMS | shasum -a 256 -c
-tar xzf termium-aarch64-apple-darwin.tar.gz
-install -m 755 termium-aarch64-apple-darwin/termium ~/.local/bin/
-```
-
-On Linux, use `sha256sum -c` and the `-unknown-linux-gnu` archive name.
-
-**With Bun:**
-
-```sh
-bun install -g github:alimohammed1624/termium
-```
-
-**From source:**
-
-```sh
-git clone https://github.com/alimohammed1624/termium && cd termium
-bun install
-bun src/main.ts                  # run it straight from source
-bun run build                    # standalone binary: dist/termium
-```
-
-## Releasing
-
-Releases run on GitHub Actions (`.github/workflows/release.yml`). Bump
-`version` in `package.json`, add a `## [X.Y.Z]` CHANGELOG section (it
-becomes the release text), merge to `main`, then push a matching tag:
-
-```sh
-git tag -a v0.2.0 -m "termium v0.2.0" && git push origin v0.2.0
-```
-
-The workflow checks that the tag equals `v` + the `package.json` version
-and is on `main`, runs the typecheck and tests, cross-compiles every target
-on one Linux runner with `bun build --compile`, installs each platform's
-archive with `install.sh` on a matching runner (Linux x86_64 and aarch64,
-macOS, and Alpine for musl), and publishes the archives with `SHA256SUMS`.
-A tag with a `-suffix` (`v0.2.0-rc.1`) makes a pre-release. Running it by
-hand from the Actions tab is a dry run: everything except publishing, with
-the archives kept as the `dist` artifact.
-
-Asset names carry no version, so
-`https://github.com/alimohammed1624/termium/releases/latest/download/<asset>`
-always points at the newest release. `install.sh`, `scripts/release.sh`
-(via `TERMIUM_TARGETS` in `scripts/lib.sh`) and `release.yml` share the
-target list and archive layout; change them together.
-
-`scripts/release.sh vX.Y.Z` is the fallback when Actions is unavailable; see
-[Optional local tooling](#optional-local-tooling).
+</details>
 
 ## Development
 
@@ -512,85 +529,10 @@ bun test              # tests in tests/
 bun run build         # dist/termium for this machine
 ```
 
-End-to-end check against the real stack (real termium, real headless
-Helium, a local test page) in a pseudo-terminal that answers like Ghostty;
-it types, clicks, scrolls, splits, opens spaces and dialogs, and checks the
-page state through DevTools. Needs Helium and Python 3 with `pyte` and
-`Pillow`:
+End-to-end tests, CI, screenshots, the optional local tooling and the
+release process are in **[docs/development.md](docs/development.md)**.
 
-```sh
-python3 tests/e2e.py /tmp/termium-e2e    # screenshots land there
-python3 tests/lifecycle.py               # second instances, kill -9 recovery, bad terminals
-python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
-python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
-python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
-python3 tests/update.py                  # update check and self-update, with a fake GitHub
-```
-
-`tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
-if herdr is installed); it starts its own tmux server and herdr session
-and removes them. `tests/ghostty-flicker.py` is a manual check in a real
-Ghostty window (see its header): it captures the window over and over while
-browsing and counts frames where a page shows no picture.
-
-CI runs both against Google Chrome (runners have no Helium), alongside the
-type check, unit tests and builds.
-
-`scripts/screenshots.sh` regenerates `docs/screenshots/` from a real Ghostty
-window (KDE's Spectacle captures it; keep that window focused);
-`scripts/screenshots.sh tmux` takes the tmux ones.
-
-CI runs on GitHub Actions (`.github/workflows/ci.yml`) on every push to
-`main`, every pull request and by hand: `bun install --frozen-lockfile`,
-typecheck and tests on Linux and macOS, a `bun build --compile` of every
-release target (the Linux and macOS binaries must answer `--version`),
-shellcheck and actionlint. A new push to a pull request cancels its older
-runs. Both workflows pin the Bun version (`BUN_VERSION`), since the release
-binaries embed the runtime.
-
-### Optional local tooling
-
-Nothing below is required; it is a local pre-flight and a fallback for when
-GitHub Actions is unavailable.
-
-```sh
-scripts/ci.sh              # install, typecheck, tests, every target build, lints
-scripts/setup-hooks.sh     # opt in to the git hooks below, check tools
-```
-
-- `scripts/ci.sh` runs the CI checks on the committed `HEAD` (`--sha REV`
-  for another commit). `--quick` runs only install, typecheck and tests;
-  `--mac` also runs them (plus a native `bun-darwin-arm64` build and
-  `--version`) on a Mac over ssh, reported as skipped if the Mac is
-  offline. The log and result go to `.git/termium-ci/<sha>.log` and
-  `.status`.
-- Git hooks, off until you run `scripts/setup-hooks.sh` (it sets
-  `core.hooksPath=.githooks`; `git config --unset core.hooksPath` turns them
-  off again):
-  - `post-commit` runs `scripts/ci.sh --mac` in the background for every
-    commit on `main` and shows a desktop notification when it is done
-    (`notify-send` or D-Bus; if neither works, or on failure, the next hook
-    prints the result). `TERMIUM_SKIP_CI=1` skips it; `TERMIUM_CI_ARGS`
-    overrides the flags.
-  - `pre-push` refuses to push `main` if its local CI failed. If CI is
-    missing or still running, `TERMIUM_PREPUSH=wait` (default) waits for it
-    or runs it, `warn` pushes anyway, `block` refuses. `git push
-    --no-verify` bypasses it.
-- `scripts/release.sh vX.Y.Z` is the fallback release path: from a clean,
-  pushed `main` that has passed local CI, it cross-compiles every target
-  here, runs this machine's binary (and the Apple silicon one on the Mac,
-  if reachable) with `--version`, writes `dist/` with the same assets and
-  `SHA256SUMS` as the workflow, then tags, pushes the tag and runs
-  `gh release create`. `--dry-run` stops after `dist/`. The pushed tag also
-  starts the release workflow, which leaves the existing release alone.
-
-The local tools need Bun and `flock`; `ssh`, shellcheck, actionlint,
-`notify-send` and `gh` are optional (`gh` publishes releases). The Mac is
-the ssh host `TERMIUM_MAC_HOST` (default `mba`); it needs non-interactive
-ssh (`BatchMode`) and Bun (`scripts/setup-hooks.sh --mac` installs it for
-the user). It gets the exact commit via `git archive` over ssh and works in
-`~/.cache/termium-ci/`.
-
+---
 
 Release history: [CHANGELOG.md](CHANGELOG.md). License: MIT, see
 [LICENSE](LICENSE).
