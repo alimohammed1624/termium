@@ -48,6 +48,9 @@ Snapshot lines look like `- button "Sign in" [3:58@2] disabled`. An id is
 tab is focused, and the document it was taken from (DOC). Ids stay valid
 while the element exists in that document; once the tab (or a frame in
 it) loads a new document they're stale (exit 1): take a new snapshot.
+If a tab has crashed or hung, `open` puts a fresh tab in its place (a hung
+one after about 15 s) and prints the new tab's number: use that one from
+then on (after `--no-wait`, look in `tabs`).
 
 | Command | Does |
 | --- | --- |
@@ -58,7 +61,7 @@ it) loads a new document they're stale (exit 1): take a new snapshot.
 | `text [TAB]` | the page's readable text |
 | `click ID` / `click --xy X,Y` | click an element (or a point in CSS pixels); `--double`, `--right` |
 | `type ID TEXT [--append] [--submit]` | replace a field's text; on a `<select>`, choose that option |
-| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a` |
+| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a`, `shift+1` (types `!`), `+` |
 | `scroll [ID] up\|down\|left\|right [PX]` | scroll the page (or the area under an element) |
 | `shot [TAB] [-o FILE] [--full]` | save a PNG; prints its path (default: a temp file) |
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
