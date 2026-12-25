@@ -670,6 +670,16 @@ try:
     check("ls shows it detached", re.search(r"^bg\s+\d+\s+detached", r.stdout, re.M), r.stdout)
     time.sleep(31)
     check("it isn't ended for want of a terminal", server_pid("bg") is not None)
+    # --scale applies from the start, not once a terminal has attached; and another DevTools client leaves it as it was.
+    cli("start", "-s", "scaled", "--incognito", "--scale", "2", f"{BASE}/agent.html")
+    shape = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", session="scaled")
+    check("start --scale: pages have that pixel ratio without a terminal", shape() == [1280, 800, 2], shape())
+    ctl("open", f"{BASE}/agent.html?second", "--new-tab", session="scaled")
+    check("...new tabs too", shape() == [1280, 800, 2], shape())
+    held = ext("viewport", json.loads(cli("devtools", "scaled", "--json").stdout or "{}").get("browserURL", ""), "second", "800", "600", "1.5")
+    check("...and again once another DevTools client's own size is gone", held.stdout.strip() == "[800,600]"
+          and wait_until(lambda: shape() == [1280, 800, 2], 10), (held.stdout, held.stderr, shape()))
+    cli("kill", "-s", "scaled")
     # Typed and pasted text never reaches the debug log (TERMIUM_DEBUG traces DevTools traffic).
     dbg = Term(["bun", main, "-s", "dbg", "--incognito", f"{BASE}/agent.html"], cwd=ROOT, env=dict(ENV, TERMIUM_DEBUG="1"))
     dbg.wait_text("Agent fixture", 30); dbg.wait_idle(0.8, 10)
