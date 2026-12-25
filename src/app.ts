@@ -61,6 +61,10 @@ export interface Page {
   agentIds?: { gen: number; nodes: Set<number> };
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
+  /** The fresh page now in its place, once it crashed or hung (see recover). */
+  replacedBy?: Page;
+  /** That fresh page while it's on its way (its `placement.url` is where it will go). */
+  recovering?: { placement: { url?: string }; placed: Promise<Page | null> };
   /** An agent is closing it (see agentClose): "refused" once the page said it has unsaved changes. */
   agentClosing?: "yes" | "force" | "refused";
   /** Its browser context (another DevTools client's newContext() makes others). */
@@ -169,7 +173,7 @@ interface Space {
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
   | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string }
-  | { kind: "replace"; old: Page; url: string };
+  | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
   | { kind: "url"; edit: LineEdit; page: Page }
@@ -297,7 +301,7 @@ const letterKey = (k: string): KeyEvent => ({
 /** While a page is blocked on a JavaScript dialog, only these make sense. */
 const DIALOG_GLOBALS = new Set(["ctrl+t", "alt+=", "alt++", "alt+-", "alt+0"]);
 
-/** The viewport of a page opened while no terminal is attached (until one is). */
+/** The viewport of a page opened while no terminal is attached (until one is), at --scale if given (see detachedViewport). */
 const DETACHED_VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, screenWidth: 1920, screenHeight: 1080 };
 
 const MENU_STYLE: MenuStyle = {
@@ -407,6 +411,8 @@ export class App {
   private menu: Menu | null = null;
   /** The tab shown when the menu opened. */
   private menuTab: Tab | undefined;
+  /** The prompt under the menu when it opened. */
+  private menuPrompt: Prompt | null = null;
   /** The tab under the pointer (it shows its ×), or -1. */
   private tabHover = -1;
   /** First tab shown when the tab bar was scrolled by hand (wheel, ‹ ›); null: keep the active tab in view. */
@@ -676,9 +682,9 @@ export class App {
   }
 
   /** The person at the terminal is in the middle of something (address bar, a prompt, help, a key prefix...). */
-  /** The person has something open that takes their keys (address bar, a prompt, a dialog, help, the update box, a key prefix). */
+  /** The person has something open that takes their keys (address bar, a prompt, a dialog, a menu, help, the update box, a key prefix). */
   humanEditing(): boolean {
-    return this.attached && (this.mode !== "normal" || !!this.prompt);
+    return this.attached && (this.mode !== "normal" || !!this.prompt || !!this.menu);
   }
 
   /**
@@ -691,11 +697,13 @@ export class App {
     const own = !!dialogOf && this.prompt?.kind === "dialog" && this.prompt.page === dialogOf;
     const edited = own && !!dialogOf.dialog?.edit && !["", dialogOf.dialog.defaultPrompt].includes(dialogOf.dialog.edit.text);
     const prompt = this.prompt && (!own || edited);
-    return this.attached && (this.mode !== "normal" || !!prompt || Date.now() - this.lastKeyAt < 1500);
+    return this.attached && (this.mode !== "normal" || !!prompt || !!this.menu || Date.now() - this.lastKeyAt < 1500);
   }
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
   private lastKeyAt = 0;
+  /** The page that press or click went to; null if termium itself took it (address bar, a prompt, help). */
+  private lastInputPage: Page | null = null;
 
   /** A page address is termium's own placeholder for a blank page (not a real #termium-... fragment). */
   isPlaceholder(url: string): boolean {
@@ -966,12 +974,13 @@ export class App {
       const middle = Date.now() - this.lastMiddlePress < 1500;
       if (middle) this.lastMiddlePress = 0; // one middle click, one background tab
       // A popup from a page you aren't looking at doesn't take focus either.
-      // A page another DevTools client opens (no opener in termium) waits in the
-      // background while the person is busy (editing the address, a prompt or
-      // help, or typing a moment ago): their draft and keys stay where they are.
-      // Popups and links from pages keep opening in front, as ever (the
-      // person's own clicks and keys open those).
-      const background = middle || (!!opener && opener !== this.focused) || (!opener && this.humanBusy());
+      // A page another DevTools client opens waits in the background while the
+      // person is busy (editing the address, a prompt or help, or typing a
+      // moment ago): their draft and keys stay where they are. Popups and links
+      // from the page they're on open in front if they just clicked or typed in
+      // it (that's what opens those), or have nothing open to lose.
+      const theirs = !!opener && opener === this.lastInputPage && Date.now() - this.lastKeyAt < 1500;
+      const background = middle || (opener ? opener !== this.focused || (this.humanEditing() && !theirs) : this.humanBusy());
       placement = { kind: "tab", space, index, editUrl: false, background };
     }
 
@@ -989,7 +998,7 @@ export class App {
       this.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid),
       // No terminal to size it to (a session an agent started): a desktop-sized
       // page rather than the small headless window. A terminal attaching resizes it.
-      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", DETACHED_VIEWPORT, sid),
+      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", this.detachedViewport, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
 
     // Put it into the model before applying metrics so it gets the right size.
@@ -998,6 +1007,7 @@ export class App {
       const old = placement.old;
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
+      old.replacedBy = page;
       this.pages.delete(old.sessionId);
       this.byTarget.delete(old.targetId);
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
@@ -1036,11 +1046,10 @@ export class App {
     placed?.(page);
     await run();
     await setup;
-    const target = placement.kind === "replace" ? (placement.url === "about:blank" ? undefined : placement.url) : placement.url;
     // A new page stays on about:blank#termium-N (shown as an empty address)
     // until something navigates it; navigating it away here would race the
-    // user's first navigation.
-    if (target) this.navigate(page, target);
+    // user's first navigation. (One that came during the setup is newer: it stands.)
+    if (placement.url && page.navSeq === 0) this.navigate(page, placement.url);
     if (placement.kind !== "replace" && placement.editUrl && this.focused === page) this.openUrlPrompt(page, "");
     this.fullRedraw();
     this.onFirstPage?.();
@@ -1050,8 +1059,6 @@ export class App {
   private onGone(page: Page | undefined): void {
     if (!page) return;
     this.clearForeign(page);
-    // An open menu may be about this page or its tab or space (redrawn away below).
-    this.menu = null;
     this.phTiles.delete(page);
     if (this.hoverPage === page) this.hoverPage = null;
     this.pages.delete(page.sessionId);
@@ -1068,6 +1075,8 @@ export class App {
     const loc = this.locate(page);
     if (loc) {
       const { space, tab } = loc;
+      // An open menu may be about this page, its tab, or a space that goes with it (redrawn away below).
+      if (tab === this.menuTab || (leaves(tab.root).length === 1 && space.tabs.length === 1)) this.menu = null;
       const root = removeLeaf(tab.root, page);
       if (root) {
         tab.root = root;
@@ -1290,9 +1299,9 @@ export class App {
     }
   }
 
-  /** Crashed. (A hung renderer is found by `responsive`; a slow server is neither.) */
+  /** Crashed, or being replaced. (A hung renderer is found by `responsive`; a slow server is neither.) */
   private wedged(page: Page): boolean {
-    return page.crashed;
+    return page.crashed || !!page.recovering;
   }
 
   /** Whether the page's renderer answers at all (a hung one never does). */
@@ -1305,13 +1314,15 @@ export class App {
 
   /** Navigates; a crashed page, or one whose renderer is hung, is replaced by a fresh one. */
   private go(page: Page, url: string): void {
-    if (this.wedged(page)) return this.recover(page, url);
+    if (this.wedged(page)) return void this.recover(page, url);
     this.navigate(page, url);
     this.watchHang(page, page.navSeq, url);
   }
 
   private reload(page: Page, ignoreCache = false): void {
-    if (this.wedged(page)) return this.recover(page, page.url);
+    if (this.wedged(page)) return void this.recover(page, page.url);
+    // Blocked on a dialog, it would reload without asking about unsaved changes.
+    if (page.dialog) return;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -1340,20 +1351,32 @@ export class App {
       await Bun.sleep(2000);
       if (page.navSeq !== seq || page.dialog || !this.pages.has(page.sessionId)) return;
       if (await this.responsive(page, 3000)) return;
-      if (page.navSeq === seq && !page.dialog && this.pages.has(page.sessionId)) {
+      if (page.navSeq === seq && !page.dialog && !page.recovering && this.pages.has(page.sessionId)) {
         this.showToast("The page stopped responding; opened it again");
-        this.recover(page, url);
+        void this.recover(page, url);
       }
     }, 8000);
   }
 
   /**
    * A crashed page (especially one that crashed mid-navigation) may not
-   * come back from a reload, so it's replaced in place by a fresh page.
+   * come back from a reload, so it's replaced in place by a fresh page
+   * (null: it never came). Asked again meanwhile, that page goes to the
+   * newer address.
    */
-  private recover(page: Page, url: string): void {
-    const target = url && !url.includes(MARKER) ? url : "about:blank";
-    void this.createPage({ kind: "replace", old: page, url: target });
+  private recover(page: Page, url: string): Promise<Page | null> {
+    const target = this.isPlaceholder(url) ? undefined : url;
+    if (page.recovering) {
+      page.recovering.placement.url = target;
+      return page.recovering.placed;
+    }
+    const placement: Placement = { kind: "replace", old: page, url: target };
+    const placed = this.placePage(placement).then((p) => {
+      if (!p) page.recovering = undefined;
+      return p;
+    });
+    page.recovering = { placement, placed };
+    return placed;
   }
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */
@@ -1614,24 +1637,35 @@ export class App {
     for (const { page, ev } of this.syntheticDown.values()) {
       if (this.pages.has(page.sessionId)) this.domKey(page, { ...ev, event: "release" }, "keyup");
     }
+    this.releaseMouse();
+    this.drag = null;
+    this.hoverPage = null;
+    this.pageKeysDown.clear();
+    this.syntheticDown.clear();
+  }
+
+  /**
+   * Lets go of the mouse buttons held on a page (the terminal or the page's
+   * tab went away: their release won't come), telling the page. With
+   * `offPage` they're let go well off it, as outside a window: a drag ends,
+   * but a button or link pressed isn't clicked (unless it captures the pointer).
+   */
+  private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
     if (this.mouseButtons && at && this.pages.has(at.page.sessionId)) {
+      this.pendingMoves.delete(at.page);
       let buttons = this.mouseButtons;
       for (const [bit, name] of [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]] as const) {
         if (!(buttons & bit)) continue;
         buttons &= ~bit;
         this.cdp
-          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
+          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: offPage ? -100_000 : at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
           .catch(() => {});
       }
     }
     this.mousePressedAt = null;
     this.mouseCapture = null;
     this.mouseButtons = 0;
-    this.drag = null;
-    this.hoverPage = null;
-    this.pageKeysDown.clear();
-    this.syntheticDown.clear();
   }
 
   /** Drops input queued (before the app was ready) by a terminal that's gone. */
@@ -1656,6 +1690,10 @@ export class App {
   get dsf(): number {
     const base = this.opts.scale ?? Math.max(1, Math.round((this.cellH / 19) * 4) / 4);
     return Math.round(base * this.zoom * 100) / 100;
+  }
+
+  private get detachedViewport() {
+    return { ...DETACHED_VIEWPORT, deviceScaleFactor: this.opts.scale ?? DETACHED_VIEWPORT.deviceScaleFactor };
   }
 
   private mainCol(): number {
@@ -1702,6 +1740,8 @@ export class App {
       }
     }
     if (this.preview && !this.geom.has(this.preview.page)) this.preview = null;
+    // The page a button is held on isn't shown any more, so it wouldn't get the release either.
+    if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
@@ -1839,7 +1879,7 @@ export class App {
     const css = page.css;
     // (A background tab never shown yet has no size of its own: it gets one when shown.)
     if (!css && this.attached) return;
-    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : DETACHED_VIEWPORT;
+    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
     if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
@@ -1848,9 +1888,40 @@ export class App {
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */
@@ -2256,6 +2327,11 @@ export class App {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    // A question that comes up under a menu (a dialog, "Quit anyway?") is what to answer now: the menu goes.
+    if (this.menu && this.prompt && this.prompt !== this.menuPrompt) {
+      this.menu = null;
+      if (!this.redrawing) return this.fullRedraw();
+    }
     let s = "\x1b[?25l";
     this.clicks.clear();
     this.padHits = [];
@@ -2295,11 +2371,13 @@ export class App {
       else this.chromeAction("b");
     });
     line(2, " SPACES", base + "\x1b[2m");
-    this.spaceHits = [];
     let row = 3;
     const fits = Math.max(1, this.rows - 4);
     const keep = this.mode === "spaces" ? this.spaceCursor : this.activeSpace;
-    const firstSpace = Math.max(0, Math.min(keep - fits + 1, this.spaces.length - fits));
+    // (A space being dragged: the list stays put under the pointer.)
+    const top = this.reorder?.kind === "space" ? this.spaceHits[0]?.index ?? 0 : keep - fits + 1;
+    const firstSpace = Math.max(0, Math.min(top, this.spaces.length - fits));
+    this.spaceHits = [];
     this.spaces.forEach((space, i) => {
       if (i < firstSpace || row > this.rows - 2) return;
       const active = i === this.activeSpace;
@@ -2350,8 +2428,10 @@ export class App {
     const total = (from: number, to: number) => items.slice(from, to + 1).reduce((a, t) => a + width(t) + 1, 0);
     const markers = (from: number) => (from > 0 ? 1 : 0) + (active < items.length - 1 ? 1 : 0);
     while (first < active && total(first, active) + width(plus) + markers(first) > w) first++;
+    // A tab being dragged: the bar stays put under the pointer.
+    if (this.reorder?.kind === "tab") first = Math.max(0, Math.min(this.tabRange.first, items.length - 1));
     // Scrolled by hand (wheel, ‹ ›): that, whether or not the active tab is in view.
-    if (this.tabScroll !== null && this.tabScrollFor === this.tab) first = Math.max(0, Math.min(this.tabScroll, items.length - 1));
+    else if (this.tabScroll !== null && this.tabScrollFor === this.tab) first = Math.max(0, Math.min(this.tabScroll, items.length - 1));
     else this.tabScroll = null;
 
     let s = at(1, col) + bg(C.crust);
@@ -2430,27 +2510,39 @@ export class App {
     const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
 
     const prompt = this.prompt;
-    // Clickable answers at the right end of the line, each with its key.
-    const buttons = (list: [label: string, yes: boolean][]) => {
-      const texts = list.map(([label]) => ` ${label} `);
-      const bw = texts.reduce((a, t) => a + width(t) + 1, 0);
+    // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
+    const buttons = (list: [label: string, key: string, yes: boolean][], room: number, need: number) => {
+      const measure = (keys: boolean) => {
+        const texts = list.map(([label, key]) => (keys ? ` ${label}  ${key} ` : ` ${label} `));
+        return { texts, w: texts.reduce((a, t) => a + width(t) + 1, 0) };
+      };
+      const all = measure(true);
+      const { texts, w: bw } = room - all.w >= need ? all : measure(false);
+      let left = Math.max(0, room);
       return {
-        w: bw,
-        draw: (at0: number) => {
-          let x = at0;
+        w: Math.min(bw, left),
+        draw: (x: number) => {
           let out = "";
-          list.forEach(([, yes], i) => {
-            out += bg(C.yellow) + " " + bg(C.base) + fg(C.text) + BOLD + texts[i] + RESET;
-            this.clicks.add(2, x + 1, width(texts[i]!), (b) => b === 0 && this.answerPrompt(yes));
-            x += width(texts[i]!) + 1;
+          list.forEach(([, , yes], i) => {
+            if (left < 2) return; // (a very narrow line: what fits of them)
+            const text = truncate(texts[i]!, left - 1);
+            out += bg(C.yellow) + " " + bg(C.base) + fg(C.text) + BOLD + text + RESET;
+            this.clicks.add(2, x + 1, width(text), (b) => b === 0 && this.answerPrompt(yes));
+            x += width(text) + 1;
+            left -= width(text) + 1;
           });
           return out;
         },
       };
     };
     if (prompt && prompt.kind === "confirm") {
-      const b = buttons([["Yes  Enter", true], ["No  Esc", false]]);
-      const text = fit(` ⚠ ${prompt.message}`, Math.max(0, w - modeW - b.w));
+      const msg = ` ⚠ ${prompt.message}`;
+      const b = buttons([["Yes", "Enter", true], ["No", "Esc", false]], w - modeW, width(msg));
+      const room = Math.max(0, w - modeW - b.w);
+      // The question itself ("Quit anyway?") stays whole: the reason before it is cut.
+      const ask = /[^.]*\?$/.exec(msg)?.[0] ?? "";
+      const cut = room - width(ask);
+      const text = width(msg) <= room || cut < 6 ? fit(msg, room) : fit(truncate(msg.slice(0, -ask.length), cut) + ask, room);
       this.promptCursor = null;
       this.navHits = null;
       return s + bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + b.draw(col + width(text)) +
@@ -2462,24 +2554,29 @@ export class App {
         d?.type === "prompt" ? `${d.message} ` :
         d?.type === "beforeunload" ? "Leave this page?" :
         `${d?.message ?? ""}`;
-      const b = buttons(
-        d?.type === "beforeunload" ? [["Leave  Enter", true], ["Stay  Esc", false]] :
-        d?.type === "confirm" || d?.type === "prompt" ? [["OK  Enter", true], ["Cancel  Esc", false]] :
-        [["OK  Enter", true]],
-      );
-      const fieldW = w - modeW - 4 - b.w;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : Math.max(0, fieldW + 4));
-      s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+      const room = w - modeW;
+      const labelW = width(` ⚠ ${label}`);
       if (d?.type === "prompt") {
-        const rest = w - modeW - width(text) - b.w;
+        const b = buttons([["OK", "Enter", true], ["Cancel", "Esc", false]], room, labelW + 12);
+        // Too narrow for a question, an answer and buttons: Enter and Esc still answer.
+        const bw = room - b.w >= 24 ? b.w : 0;
+        const text = fit(` ⚠ ${label}`, Math.min(labelW, Math.max(Math.floor((room - bw) / 2), room - bw - 16)));
+        s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+        const rest = room - width(text) - bw;
         const v = prompt.edit.view(rest - 2);
         this.promptCursor = { row: 2, col: col + width(text) + 1 + v.cursorCol };
         s += bg(C.surface0) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
-        s += b.draw(col + w - modeW - b.w);
+        if (bw) s += b.draw(col + room - bw);
       } else {
+        const b = buttons(
+          d?.type === "beforeunload" ? [["Leave", "Enter", true], ["Stay", "Esc", false]] :
+          d?.type === "confirm" ? [["OK", "Enter", true], ["Cancel", "Esc", false]] :
+          [["OK", "Enter", true]],
+          room, labelW,
+        );
+        const text = fit(` ⚠ ${label}`, Math.max(0, room - b.w));
         this.promptCursor = null;
-        s += b.draw(col + width(text));
-        s += barBg + " ".repeat(Math.max(0, w - modeW - width(text) - b.w));
+        s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + b.draw(col + width(text));
       }
       s += bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
       this.navHits = null;
@@ -2505,12 +2602,17 @@ export class App {
       const label =
         prompt.kind === "rename" ? "Rename space: " :
         prompt.kind === "file" ? (prompt.multiple ? "Upload files (space-separated): " : "Upload file: ") : "";
-      const v = prompt.edit.view(fieldW - 2 - width(label));
+      // (The address has none: a click elsewhere leaves it, and going somewhere needs typing.)
+      const b = buttons([["OK", "Enter", true], ["Cancel", "Esc", false]], fieldW, width(label) + 24);
+      const bw = prompt.kind !== "url" && fieldW - b.w >= width(label) + 12 ? b.w : 0;
+      const textW = fieldW - bw;
+      const v = prompt.edit.view(textW - 2 - width(label));
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
         : v.text;
       s += bg(C.surface1) + fg(C.text) + " " + fg(C.overlay) + label + fg(C.text) + text +
-        " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text))) + RESET;
+        " ".repeat(Math.max(0, textW - 1 - width(label) - width(v.text))) + RESET;
+      if (bw) s += b.draw(urlStart + textW);
       this.promptCursor = prompt.edit.selectAll ? null : { row: 2, col: urlStart + 1 + width(label) + v.cursorCol };
     } else {
       this.promptCursor = null;
@@ -2693,12 +2795,17 @@ export class App {
     return s;
   }
 
-  /** The key reference, drawn over the (blanked) pane area; two columns if it's short. */
+  /**
+   * The key reference, drawn over the (blanked) pane area; two columns if
+   * it's short. Too narrow a pane area takes the sidebar's columns as well,
+   * and descriptions that still don't fit wrap as far as there are rows.
+   */
   private helpOverlay(): string {
-    const area = this.paneArea();
+    let area = this.paneArea();
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
+    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
     const news: [style: string, text: string][] = [];
     const cur = this.opts.version;
@@ -2719,8 +2826,9 @@ export class App {
     if (news.length) news.push(["", ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
-    const perCol = Math.ceil(HELP.length / columns);
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
+    const help = columns === 1 ? helpLines(HELP, boxW, area.rows - news.length - 4) : { keyW, lines: HELP };
+    const perCol = Math.ceil(help.lines.length / columns);
     const boxH = Math.min(area.rows, perCol + news.length + 4);
     const shown = Math.max(0, Math.min(perCol, boxH - 4 - news.length)); // entry rows per column that fit
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
@@ -2729,7 +2837,7 @@ export class App {
     let s = this.placeholders ? "" : this.deleteOwnImages();
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
     const panel = bg(C.base) + fg(C.text);
-    const hidden = Math.max(0, HELP.length - shown * columns);
+    const hidden = Math.max(0, help.lines.length - shown * columns);
     s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(" termium keys", boxW) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
@@ -2737,11 +2845,11 @@ export class App {
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
-        const entry = HELP[c * perCol + r];
-        const text = entry && entry[0] ? `  ${entry[0].padEnd(keyW)}  ${entry[1]}` : "";
+        const entry = help.lines[c * perCol + r];
+        const text = entry && (entry[0] || entry[1]) ? `  ${entry[0].padEnd(help.keyW)}  ${entry[1]}` : "";
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
-      const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
+      const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
       s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.mauve) : "") + fit(line, boxW) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
@@ -3212,7 +3320,10 @@ export class App {
       return;
     }
     // The person's input (keys, pastes, clicks): for a moment after, agents and other clients wait (see humanBusy).
-    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) this.lastKeyAt = Date.now();
+    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) {
+      this.lastKeyAt = Date.now();
+      this.lastInputPage = null; // (until it reaches one)
+    }
     if (!this.ready || this.holds.size > 0) {
       this.early.push(ev);
       return;
@@ -3235,7 +3346,7 @@ export class App {
         if (this.mode !== "normal") return;
         const p = this.prompt;
         if (p && p.kind !== "confirm" && (p.kind !== "dialog" || p.page.dialog?.type === "prompt")) {
-          p.edit.insert(ev.text);
+          p.edit.paste(ev.text);
           this.queueChrome();
         } else if (p) {
           // A yes/no prompt or a page blocked on alert/confirm: nowhere for text to go.
@@ -3297,6 +3408,7 @@ export class App {
     const page = this.focused;
     if (!page) return;
     if (BROWSER_RESERVED.has(combo)) return;
+    this.lastInputPage = page;
     if (BROWSER_SHORTCUTS.has(combo)) {
       this.domKey(page, ev, "keydown");
       this.syntheticDown.set(ev.code || ev.key, { page, ev });
@@ -3539,12 +3651,11 @@ export class App {
     const expand = (f: string) => resolvePath(this.cwd, f === "~" || f.startsWith("~/") ? home + f.slice(1) : f);
     // A path that names a file as typed is that file, spaces and all; only
     // otherwise is the text split (quotes and backslashes keep spaces).
-    const whole = expand(splitPaths(text).length === 1 ? splitPaths(text)[0]! : text.trim());
-    let files: string[];
-    if (existsSync(whole) && statSync(whole).isFile()) files = [whole];
-    else if (!prompt.multiple) files = [whole];
-    else files = splitPaths(text).map(expand);
-    const missing = files.find((f) => !existsSync(f) || !statSync(f).isFile());
+    const isFile = (f: string) => existsSync(f) && statSync(f).isFile();
+    const whole = expand(text.trim());
+    let files = splitPaths(text, (f) => isFile(expand(f))).map(expand);
+    if (isFile(whole) || (!prompt.multiple && files.length !== 1)) files = [whole];
+    const missing = files.find((f) => !isFile(f));
     if (!files.length || missing) {
       this.showToast(missing ? `No such file: ${missing}` : "No file given");
       this.prompt = { ...prompt, edit: new LineEdit(text, false) };
@@ -3580,7 +3691,7 @@ export class App {
   }
 
   private syntheticDown = new Map<string, { page: Page; ev: KeyEvent }>();
-  /** Where the mouse buttons now down were pressed (to release them if the terminal goes). */
+  /** The page the mouse buttons now down were pressed on, and where the pointer last was on it (see releaseMouse). */
   private mousePressedAt: { page: Page; x: number; y: number } | null = null;
 
   /**
@@ -3789,6 +3900,11 @@ export class App {
     } catch {}
   }
 
+  /** The terminal can't take what was just copied: says so, in place of "Copied". */
+  copyFailed(why: string): void {
+    this.showToast(`Not copied: ${why}`, 5000);
+  }
+
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;
@@ -3887,13 +4003,21 @@ export class App {
     if (this.menu) return this.menuMouse(ev, col, row);
 
     if (this.reorder) {
-      if (ev.action === "move") return this.reorderTo(col, row);
+      // (Motion with no button down: the release went elsewhere, outside the window or tmux pane.)
+      if (ev.action === "move" && ev.button !== 3) return this.reorderTo(col, row);
       this.reorder = null;
-      if (ev.action === "release") return this.queueChrome();
+      this.queueChrome();
+      if (ev.action === "release") return;
     }
 
     if (this.drag) {
       const d = this.drag;
+      if (ev.action === "move" && ev.button === 3) {
+        // No button down: the release went elsewhere (outside the window or tmux pane).
+        this.drag = null;
+        this.relayoutAndRedraw();
+        return this.chromeHover(col, row);
+      }
       if (ev.action === "move") {
         if (col !== d.at.col || row !== d.at.row) d.travelled = true;
         return this.dragTo(col, row);
@@ -3965,9 +4089,9 @@ export class App {
       if (ev.button !== 0) return true;
       if (hit) {
         if (this.mode === "spaces") this.mode = "normal";
-        this.switchSpace(hit.index);
         const space = this.spaces[hit.index];
         if (space) this.reorder = { kind: "space", space };
+        this.switchSpace(hit.index);
       } else if (row === this.newSpaceRow) this.newSpace();
       return true;
     }
@@ -3982,8 +4106,8 @@ export class App {
         if (ev.button === 1 && tab) this.closeTab(tab);
         else if (ev.button === 2) this.tabMenu(hit.index, col);
         else if (ev.button === 0) {
-          this.selectTab(hit.index);
           if (tab) this.reorder = { kind: "tab", tab };
+          this.selectTab(hit.index);
         }
       } else if (this.newTabHit && col >= this.newTabHit.start && col < this.newTabHit.end && ev.button === 0) {
         this.newTab();
@@ -4004,7 +4128,9 @@ export class App {
       return true;
     }
     if (ev.button === 7 || ev.button === 8) {
-      const page = this.focused;
+      // The pane under the pointer (its header too), as for clicks and the wheel.
+      const over = [...this.geom.values()].find((p) => inRect(p.rect, col, row));
+      const page = over?.item ?? this.focused;
       if (page) void this.history(page, ev.button === 7 ? -1 : 1);
       return true;
     }
@@ -4075,7 +4201,7 @@ export class App {
     const entry = m ? m.entries[m.active] : undefined;
     const item = m && entry && entry !== "-" ? this.menuSplits.get(entry) : undefined;
     const next = item ? { ...item, menu: true } : !m && pad?.side ? { page: pad.page, side: pad.side, menu: false } : null;
-    if (next?.page === this.preview?.page && next?.side === this.preview?.side) return;
+    if (next?.page === this.preview?.page && next?.side === this.preview?.side && next?.menu === this.preview?.menu) return;
     this.preview = next;
     this.fullRedraw();
   }
@@ -4214,11 +4340,14 @@ export class App {
   private openMenu(entries: MenuEntry[], point: { col: number; row: number }, opts: { title?: string; align?: "left" | "right" } = {}): void {
     if (!this.attached || this.covered()) return;
     if (this.mode !== "normal") this.setMode("normal");
+    // A button still held on a page: the menu takes its release.
+    this.releaseMouse(true);
     this.menu = new Menu(entries, point, { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
     this.menuTab = this.tab;
     this.splitPad = null;
     this.sepHover = null;
     this.preview = null;
+    this.menuPrompt = this.prompt;
     // Pages under it are drawn around it from now on.
     this.fullRedraw();
   }
@@ -4244,10 +4373,16 @@ export class App {
       this.queueChrome();
       this.updatePreview();
     } else if (ev.action === "press") {
-      // A click outside only closes the menu.
+      // A click outside only closes the menu; inside, only the left button chooses.
+      if (m.contains(col, row) && ev.button !== 0) return;
       const item = m.item(m.hit(col, row));
+      const page = m.mark(col, row);
       if (item) this.runMenuItem(item.run);
-      else if (!m.contains(col, row)) this.closeMenu();
+      else if (page) {
+        m.scroll(page * m.visible);
+        this.queueChrome();
+        this.updatePreview();
+      } else if (!m.contains(col, row)) this.closeMenu();
     }
   }
 
@@ -4302,7 +4437,7 @@ export class App {
       key("Reload", "Ctrl+R", "ctrl+r", !page),
       key("Hard reload", "Ctrl+Shift+R", "ctrl+shift+r", !page),
       { label: "Copy selection", key: "Ctrl+C", disabled: !page, run: () => page && void this.copySelection(page) },
-      { label: "Copy page address", disabled: !page, run: () => page && this.copyText(page.url, "address") },
+      { label: "Copy page address", disabled: !page || page.url.includes(MARKER), run: () => page && this.copyText(page.url, "address") },
       "-",
       key("New tab", "Ctrl+T", "ctrl+t"),
       prefix("Next tab", "^B n", "n"),
@@ -4345,7 +4480,7 @@ export class App {
     };
     const url = tab.focused.url.includes(MARKER) ? undefined : tab.focused.url;
     this.openMenu([
-      { label: "Reload", key: "Ctrl+R", run: live(() => this.reload(tab.focused)) },
+      { label: "Reload", key: "Ctrl+R", disabled: !!tab.focused.dialog, run: live(() => this.reload(tab.focused)) },
       { label: "Duplicate", run: live(() => this.newTab(url)) },
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
       "-",
@@ -4409,6 +4544,7 @@ export class App {
     // (Linux fires contextmenu as the button goes down: from the press on.)
     const pressed = this.lastClick.time - 20;
     const t = this.ticket();
+    const input = this.lastKeyAt;
     await released;
     // The probe notes the click once every listener has run (a timer after it).
     await Bun.sleep(40);
@@ -4434,12 +4570,16 @@ export class App {
     };
     const found = (await Promise.all(sessions.map((sid) => ask(sid).catch(() => [])))).flat();
     // Older answers (a right-click termium didn't send, an agent's) aren't about this one.
+    if (this.lastKeyAt !== input) return; // (a slow page: the person has gone on to something else)
     const info = found.filter((i) => i.at >= pressed).sort((a, b) => b.at - a.at)[0];
-    if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons) return;
+    if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons || this.drag || this.reorder) return;
     const live = (run: () => void) => () => {
       if (this.pages.has(page.sessionId)) run();
     };
-    const link = info.link;
+    // Only what the page itself could go to: not a web page's link to chrome:// or a local file.
+    const link = typeof info.link === "string" ? info.link : "";
+    const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(link)?.[0].toLowerCase() ?? "";
+    const opens = scheme === "http:" || scheme === "https:" || (!!scheme && page.url.toLowerCase().startsWith(scheme));
     this.openMenu([
       { label: "Back", key: "Alt+←", run: live(() => void this.history(page, -1)) },
       { label: "Forward", key: "Alt+→", run: live(() => void this.history(page, 1)) },
@@ -4447,12 +4587,12 @@ export class App {
       "-",
       ...(link
         ? [
-            { label: "Open link in new tab", run: live(() => this.newTab(link)) },
+            { label: "Open link in new tab", disabled: !opens, run: live(() => this.newTab(link)) },
             { label: "Copy link address", run: live(() => this.copyText(link, "link")) },
           ]
         : []),
       ...(info.selection ? [{ label: "Copy", key: "Ctrl+C", run: live(() => void this.copySelection(page)) }] : []),
-      { label: "Copy page address", run: live(() => this.copyText(page.url, "address")) },
+      { label: "Copy page address", disabled: page.url.includes(MARKER), run: live(() => this.copyText(page.url, "address")) },
     ], { col, row });
   }
 
@@ -4464,7 +4604,7 @@ export class App {
   /** Moves a tab to another space (null: a new one), and goes there. */
   private moveTab(tab: Tab, to: Space | null): void {
     const from = this.locateTab(tab);
-    if (!from || from === to) return;
+    if (!from || from === to || (to && !this.spaces.includes(to))) return;
     if (!to) {
       to = this.newSpaceModel();
       this.spaces.push(to);
@@ -4501,15 +4641,7 @@ export class App {
 
   /** A click on a prompt's button: what Enter (yes) or Escape does. */
   private answerPrompt(yes: boolean): void {
-    const p = this.prompt;
-    if (p?.kind === "confirm") {
-      this.prompt = null;
-      if (yes) p.onYes();
-      this.syncPrompt();
-      this.queueChrome();
-    } else if (p?.kind === "dialog") {
-      this.answerDialog(p.page, yes, yes && p.page.dialog?.type === "prompt" ? p.edit.text : "");
-    }
+    if (this.prompt) this.promptKey({ ...letterKey(""), key: yes ? "Enter" : "Escape" });
   }
 
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
@@ -4537,6 +4669,7 @@ export class App {
       return;
     }
     if (ev.action === "move") {
+      if (this.mousePressedAt?.page === page) Object.assign(this.mousePressedAt, { x, y });
       const button = this.mouseButtons & 1 ? "left" : this.mouseButtons & 2 ? "right" : this.mouseButtons & 4 ? "middle" : "none";
       this.queueMove(page, () => send({ type: "mouseMoved", x, y, button, buttons: this.mouseButtons, modifiers }));
       // Moving from one page onto another (or onto termium's own UI, below)
@@ -4547,6 +4680,8 @@ export class App {
     }
     const name = names[ev.button] ?? "none";
     if (name === "none" || !name) return;
+    // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
+    if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
     // A press or release supersedes motion still waiting to be sent.
     this.pendingMoves.delete(page);
     if (ev.action === "press") {
@@ -4570,11 +4705,13 @@ export class App {
       Object.assign(lc, { time: now, x: px, y: py, button: ev.button });
       this.mouseButtons |= bits[ev.button] ?? 0;
       this.mouseCapture = page;
+      this.lastInputPage = page;
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
+      if (page === this.lastInputPage) this.lastKeyAt = Date.now(); // a click acts as it's let go
       const sent = send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
       if (ev.button === 2) void this.pageMenu(page, sent, Math.floor(px / this.cellW) + 1, Math.floor(py / this.cellH) + 1);
     }
@@ -4672,9 +4809,21 @@ export class App {
     return this.placePage({ kind: "tab", space, index: space.active + 1, editUrl: false, url, background, agent: true });
   }
 
-  /** Navigates a page (a crashed or hung one is replaced, as from the address bar). */
-  agentNavigate(page: Page, url: string): void {
+  /**
+   * Navigates a page, resolving to the page that loads it: a crashed one is
+   * replaced (null: that failed), as from the address bar. One found hung
+   * only later is replaced then (see currentPage).
+   */
+  agentNavigate(page: Page, url: string): Promise<Page | null> {
+    if (this.wedged(page)) return this.recover(page, url);
     this.go(page, url);
+    return Promise.resolve(page);
+  }
+
+  /** The page itself, or the one now in its place if it was replaced (crashed or hung). */
+  currentPage(page: Page): Page {
+    while (page.replacedBy) page = page.replacedBy;
+    return page;
   }
 
   /** Shows a page: its space, its tab, and focuses its pane. */
@@ -4785,16 +4934,30 @@ export function safeFileName(name: string): string {
   return clean || "download";
 }
 
+/** The longest file name the usual file systems take. */
+const MAX_NAME_BYTES = 255;
+
+/** The start of `s` that fits in `max` bytes of UTF-8, in whole characters. */
+function cutBytes(s: string, max: number): string {
+  const bytes = Buffer.from(s);
+  if (bytes.length <= max) return s;
+  while ((bytes[max]! & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
+
 /**
  * Claims `name` in `dir`, or "name (1).ext", "name (2).ext", … if taken, by
  * creating it exclusively (O_EXCL), so two downloads (even from two
- * termiums) can never pick the same file. Returns the claimed path.
+ * termiums) can never pick the same file. The stem is shortened if the
+ * result would be too long for a file name. Returns the claimed path.
  */
 export function freeName(dir: string, name: string): string {
-  const ext = extname(name);
+  // (An "extension" that would leave no room for a stem isn't one.)
+  const ext = Buffer.byteLength(extname(name)) > MAX_NAME_BYTES / 2 ? "" : extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; ; i++) {
-    const candidate = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    const tail = (i === 0 ? "" : ` (${i})`) + ext;
+    const candidate = join(dir, cutBytes(stem, MAX_NAME_BYTES - Buffer.byteLength(tail)) + tail);
     try {
       closeSync(openSync(candidate, "wx"));
       return candidate;
@@ -4843,6 +5006,54 @@ function displayUrl(page: Page): string {
 }
 
 export { DEFAULT_SEARCH };
+
+/**
+ * The rows of a key reference `w` columns wide: "  key  description". If a
+ * description doesn't fit, keys and descriptions wrap, with the key column
+ * as wide as leaves the fewest cut (then breaks no word, then takes the
+ * fewest rows). `rows` is how many there are: with too few to wrap
+ * everything, the descriptions left over stay on one row, cut where drawn,
+ * so that no key is pushed out.
+ */
+export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
+  const widest = (texts: string[]) => Math.max(...texts.map(width));
+  const words = (texts: string[]) => texts.flatMap((t) => t.split(" "));
+  // (A heading, with no description, has the whole row.)
+  const keys = entries.filter(([, d]) => d).map(([k]) => k);
+  const descs = entries.map(([, d]) => d);
+  const keyW = widest(entries.map(([k]) => k));
+  let best = { keyW, lines: entries };
+  if (keyW + widest(descs) + 4 <= w) return best;
+  let fewest = [Infinity, 0, 0];
+  for (let k = Math.min(keyW, w - 5); k >= widest(words(keys)); k--) {
+    const wrapped = entries.map(([key, desc]): [string, string][] => {
+      if (!desc) return [[key, ""]];
+      const left = wrapWords(key, k);
+      const right = wrapWords(desc, w - 4 - k);
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
+    });
+    // Spare rows go to the keys that wrap (a key is never cut), then to the descriptions that need the fewest.
+    let spare = rows - entries.length;
+    const whole = new Set<number>();
+    const keyWraps = (i: number) => !!entries[i]![1] && width(entries[i]![0]) > k;
+    const order = [...entries.keys()].sort((a, b) => Number(keyWraps(b)) - Number(keyWraps(a)) || wrapped[a]!.length - wrapped[b]!.length);
+    for (const i of order) {
+      const extra = wrapped[i]!.length - 1;
+      if (extra && extra > spare) continue;
+      spare -= extra;
+      whole.add(i);
+    }
+    if (order.some((i) => keyWraps(i) && !whole.has(i))) continue;
+    const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
+    const score = [entries.length - whole.size, w - 4 - k < widest(words(descs)) ? 1 : 0, lines.length];
+    const differs = score.findIndex((n, i) => n !== fewest[i]);
+    if (differs >= 0 && score[differs]! < fewest[differs]!) {
+      fewest = score;
+      best = { keyW: k, lines };
+    }
+  }
+  return best;
+}
 
 /** Words of `text` in lines of at most `w` columns (a longer word is cut). */
 export function wrapWords(text: string, w: number): string[] {

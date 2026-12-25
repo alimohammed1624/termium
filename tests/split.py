@@ -3,7 +3,7 @@
 (issue #21): real termium + real headless Helium in a Ghostty-like PTY,
 driven only by pointer moves, clicks and drags.
 
-Usage: python3 tests/split.py [outdir]
+Usage: python3 tests/split.py [outdir [part...]]    parts: main, placeholders (default: both)
 """
 import json, os, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,6 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-split-")
 os.makedirs(OUT, exist_ok=True)
+PARTS = sys.argv[2:] or ["main", "placeholders"]
 profile = tempfile.mkdtemp(prefix="termium-split-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -80,257 +81,281 @@ def arrow_split(name, arrow, new, preview_char):
     move(2, 30); time.sleep(0.5)
     check("the preview is gone after the split", find(preview_char) is None)
 
-t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION, "--profile", profile, f"{BASE}/pane.html?A"],
-         cols=160, rows=45, cwd=ROOT)
 try:
-    t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
-    # One pane has no header: the ≡ menu has the four splits.
-    t.click_cell(159, 2); time.sleep(0.6)
-    check("≡ lists the four splits", t.wait_text("← Split left", 5) and find("↑ Split up") and find("Equalize panes"))
-    sr = find("→ Split right")
-    move(sr[0] + 2, sr[1]); time.sleep(0.6)
-    check("a highlighted split item previews its divider", t.wait_for(lambda: find("┊") is not None, 3))
-    t.shot(f"{OUT}/01-menu-preview.png")
-    t.click_cell(sr[0] + 2, sr[1])
-    check("≡ → Split right makes a second pane", open_url("B"))
-    vp = viewports()
-    check("A and B share the width", abs(vp["A"][0] - vp["B"][0]) <= 12, vp)
+    if "main" in PARTS:
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION, "--profile", profile, f"{BASE}/pane.html?A"],
+                 cols=160, rows=45, cwd=ROOT)
+        try:
+            t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            # One pane has no header: the ≡ menu has the four splits.
+            t.click_cell(159, 2); time.sleep(0.6)
+            check("≡ lists the four splits", t.wait_text("← Split left", 5) and find("↑ Split up") and find("Equalize panes"))
+            sr = find("→ Split right")
+            move(sr[0] + 2, sr[1]); time.sleep(0.6)
+            check("a highlighted split item previews its divider", t.wait_for(lambda: find("┊") is not None, 3))
+            t.shot(f"{OUT}/01-menu-preview.png")
+            t.click_cell(sr[0] + 2, sr[1])
+            check("≡ → Split right makes a second pane", open_url("B"))
+            vp = viewports()
+            check("A and B share the width", abs(vp["A"][0] - vp["B"][0]) <= 12, vp)
 
-    arrow_split("A", "↓", "C", "┄")
-    arrow_split("C", "↑", "D", "┄")
-    arrow_split("B", "←", "E", "┊")
-    arrow_split("B", "→", "F", "┊")
-    hA, hD, hC = header("A"), header("D"), header("C")
-    check("left column: A over D over C", hA[1] < hD[1] < hC[1] and hA[0] == hD[0] == hC[0], (hA, hD, hC))
-    hE, hB, hF = header("E"), header("B"), header("F")
-    check("top row: E, B and F side by side after A", hA[0] < hE[0] < hB[0] < hF[0] and hE[1] == hB[1] == hF[1] == 3, (hE, hB, hF))
-    vp = viewports()
-    print("viewports after the splits:", vp)
-    check("E (half of the right side) is wider than B and F", vp["E"][0] > vp["B"][0] + 50 and abs(vp["B"][0] - vp["F"][0]) <= 12, vp)
-    t.shot(f"{OUT}/02-six-panes.png")
+            arrow_split("A", "↓", "C", "┄")
+            arrow_split("C", "↑", "D", "┄")
+            arrow_split("B", "←", "E", "┊")
+            arrow_split("B", "→", "F", "┊")
+            hA, hD, hC = header("A"), header("D"), header("C")
+            check("left column: A over D over C", hA[1] < hD[1] < hC[1] and hA[0] == hD[0] == hC[0], (hA, hD, hC))
+            hE, hB, hF = header("E"), header("B"), header("F")
+            check("top row: E, B and F side by side after A", hA[0] < hE[0] < hB[0] < hF[0] and hE[1] == hB[1] == hF[1] == 3, (hE, hB, hF))
+            vp = viewports()
+            print("viewports after the splits:", vp)
+            check("E (half of the right side) is wider than B and F", vp["E"][0] > vp["B"][0] + 50 and abs(vp["B"][0] - vp["F"][0]) <= 12, vp)
+            t.shot(f"{OUT}/02-six-panes.png")
 
-    # Equalize from a side-by-side divider: pointing at it shows a grip and =.
-    sep_col = hB[0] - 1
-    move(sep_col, 30); time.sleep(0.5)
-    eq = t.wait_for(lambda: any(t.line(r)[sep_col - 1] == "=" for r in range(4, 46)), 3)
-    check("pointing at a divider shows its equalize button", eq)
-    eq_row = next((r for r in range(4, 46) if t.line(r)[sep_col - 1] == "="), None)
-    check("the divider is drawn thick while pointed at", "┃" in "".join(t.line(r)[sep_col - 1] for r in range(4, 46)))
-    t.shot(f"{OUT}/03-divider-hover.png")
-    t.click_cell(sep_col, eq_row); time.sleep(1.5)
-    vp = viewports()
-    print("viewports after equalizing E|B|F:", vp)
-    ws = [vp[k][0] for k in "EBF"]
-    check("= gives E, B and F the same width", max(ws) - min(ws) <= 12, ws)
-    hs = [vp[k][1] for k in "ADC"]
-    check("the left column wasn't touched (A taller than D and C)", hs[0] > hs[1] + 50, hs)
+            # Equalize from a side-by-side divider: pointing at it shows a grip and =.
+            sep_col = hB[0] - 1
+            move(sep_col, 30); time.sleep(0.5)
+            eq = t.wait_for(lambda: any(t.line(r)[sep_col - 1] == "=" for r in range(4, 46)), 3)
+            check("pointing at a divider shows its equalize button", eq)
+            eq_row = next((r for r in range(4, 46) if t.line(r)[sep_col - 1] == "="), None)
+            check("the divider is drawn thick while pointed at", "┃" in "".join(t.line(r)[sep_col - 1] for r in range(4, 46)))
+            t.shot(f"{OUT}/03-divider-hover.png")
+            t.click_cell(sep_col, eq_row); time.sleep(1.5)
+            vp = viewports()
+            print("viewports after equalizing E|B|F:", vp)
+            ws = [vp[k][0] for k in "EBF"]
+            check("= gives E, B and F the same width", max(ws) - min(ws) <= 12, ws)
+            hs = [vp[k][1] for k in "ADC"]
+            check("the left column wasn't touched (A taller than D and C)", hs[0] > hs[1] + 50, hs)
 
-    # Equalize stacked panes from the grip on D's header (the divider between A and D).
-    move(header("D")[0] + 5, header("D")[1]); time.sleep(0.5)
-    g = t.wait_for(lambda: "━━━ = ━━━" in t.line(header("D")[1]), 3)
-    check("pointing at a stacked divider (a header) shows a grip and =", g, t.line(header("D")[1]))
-    t.shot(f"{OUT}/04-header-grip.png")
-    r = header("D")[1]
-    t.click_cell(t.line(r).find("━━━ = ━━━") + 5, r); time.sleep(1.5)
-    vp = viewports()
-    hs = [vp[k][1] for k in "ADC"]
-    check("= on the grip gives A, D and C the same height", max(hs) - min(hs) <= 22, hs)
+            # Equalize stacked panes from the grip on D's header (the divider between A and D).
+            move(header("D")[0] + 5, header("D")[1]); time.sleep(0.5)
+            g = t.wait_for(lambda: "━━━ = ━━━" in t.line(header("D")[1]), 3)
+            check("pointing at a stacked divider (a header) shows a grip and =", g, t.line(header("D")[1]))
+            t.shot(f"{OUT}/04-header-grip.png")
+            r = header("D")[1]
+            t.click_cell(t.line(r).find("━━━ = ━━━") + 5, r); time.sleep(1.5)
+            vp = viewports()
+            hs = [vp[k][1] for k in "ADC"]
+            check("= on the grip gives A, D and C the same height", max(hs) - min(hs) <= 22, hs)
 
-    # Drag the main divider, then double-click it: back to half way.
-    main_col = hE[0] - 1
-    before = viewports()["A"][0]
-    t.mouse(*px(main_col, 30), 0, "press"); time.sleep(0.2)
-    for c in range(main_col, main_col - 30, -3):
-        t.mouse(*px(c, 30), 0, "drag"); time.sleep(0.05)
-    t.mouse(*px(main_col - 30, 30), 0, "release"); time.sleep(1.5)
-    dragged = viewports()["A"][0]
-    check("dragging the divider resizes the panes", dragged < before - 200, (before, dragged))
-    time.sleep(0.6)
-    new_col = find("│", 30)[0] if find("│", 30) else main_col - 30
-    new_col = header("E")[0] - 1
-    t.click_cell(new_col, 30); time.sleep(0.05); t.click_cell(new_col, 30); time.sleep(1.5)
-    after = viewports()["A"][0]
-    check("double-clicking the divider resets it to half way", abs(after - before) <= 12, (before, dragged, after))
-    t.shot(f"{OUT}/05-after-reset.png")
+            # Drag the main divider, then double-click it: back to half way.
+            main_col = hE[0] - 1
+            before = viewports()["A"][0]
+            t.mouse(*px(main_col, 30), 0, "press"); time.sleep(0.2)
+            for c in range(main_col, main_col - 30, -3):
+                t.mouse(*px(c, 30), 0, "drag"); time.sleep(0.05)
+            t.mouse(*px(main_col - 30, 30), 0, "release"); time.sleep(1.5)
+            dragged = viewports()["A"][0]
+            check("dragging the divider resizes the panes", dragged < before - 200, (before, dragged))
+            time.sleep(0.6)
+            new_col = find("│", 30)[0] if find("│", 30) else main_col - 30
+            new_col = header("E")[0] - 1
+            t.click_cell(new_col, 30); time.sleep(0.05); t.click_cell(new_col, 30); time.sleep(1.5)
+            after = viewports()["A"][0]
+            check("double-clicking the divider resets it to half way", abs(after - before) <= 12, (before, dragged, after))
+            t.shot(f"{OUT}/05-after-reset.png")
 
-    # The pane menu: the four splits and Equalize panes.
-    c, r = header("C")
-    t.click_cell(c + 3, r, 2); time.sleep(0.6)
-    check("a header's right-click menu lists the splits", t.wait_text("↓ Split down", 5) and find("Equalize panes") is not None)
-    t.key("escape"); time.sleep(0.5)
-    # A click on ⊞ (no pointing at the arrows needed): the splits as a menu.
-    c, r = split_button("C")
-    t.click_cell(c, r); time.sleep(0.6)
-    check("clicking ⊞ opens the split menu", t.wait_text("Split", 5) and find("← Split left") is not None)
-    q = find("Equalize panes")
-    t.click_cell(q[0] + 2, q[1]); time.sleep(1.5)
-    vp = viewports()
-    print("viewports after Equalize panes:", vp)
-    check("Equalize panes evens out every row and column", max(vp[k][1] for k in "ADC") - min(vp[k][1] for k in "ADC") <= 22
-          and max(vp[k][0] for k in "EBF") - min(vp[k][0] for k in "EBF") <= 12, vp)
+            # The pane menu: the four splits and Equalize panes.
+            c, r = header("C")
+            t.click_cell(c + 3, r, 2); time.sleep(0.6)
+            check("a header's right-click menu lists the splits", t.wait_text("↓ Split down", 5) and find("Equalize panes") is not None)
+            t.key("escape"); time.sleep(0.5)
+            # A click on ⊞ (no pointing at the arrows needed): the splits as a menu.
+            c, r = split_button("C")
+            t.click_cell(c, r); time.sleep(0.6)
+            check("clicking ⊞ opens the split menu", t.wait_text("Split", 5) and find("← Split left") is not None)
+            q = find("Equalize panes")
+            t.click_cell(q[0] + 2, q[1]); time.sleep(1.5)
+            vp = viewports()
+            print("viewports after Equalize panes:", vp)
+            check("Equalize panes evens out every row and column", max(vp[k][1] for k in "ADC") - min(vp[k][1] for k in "ADC") <= 22
+                  and max(vp[k][0] for k in "EBF") - min(vp[k][0] for k in "EBF") <= 12, vp)
 
-    hA_h = viewports()["A"][1]
-    # Not double-clicks: a click on a page in between, or a click and then a drag.
-    root_col = lambda: header("E")[0] - 1
-    w0 = viewports()["A"][0]
-    t.click_cell(root_col(), 30); t.click_cell(root_col() + 10, 30); t.click_cell(root_col(), 30); time.sleep(1.2)
-    check("divider, page, divider is not a double-click", viewports()["A"][0] == w0, (w0, viewports()["A"][0]))
-    c = root_col()
-    t.click_cell(c, 30); time.sleep(0.05)
-    t.mouse(*px(c, 30), 0, "press")
-    for x in range(c, c + 20, 4):
-        t.mouse(*px(x, 30), 0, "drag"); time.sleep(0.03)
-    t.mouse(*px(c + 20, 30), 0, "release"); time.sleep(1.2)
-    w1 = viewports()["A"][0]
-    check("a click and then a quick drag drags (no reset)", w1 > w0 + 150, (w0, w1))
-    c = root_col()
-    t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 34), 0, "drag"); t.mouse(*px(c, 34), 0, "release"); time.sleep(0.1)
-    t.click_cell(c, 34); time.sleep(1.2)
-    check("a drag along the divider and then a click is not a double-click", viewports()["A"][0] == w1, (w1, viewports()["A"][0]))
+            hA_h = viewports()["A"][1]
+            # Not double-clicks: a click on a page in between, or a click and then a drag.
+            root_col = lambda: header("E")[0] - 1
+            w0 = viewports()["A"][0]
+            t.click_cell(root_col(), 30); t.click_cell(root_col() + 10, 30); t.click_cell(root_col(), 30); time.sleep(1.2)
+            check("divider, page, divider is not a double-click", viewports()["A"][0] == w0, (w0, viewports()["A"][0]))
+            c = root_col()
+            t.click_cell(c, 30); time.sleep(0.05)
+            t.mouse(*px(c, 30), 0, "press")
+            for x in range(c, c + 20, 4):
+                t.mouse(*px(x, 30), 0, "drag"); time.sleep(0.03)
+            t.mouse(*px(c + 20, 30), 0, "release"); time.sleep(1.2)
+            w1 = viewports()["A"][0]
+            check("a click and then a quick drag drags (no reset)", w1 > w0 + 150, (w0, w1))
+            c = root_col()
+            t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 34), 0, "drag"); t.mouse(*px(c, 34), 0, "release"); time.sleep(0.1)
+            t.click_cell(c, 34); time.sleep(1.2)
+            check("a drag along the divider and then a click is not a double-click", viewports()["A"][0] == w1, (w1, viewports()["A"][0]))
 
-    c = root_col()
-    t.click_cell(c, 30); time.sleep(0.05)
-    t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 33), 0, "release"); time.sleep(1.2)
-    check("a second press released in another cell (no move reported) is not a double-click", viewports()["A"][0] == w1)
-    t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 33), 0, "release"); time.sleep(0.05)
-    t.click_cell(c, 30); time.sleep(1.2)
-    check("a first press released in another cell doesn't arm a double-click", viewports()["A"][0] == w1)
-    t.click_cell(c, 30); time.sleep(0.05)
-    t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 30), 2, "release"); time.sleep(1.2)
-    check("a right-button release isn't the end of a double-click", viewports()["A"][0] == w1)
-    t.mouse(*px(c, 30), 0, "release"); time.sleep(0.5)
+            c = root_col()
+            t.click_cell(c, 30); time.sleep(0.05)
+            t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 33), 0, "release"); time.sleep(1.2)
+            check("a second press released in another cell (no move reported) is not a double-click", viewports()["A"][0] == w1)
+            t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 33), 0, "release"); time.sleep(0.05)
+            t.click_cell(c, 30); time.sleep(1.2)
+            check("a first press released in another cell doesn't arm a double-click", viewports()["A"][0] == w1)
+            t.click_cell(c, 30); time.sleep(0.05)
+            t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 30), 2, "release"); time.sleep(1.2)
+            check("a right-button release isn't the end of a double-click", viewports()["A"][0] == w1)
+            t.mouse(*px(c, 30), 0, "release"); time.sleep(0.5)
 
-    t.click_cell(c, 30); time.sleep(0.05)
-    t.mouse(*px(c, 30), 0, "press"); time.sleep(1.0); t.mouse(*px(c, 30), 0, "release"); time.sleep(1.2)
-    check("a second press held down is not a double-click", viewports()["A"][0] == w1)
-    t.click_cell(c, 30); time.sleep(0.05)
-    t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 30), 2, "press"); t.mouse(*px(c, 30), 0, "release"); time.sleep(0.1)
-    t.mouse(*px(c, 30), 2, "release"); time.sleep(1.2)
-    check("a right-button chord during the second press is not a double-click", viewports()["A"][0] == w1)
-    t.key("escape"); time.sleep(0.4)
+            t.click_cell(c, 30); time.sleep(0.05)
+            t.mouse(*px(c, 30), 0, "press"); time.sleep(1.0); t.mouse(*px(c, 30), 0, "release"); time.sleep(1.2)
+            check("a second press held down is not a double-click", viewports()["A"][0] == w1)
+            t.click_cell(c, 30); time.sleep(0.05)
+            t.mouse(*px(c, 30), 0, "press"); t.mouse(*px(c, 30), 2, "press"); t.mouse(*px(c, 30), 0, "release"); time.sleep(0.1)
+            t.mouse(*px(c, 30), 2, "release"); time.sleep(1.2)
+            check("a right-button chord during the second press is not a double-click", viewports()["A"][0] == w1)
+            t.key("escape"); time.sleep(0.4)
 
-    # A drag that leaves the divider (to where nothing moves it) takes its grip away on release.
-    move(c, 30); time.sleep(0.5)
-    shown = any(t.line(r)[c - 1] == "=" for r in range(4, 46))
-    t.mouse(*px(c, 30), 0, "press")
-    for y in range(30, 1, -4):
-        t.mouse(*px(c, y), 0, "drag"); time.sleep(0.03)
-    t.mouse(*px(c, 2), 0, "release"); time.sleep(1)
-    check("the divider's grip goes once a drag ends off it", shown and not any(t.line(r)[c - 1] == "=" for r in range(4, 46)))
+            # A drag that leaves the divider (to where nothing moves it) takes its grip away on release.
+            move(c, 30); time.sleep(0.5)
+            shown = any(t.line(r)[c - 1] == "=" for r in range(4, 46))
+            t.mouse(*px(c, 30), 0, "press")
+            for y in range(30, 1, -4):
+                t.mouse(*px(c, y), 0, "drag"); time.sleep(0.03)
+            t.mouse(*px(c, 2), 0, "release"); time.sleep(1)
+            check("the divider's grip goes once a drag ends off it", shown and not any(t.line(r)[c - 1] == "=" for r in range(4, 46)))
 
-    # Right-click on a split arrow: the pane menu, no split.
-    c, r = split_button("A")
-    move(c, r); time.sleep(0.4)
-    a = t.line(r).find("↓") + 1
-    t.click_cell(a, r, 2); time.sleep(0.6)
-    check("right-click on an arrow opens the pane menu", t.wait_text("Equalize panes", 3) and len(viewports()) == 6)
-    t.key("escape"); time.sleep(0.6)
+            # A drag whose release never came: plain motion ends it.
+            c, w = root_col(), viewports()["A"][0]
+            t.mouse(*px(c, 30), 0, "press"); time.sleep(0.2)
+            for x in range(c + 5, c + 30, 5):
+                move(x, 30); time.sleep(0.05)
+            time.sleep(1.2)
+            check("motion with no button down doesn't drag a divider", viewports()["A"][0] == w, (w, viewports()["A"][0]))
+            # A question that closes a previewing menu: the same split still previews from its arrow afterwards.
+            c, r = split_button("A")
+            t.click_cell(c, r); time.sleep(0.6)
+            q = find("→ Split right"); move(q[0] + 2, q[1]); time.sleep(0.6)
+            subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-eval.ts"), profile, "location.search === '?A' && setTimeout(() => alert('hi'), 300), 1"],
+                           capture_output=True, text=True, timeout=20)
+            check("a dialog takes the menu and its preview away", t.wait_for(lambda: "OK  Enter" in t.line(2), 5) and find("┊") is None)
+            t.key("enter"); time.sleep(0.8)
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.4); move(t.line(r).find("→") + 1, r); time.sleep(0.8)
+            check("...and the arrow still previews after it", find("┊") is not None)
+            move(2, 30); time.sleep(0.5)
 
-    # The layout changing under a still pointer (a resize) takes its hover away.
-    c, r = split_button("A")
-    move(c, r); time.sleep(0.4)
-    move(t.line(r).find("→") + 1, r); time.sleep(0.8)
-    shown = find("┊") is not None
-    t.resize(150, 45); time.sleep(1.5)
-    check("a resize takes away the arrows and the preview", shown and find("┊") is None and "← ↑ ↓ →" not in t.line(r))
-    t.resize(160, 45); time.sleep(1.2)
+            # Right-click on a split arrow: the pane menu, no split.
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.4)
+            a = t.line(r).find("↓") + 1
+            t.click_cell(a, r, 2); time.sleep(0.6)
+            check("right-click on an arrow opens the pane menu", t.wait_text("Equalize panes", 3) and len(viewports()) == 6)
+            t.key("escape"); time.sleep(0.6)
 
-    # Right-click on the = of a stacked divider (a header) still opens that pane's menu.
-    c, r = header("D")
-    move(c + 3, r); time.sleep(0.5)
-    g = t.line(r).find(" = ")
-    t.click_cell(g + 2, r, 2); time.sleep(0.6)
-    check("right-click on a header grip's = opens the pane menu (doesn't equalize)",
-          t.wait_text("↓ Split down", 3) and viewports()["A"][1] == hA_h, (g, t.line(r)))
-    t.key("escape"); time.sleep(0.6)
+            # The layout changing under a still pointer (a resize) takes its hover away.
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.4)
+            move(t.line(r).find("→") + 1, r); time.sleep(0.8)
+            shown = find("┊") is not None
+            t.resize(150, 45); time.sleep(1.5)
+            check("a resize takes away the arrows and the preview", shown and find("┊") is None and "← ↑ ↓ →" not in t.line(r))
+            t.resize(160, 45); time.sleep(1.2)
 
-    # A stacked divider's grip never covers the header's arrows.
-    c, r = split_button("D")
-    move(c, r); time.sleep(0.6)
-    line = t.line(r)
-    check("on a stacked divider's header, the arrows and the grip's = both show", "← ↑ ↓ →" in line and " = " in line, line)
-    a = line.find("←") + 1
-    t.click_cell(a, r)
-    check("clicking ← there splits (not equalize)", open_url("G"))
-    move(2, 30); time.sleep(0.4)
+            # Right-click on the = of a stacked divider (a header) still opens that pane's menu.
+            c, r = header("D")
+            move(c + 3, r); time.sleep(0.5)
+            g = t.line(r).find(" = ")
+            t.click_cell(g + 2, r, 2); time.sleep(0.6)
+            check("right-click on a header grip's = opens the pane menu (doesn't equalize)",
+                  t.wait_text("↓ Split down", 3) and viewports()["A"][1] == hA_h, (g, t.line(r)))
+            t.key("escape"); time.sleep(0.6)
 
-    # A zoomed pane: no preview (the split unzooms; the divider wouldn't be there).
-    c, r = header("C")
-    t.click_cell(c + 3, r, 2); time.sleep(0.6)
-    q = find("Zoom pane"); t.click_cell(q[0] + 2, q[1]); time.sleep(1.2)
-    c, r = split_button("C")
-    move(c, r); time.sleep(0.4)
-    a = t.line(r).find("→") + 1
-    move(a, r); time.sleep(0.8)
-    check("zoomed: arrows show, but no preview", "← ↑ ↓ →" in t.line(r) and find("┊") is None)
-    t.key("ctrl+b"); t.key("z"); time.sleep(1)
-    move(2, 30); time.sleep(0.4)
+            # A stacked divider's grip never covers the header's arrows.
+            c, r = split_button("D")
+            move(c, r); time.sleep(0.6)
+            line = t.line(r)
+            check("on a stacked divider's header, the arrows and the grip's = both show", "← ↑ ↓ →" in line and " = " in line, line)
+            a = line.find("←") + 1
+            t.click_cell(a, r)
+            check("clicking ← there splits (not equalize)", open_url("G"))
+            move(2, 30); time.sleep(0.4)
 
-    # A menu's preview goes with the menu, however it closes (here: the terminal is resized).
-    c, r = split_button("C")
-    t.click_cell(c, r); time.sleep(0.6)
-    q = find("→ Split right"); move(q[0] + 2, q[1]); time.sleep(0.8)
-    check("the ⊞ menu previews the highlighted split", find("┊") is not None)
-    t.resize(150, 45); time.sleep(1.5)
-    check("a resize closes the menu and its preview", find("→ Split right") is None and find("┊") is None)
-    t.resize(160, 45); time.sleep(1)
+            # A zoomed pane: no preview (the split unzooms; the divider wouldn't be there).
+            c, r = header("C")
+            t.click_cell(c + 3, r, 2); time.sleep(0.6)
+            q = find("Zoom pane"); t.click_cell(q[0] + 2, q[1]); time.sleep(1.2)
+            c, r = split_button("C")
+            move(c, r); time.sleep(0.4)
+            a = t.line(r).find("→") + 1
+            move(a, r); time.sleep(0.8)
+            check("zoomed: arrows show, but no preview", "← ↑ ↓ →" in t.line(r) and find("┊") is None)
+            t.key("ctrl+b"); t.key("z"); time.sleep(1)
+            move(2, 30); time.sleep(0.4)
+
+            # A menu's preview goes with the menu, however it closes (here: the terminal is resized).
+            c, r = split_button("C")
+            t.click_cell(c, r); time.sleep(0.6)
+            q = find("→ Split right"); move(q[0] + 2, q[1]); time.sleep(0.8)
+            check("the ⊞ menu previews the highlighted split", find("┊") is not None)
+            t.resize(150, 45); time.sleep(1.5)
+            check("a resize closes the menu and its preview", find("→ Split right") is None and find("┊") is None)
+            t.resize(160, 45); time.sleep(1)
+        finally:
+            t.close()
+
+    if "placeholders" in PARTS:
+        # Unicode placeholders (tmux): a vertical preview hides one column of the picture, not the rest of the row.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION + "-ph", "--profile", profile, f"{BASE}/pane.html?A"],
+                 cols=160, rows=45, cwd=ROOT, env={"TERMIUM_GRAPHICS": "placeholders"})
+        def ph_cells():
+            with t.lock:
+                return len(t._placeholder_cells())
+        try:
+            t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            t.key("ctrl+b"); t.key("v")
+            open_url("B"); time.sleep(2)
+            before = ph_cells()
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.4)
+            move(t.line(r).find("→") + 1, r); time.sleep(1.5)
+            rows = sum(1 for y in range(1, 46) if "┊" in t.line(y))
+            during = ph_cells()
+            check("placeholders: the preview hides exactly its own column", rows > 0 and before - during == rows, (before, during, rows))
+            t.shot(f"{OUT}/06-placeholder-preview.png")
+            move(2, 30); time.sleep(1.5)
+            check("placeholders: the picture is whole again after", ph_cells() == before, (before, ph_cells()))
+            # A menu left of the preview: both show, and the picture between and after them is whole.
+            c, r = header("A")
+            t.click_cell(c + 2, r, 2); time.sleep(0.8)
+            q = find("→ Split right"); move(q[0] + 2, q[1]); time.sleep(1.5)
+            def col_of(row, ch):
+                """1-based column of the first cell showing `ch` (line() strings carry placeholder marks: not columns)."""
+                with t.lock:
+                    line = t.screen.buffer[row - 1]
+                    return next((x + 1 for x in range(t.cols) if line[x].data == ch), 0)
+            prow = [y for y in range(4, 46) if "┊" in t.line(y)]
+            pcol = col_of(prow[0], "┊") if prow else 0
+            sep = col_of(30, "│")
+            with t.lock:
+                right = sum(1 for y, x, *_ in t._placeholder_cells() if pcol < x + 1 < sep)
+            check("placeholders: a menu left of the preview leaves the preview whole", len(prow) == 42, len(prow))
+            check("placeholders: the picture right of the preview is whole", right == (sep - pcol - 1) * 42, (right, sep, pcol))
+            t.shot(f"{OUT}/07-placeholder-menu-preview.png")
+            t.key("escape"); time.sleep(0.5)
+            # A long page alert shown while a preview is up: the message wins (no preview, no picture over it).
+            subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-eval.ts"), profile,
+                            "setTimeout(() => alert('first line of the alert\\n' + 'second line '.repeat(30)), 1500), 1"],
+                           capture_output=True, text=True, timeout=20)
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.3)
+            with t.lock:
+                line = "".join(t.screen.buffer[r - 1][x].data for x in range(t.cols))
+            move(line.find("→") + 1, r)
+            t.wait_text("first line of the alert", 8); time.sleep(1)
+            check("a long alert over a previewed pane: the message shows, the preview doesn't",
+                  find("first line of the alert") is not None and find("┊") is None)
+            t.shot(f"{OUT}/08-placeholder-alert.png")
+        finally:
+            t.close()
 finally:
-    t.close()
-
-# Unicode placeholders (tmux): a vertical preview hides one column of the picture, not the rest of the row.
-shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
-t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION + "-ph", "--profile", profile, f"{BASE}/pane.html?A"],
-         cols=160, rows=45, cwd=ROOT, env={"TERMIUM_GRAPHICS": "placeholders"})
-def ph_cells():
-    with t.lock:
-        return len(t._placeholder_cells())
-try:
-    t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
-    t.key("ctrl+b"); t.key("v")
-    open_url("B"); time.sleep(2)
-    before = ph_cells()
-    c, r = split_button("A")
-    move(c, r); time.sleep(0.4)
-    move(t.line(r).find("→") + 1, r); time.sleep(1.5)
-    rows = sum(1 for y in range(1, 46) if "┊" in t.line(y))
-    during = ph_cells()
-    check("placeholders: the preview hides exactly its own column", rows > 0 and before - during == rows, (before, during, rows))
-    t.shot(f"{OUT}/06-placeholder-preview.png")
-    move(2, 30); time.sleep(1.5)
-    check("placeholders: the picture is whole again after", ph_cells() == before, (before, ph_cells()))
-    # A menu left of the preview: both show, and the picture between and after them is whole.
-    c, r = header("A")
-    t.click_cell(c + 2, r, 2); time.sleep(0.8)
-    q = find("→ Split right"); move(q[0] + 2, q[1]); time.sleep(1.5)
-    def col_of(row, ch):
-        """1-based column of the first cell showing `ch` (line() strings carry placeholder marks: not columns)."""
-        with t.lock:
-            line = t.screen.buffer[row - 1]
-            return next((x + 1 for x in range(t.cols) if line[x].data == ch), 0)
-    prow = [y for y in range(4, 46) if "┊" in t.line(y)]
-    pcol = col_of(prow[0], "┊") if prow else 0
-    sep = col_of(30, "│")
-    with t.lock:
-        right = sum(1 for y, x, *_ in t._placeholder_cells() if pcol < x + 1 < sep)
-    check("placeholders: a menu left of the preview leaves the preview whole", len(prow) == 42, len(prow))
-    check("placeholders: the picture right of the preview is whole", right == (sep - pcol - 1) * 42, (right, sep, pcol))
-    t.shot(f"{OUT}/07-placeholder-menu-preview.png")
-    t.key("escape"); time.sleep(0.5)
-    # A long page alert shown while a preview is up: the message wins (no preview, no picture over it).
-    subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-eval.ts"), profile,
-                    "setTimeout(() => alert('first line of the alert\\n' + 'second line '.repeat(30)), 1500), 1"],
-                   capture_output=True, text=True, timeout=20)
-    c, r = split_button("A")
-    move(c, r); time.sleep(0.3)
-    with t.lock:
-        line = "".join(t.screen.buffer[r - 1][x].data for x in range(t.cols))
-    move(line.find("→") + 1, r)
-    t.wait_text("first line of the alert", 8); time.sleep(1)
-    check("a long alert over a previewed pane: the message shows, the preview doesn't",
-          find("first line of the alert") is not None and find("┊") is None)
-    t.shot(f"{OUT}/08-placeholder-alert.png")
-finally:
-    t.close()
     srv.terminate()
     shutil.rmtree(profile, ignore_errors=True)
 
