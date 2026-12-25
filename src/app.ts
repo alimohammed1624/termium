@@ -3279,7 +3279,7 @@ export class App {
     // otherwise is the text split (quotes and backslashes keep spaces).
     const isFile = (f: string) => existsSync(f) && statSync(f).isFile();
     const whole = expand(text.trim());
-    let files = splitPaths(text).map(expand);
+    let files = splitPaths(text, (f) => isFile(expand(f))).map(expand);
     if (isFile(whole) || (!prompt.multiple && files.length !== 1)) files = [whole];
     const missing = files.find((f) => !isFile(f));
     if (!files.length || missing) {

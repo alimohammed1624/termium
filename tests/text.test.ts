@@ -59,12 +59,26 @@ describe("splitPaths", () => {
   test("quotes and escapes", () => {
     expect(splitPaths(`a.txt "my file.pdf" b\\ c.png  'd e'`)).toEqual(["a.txt", "my file.pdf", "b c.png", "d e"]);
     expect(splitPaths("   ")).toEqual([]);
-    expect(splitPaths(`~/'my file.txt' 'O'\\''Brien.txt' O\\'Brien.txt "O'Brien.txt"`)).toEqual(["~/my file.txt", "O'Brien.txt", "O'Brien.txt", "O'Brien.txt"]);
   });
-  test("quotes that are part of a name stay", () => {
-    expect(splitPaths("/x/O'Brien.txt")).toEqual(["/x/O'Brien.txt"]);
-    expect(splitPaths("O'Brien.txt D'Arcy.txt 'my file.txt'")).toEqual(["O'Brien.txt", "D'Arcy.txt", "my file.txt"]);
-    expect(splitPaths(`/x/'Twas.txt 5".txt`)).toEqual(["/x/'Twas.txt", `5".txt`]);
+  test.each([
+    [`/x/O'Brien.txt`, [`/x/O'Brien.txt`]],
+    [`O'Brien.txt D'Arcy.txt 'my file.txt'`, [`O'Brien.txt`, `D'Arcy.txt`, `my file.txt`]],
+    [`O'Brien's.txt a.txt`, [`O'Brien's.txt`, `a.txt`]],
+    [`/x/'Tis.txt /x/'Twas.txt 5".txt 7".txt`, [`/x/'Tis.txt`, `/x/'Twas.txt`, `5".txt`, `7".txt`]],
+    [`'Twas.txt O'Brien.txt`, [`'Twas.txt`, `O'Brien.txt`]],
+    [`/x/'n'.txt "Heroes".txt`, [`/x/'n'.txt`, `"Heroes".txt`]],
+    // Escaped or quoted elsewhere in the path.
+    [`/x/Pat\\ O'Brien's\\ notes.txt b.txt`, [`/x/Pat O'Brien's notes.txt`, `b.txt`]],
+    [`'/x/My Docs'/O'Brien's.txt`, [`/x/My Docs/O'Brien's.txt`]],
+    // What shells and terminals write for a name with an apostrophe.
+    [`'/x/O'\\''Brien.txt' '/x/O'"'"'Brien.txt' /x/O\\'Brien.txt "/x/O'Brien.txt"`, Array(4).fill(`/x/O'Brien.txt`)],
+    [`~/'my file.txt' "/x/my dir"/a.txt ''`, [`~/my file.txt`, `/x/my dir/a.txt`, ``]],
+  ])("quotes that are part of a name stay: %s", (text, paths) => {
+    expect(splitPaths(text)).toEqual(paths);
+  });
+  test("a word that is a file as typed is not unquoted", () => {
+    const files = [`/x/'dir'/a.txt`, `'n'`, `b\\c.txt`];
+    expect(splitPaths(`/x/'dir'/a.txt 'n' b\\c.txt 'n o'`, (f) => files.includes(f))).toEqual([...files, "n o"]);
   });
 });
 

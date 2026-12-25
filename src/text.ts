@@ -23,30 +23,51 @@ const CONTROLS = /[\x00-\x1f\x7f-\x9f]/g;
 
 /**
  * Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes.
- * A quote inside a name (O'Brien.txt) or never closed is part of the name.
+ * A word that is a file as typed stays as typed. A quote only counts where
+ * quoting starts (at a name, or next to another quote) and ends; elsewhere,
+ * as in O'Brien.txt, it is part of the name.
  */
-export function splitPaths(s: string): string[] {
+export function splitPaths(s: string, isFile: (path: string) => boolean = () => false): string[] {
   const out: string[] = [];
+  const closes = (i: number) => i + 1 >= s.length || /[\s/'"\\]/.test(s[i + 1]!);
+  const isClosed = (from: number, q: string) => {
+    for (let i = s.indexOf(q, from); i >= 0; i = s.indexOf(q, i + 1)) if (closes(i)) return true;
+    return false;
+  };
   let cur = "";
   let quote: string | null = null;
   let any = false;
+  let mayQuote = true;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]!;
     if (quote) {
-      if (ch === quote) quote = null;
+      if (ch === quote && closes(i)) quote = null;
       else cur += ch;
-    } else if ((ch === "'" || ch === '"') && (!cur || any || cur.endsWith("/")) && s.includes(ch, i + 1)) {
+      continue;
+    }
+    if (!cur && !any && !/\s/.test(ch)) {
+      const word = /^\S+/.exec(s.slice(i))![0];
+      if (isFile(word)) {
+        out.push(word);
+        i += word.length - 1;
+        continue;
+      }
+    }
+    if ((ch === "'" || ch === '"') && mayQuote && isClosed(i + 1, ch)) {
       quote = ch;
       any = true;
     } else if (ch === "\\" && i + 1 < s.length) {
       cur += s[++i];
       any = true;
+      mayQuote = /['"]/.test(s[i]!);
     } else if (/\s/.test(ch)) {
       if (cur || any) out.push(cur);
       cur = "";
       any = false;
+      mayQuote = true;
     } else {
       cur += ch;
+      mayQuote = ch === "/";
     }
   }
   if (cur || any) out.push(cur);
