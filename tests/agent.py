@@ -740,6 +740,29 @@ try:
     cli("start", "-s", "blank", "--incognito")
     r = ctl("wait", "load", "--timeout", "5", session="blank")
     check("wait load on a session started without a URL: done", r.returncode == 0, (r.returncode, r.stderr))
+    # A crashed or hung tab is replaced by the next open, which reports the tab that took its place.
+    blank_url = json.loads(cli("devtools", "blank", "--json").stdout or "{}").get("browserURL", "")
+    def open_crashed(*args):
+        old = ctl_json("tabs", session="blank")[0]["id"]
+        crashed = ext("crash", blank_url, "")
+        r = ctl("open", *args, "--json", session="blank")
+        tabs = ctl_json("tabs", session="blank")
+        new = json.loads(r.stdout or "{}").get("id")
+        return (r.returncode == 0 and "crashed" in crashed.stdout and new != old and [t["id"] for t in tabs] == [new],
+                (old, crashed.stdout, crashed.stderr[-200:], r.returncode, r.stdout, r.stderr, tabs))
+    ok, why = open_crashed(f"{BASE}/page.html?after-crash")
+    check("open on a crashed tab: exit 0, in the tab that replaced it", ok and page_value("location.search + document.readyState", session="blank") == "?after-crashcomplete", why)
+    ok, why = open_crashed(f"{BASE}/page.html?no-wait", "--no-wait")
+    check("open --no-wait on a crashed tab: exit 0, naming the tab that replaced it", ok, why)
+    ctl("wait", "load", session="blank")
+    ok, why = open_crashed("about:blank", "--timeout", "10")
+    check("open about:blank on a crashed tab: exit 0", ok, why)
+    old = ctl_json("tabs", session="blank")[0]["id"]
+    ctl("eval", "setTimeout(() => { while (true); }, 0)", session="blank")
+    r = ctl("open", f"{BASE}/page.html?after-hang", "--timeout", "45", "--json", session="blank")
+    new = json.loads(r.stdout or "{}")
+    check("open on a hung tab: exit 0, in the tab that replaced it", r.returncode == 0 and new.get("id") not in (None, old)
+          and new.get("url", "").endswith("?after-hang"), (old, r.returncode, r.stdout, r.stderr))
     cli("kill", "blank")
     # ctl while a session is still starting (reopening a restart snapshot without a terminal): it waits, never "couldn't start".
     layout = {"spaces": [{"name": "kept", "active": 0, "tabs": [{"root": {"url": f"{BASE}/agent.html?r={i}"}, "focus": 0, "zoomed": False} for i in range(6)]}],
