@@ -355,8 +355,8 @@ class Agent {
       this.note(`going to ${url}`);
     }
     if (req.wait !== false) await this.waitLoad(page, this.deadline, true);
-    // A new tab is navigated a moment after it's in place: on its way only then.
-    else while (page.navSeq === 0 && this.app.isOpen(page) && Date.now() < this.deadline) await Bun.sleep(10);
+    // A new tab is navigated a moment after it's in place: on its way only then. (A crashed one never is: it's replaced.)
+    else while (page.navSeq === 0 && !page.crashed && this.app.isOpen(page) && Date.now() < this.deadline) await Bun.sleep(10);
     const t: Record<string, unknown> = { ...this.describe(page) };
     if (held) t.background = "the person at the terminal was busy: opened in the background, not shown";
     // The page stopped on a dialog (alert in its load): said at once; the page can't be asked anything until it's answered.
