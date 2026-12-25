@@ -88,7 +88,7 @@ export const SELECT_POPUP = String.raw`(() => {
     if (below >= Math.min(maxH, opts.length * itemH + 8) || below >= above) menu.style.top = r.bottom + "px";
     else menu.style.bottom = (vh - r.top) + "px";
     // (The menu stays open after a right or middle click: that click isn't the page's.)
-    menu.addEventListener("auxclick", (e) => { e.preventDefault(); e.stopPropagation(); });
+    for (const k of ["auxclick", "contextmenu"]) menu.addEventListener(k, (e) => { e.preventDefault(); e.stopPropagation(); });
     root.append(menu);
     // As a popover the menu is in the top layer, above modal <dialog>s and
     // fullscreen elements; the host itself is a transparent, click-through
