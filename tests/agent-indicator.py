@@ -127,6 +127,17 @@ try:
     time.sleep(max(0, 4.5 - returned))
     check("the tab is still marked while the page handles it (4.5 s in)", tab_dot(1) and space_dot(1), (tab_bar(), space_row(1)))
     check("the mark clears a few seconds after the page is done", h.wait_for(lambda: not tab_dot(1) and not space_dot(1), 8), (tab_bar(), space_row(1)))
+
+    # --- a crashed tab the agent's open replaces: the one in its place is marked
+    url = json.loads(subprocess.run(["bun", main, "devtools", SESSION, "--json"], cwd=ROOT, env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL,
+                                    capture_output=True, text=True, timeout=30).stdout or "{}").get("browserURL", "")
+    crashed = subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "crash", url, "page.html"], cwd=ROOT, env=dict(os.environ, **ENV),
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    r = ctl("open", f"{BASE}/page.html?replaced", "--tab", str(bg), "--json")
+    new = json.loads(r.stdout or "{}").get("id")
+    check("opening on a crashed tab replaces it", "crashed" in crashed.stdout and r.returncode == 0 and new not in (None, bg), (crashed.stdout, crashed.stderr, r.returncode, r.stdout, r.stderr))
+    check("the tab in its place is marked", h.wait_for(lambda: tab_dot(2) and space_dot(1), 2), (tab_bar(), space_row(1)))
+    check("and its mark clears", h.wait_for(lambda: not tab_dot(2) and not space_dot(1), 6), (tab_bar(), space_row(1)))
 finally:
     if h:
         h.stop_server(SESSION)

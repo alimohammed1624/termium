@@ -337,7 +337,7 @@ class Agent {
     const end = Date.now() + 10_000;
     const pages = [...this.driven];
     this.driven.clear();
-    while (!settled && Date.now() < end && !pages.some((p) => p.dialog || !this.app.isOpen(p))) await Bun.sleep(100);
+    while (!settled && Date.now() < end && !pages.map((p) => this.app.currentPage(p)).some((p) => p.dialog || !this.app.isOpen(p))) await Bun.sleep(100);
     for (const page of pages) this.app.agentDriving(page, false);
   }
 

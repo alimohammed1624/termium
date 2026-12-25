@@ -955,6 +955,9 @@ export class App {
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
       old.replacedBy = page;
+      // (An agent's mark goes on, on the page now in its place.)
+      page.agentActs = old.agentActs;
+      page.agentUntil = old.agentUntil;
       this.pages.delete(old.sessionId);
       this.byTarget.delete(old.targetId);
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
@@ -3915,6 +3918,7 @@ export class App {
    * AGENT_LINGER_MS after, so the person knows not to type into it.
    */
   agentDriving(page: Page, on: boolean): void {
+    page = this.currentPage(page);
     page.agentActs = Math.max(0, (page.agentActs ?? 0) + (on ? 1 : -1));
     if (!on) page.agentUntil = Date.now() + AGENT_LINGER_MS;
     this.agentPulse ??= setInterval(() => {
