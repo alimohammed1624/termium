@@ -181,6 +181,15 @@ export function printableKey(ch: string): { code: string; vk: number } {
   return PUNCT[ch] ?? { code: "", vk: 0 };
 }
 
+const PLAIN = "`1234567890-=[]\\;',./";
+const SHIFTED = "~!@#$%^&*()_+{}|:\"<>?";
+
+/** What a printable character's key types with Shift held (US layout). */
+export function shiftedChar(ch: string): string {
+  if (/^[a-z]$/.test(ch)) return ch.toUpperCase();
+  return SHIFTED[PLAIN.indexOf(ch)] ?? ch;
+}
+
 function makeKey(
   info: KeyInfo,
   mods: Mods,

@@ -155,6 +155,12 @@ try:
     check("type --append adds to the field", page_value("document.getElementById('name').value") == "Ada LovelaceGrace", r.stderr)
     ctl("click", name_id); r = ctl("key", "ctrl+a", "Backspace")
     check("key presses keys (ctrl+a, Backspace)", r.returncode == 0 and page_value("document.getElementById('name').value") == "", r.stderr)
+    ctl("eval", "window.keyLog = []; document.getElementById('name').onkeydown = e => keyLog.push([e.key, e.code, e.shiftKey])")
+    r = ctl("key", "shift+1", "shift+;", "/", "+")
+    st = page_value("[document.getElementById('name').value, window.keyLog]")
+    check("key types punctuation (shifted, and a lone +) with its key codes", r.returncode == 0
+          and st == ["!:/+", [["!", "Digit1", True], [":", "Semicolon", True], ["/", "Slash", False], ["+", "Equal", False]]], (r.returncode, r.stderr, st))
+    ctl("eval", "document.getElementById('name').onkeydown = null"); ctl("type", name_id, "")
     ctl("click", later_id)
     r = ctl("wait", "selector", "#late", "--timeout", "10")
     check("wait selector waits for an element that comes later", r.returncode == 0, (r.returncode, r.stderr))
@@ -505,6 +511,36 @@ try:
         if "extbusy" in t["url"]:
             ctl("close", str(t["id"]), "--force")
 
+    # --- a popup another client opens from the person's page: behind while they edit the address, in front when they're idle
+    here = next(t for t in ctl_json("tabs") if t["active"])
+    def client_popup(q):
+        ext("popup", f"http://127.0.0.1:{port}", here["url"], f"{BASE}/page.html?{q}=1")
+        wait_until(lambda: any(q in t["url"] for t in ctl_json("tabs")), 8)
+        return [(t["url"].split("?")[-1], t["active"]) for t in ctl_json("tabs") if q in t["url"]]
+    h.key("ctrl+l"); h.key("ctrl+a"); h.type("popup draft"); time.sleep(0.3)
+    popped = client_popup("popbusy")
+    check("a popup another client opens from the person's page while they edit the address: in the background, their draft intact",
+          popped == [("popbusy=1", False)] and "popup draft" in h.line(2), (popped, h.line(2)))
+    h.key("escape"); time.sleep(1.6)
+    popped = client_popup("popidle")
+    check("...and in front when they aren't", popped == [("popidle=1", True)], popped)
+    # The person's own click opens in front even with a prompt of termium's up (an upload path here), which a click leaves open.
+    ctl("select", str(here["id"])); time.sleep(0.5)
+    ctl("eval", "document.body.insertAdjacentHTML('afterbegin', '<div id=ownpop style=\"position:fixed;z-index:99;inset:0\"><input id=ownfile type=file><a id=ownlink target=_blank href=\"page.html?popown=1\">own</a></div>'); 1")
+    def click_on(id_):
+        x, y, w, ht = ctl_json("eval", f"(() => {{ const r = document.getElementById('{id_}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerWidth, innerHeight]; }})()")["value"]
+        h.click(h.cols * h.cell_w - w + int(x), h.rows * h.cell_h - ht + int(y))
+    click_on("ownfile"); asked = h.wait_text("Upload file:", 5); time.sleep(1.6)
+    click_on("ownlink"); wait_until(lambda: any("popown" in t["url"] for t in ctl_json("tabs")), 8)
+    popped = [t["active"] for t in ctl_json("tabs") if "popown" in t["url"]]
+    check("the person's own click on a link opens in front, even with an upload prompt open", asked and popped == [True], (asked, popped))
+    ctl("eval", "document.getElementById('ownpop').remove(); 1", str(here["id"]))
+    for t in ctl_json("tabs"):
+        if any(q in t["url"] for q in ("popbusy", "popidle", "popown")):
+            ctl("close", str(t["id"]), "--force")
+    check("...and the upload prompt is there again once that tab is closed", h.wait_text("Upload file:", 5), h.line(2))
+    h.key("escape"); time.sleep(1.6)
+
     # --- a background tab that was shown keeps its size after another client's override on it goes away
     hid = ctl_json("open", f"{BASE}/page.html?hid=1", "--new-tab", "--background").get("id")
     ctl("select", str(hid)); time.sleep(1.5); ctl("select", str(first)); time.sleep(1)
@@ -609,6 +645,16 @@ try:
     check("a wait that times out: exit 4", r.returncode == 4, (r.returncode, r.stderr))
     r = ctl("frobnicate")
     check("an unknown command: exit 2", r.returncode == 2, (r.returncode, r.stderr))
+    ctl("eval", "window.presses = []; document.onmousedown = e => presses.push(e.button)")
+    r = ctl("click", "--xy", "10,10", "--right", "--middle")
+    check("click --right --middle: exit 2, naming both", r.returncode == 2 and "--right and --middle" in r.stderr, (r.returncode, r.stderr))
+    bad = {v: ctl("click", "--xy", v) for v in ("1..2,10", "10,1.2.3", ".,10", "9" * 400 + ",10", "9" * 40 + ",10", "abc,10", "10")}
+    check("click --xy with a malformed number: exit 2 with the --xy message",
+          all(r.returncode == 2 and "--xy takes X,Y" in r.stderr for r in bad.values()), [(v[:10], len(v), r.returncode, r.stderr) for v, r in bad.items()])
+    r = ctl("click", "--xy", "10.5,10.", "--middle")
+    st = page_value("presses")
+    check("...none of them reached the page; a good --xy with one button does", r.returncode == 0 and st == [1], (r.returncode, r.stderr, st))
+    ctl("eval", "document.onmousedown = null")
     r = ctl("eval", "nope.nope")
     check("a script error: exit 1 with the message", r.returncode == 1 and "ReferenceError" in r.stderr, (r.returncode, r.stderr))
 
@@ -728,6 +774,20 @@ try:
     check("detached: another client's viewport, once let go, gives way to 1280x800 again",
           json.loads(r.stdout or "[]") == [500, 400] and wait_until(lambda: page_value("[innerWidth, innerHeight]", session="bg") == [1280, 800], 10),
           (r.stdout, page_value("[innerWidth, innerHeight]", session="bg")))
+    # open --no-wait asks nothing of a page: a busy one doesn't hold it up.
+    ctl("eval", "setTimeout(() => { const e = Date.now() + 6000; while (Date.now() < e); }, 0)", session="bg")
+    t0 = time.time()
+    r = ctl("open", f"{BASE}/page.html?no-wait", "--no-wait", "--json", session="bg")
+    took = time.time() - t0
+    check(f"open --no-wait while the page's script is busy: returns at once with the address ({took:.1f}s)", r.returncode == 0 and took < 3
+          and json.loads(r.stdout or "{}").get("url") == f"{BASE}/page.html?no-wait", (r.returncode, r.stdout, r.stderr))
+    r = ctl("wait", "url", "?no-wait", "--timeout", "30", session="bg")
+    check("...and the page gets there", r.returncode == 0, (r.returncode, r.stderr))
+    r = ctl("open", f"{BASE}/page.html?no-wait-new", "--new-tab", "--no-wait", "--json", session="bg")
+    j = json.loads(r.stdout or "{}")
+    check("open --new-tab --no-wait: answers with the address, already loading", r.returncode == 0 and j.get("url") == f"{BASE}/page.html?no-wait-new"
+          and j.get("loading") is True, (r.returncode, r.stdout, r.stderr))
+    ctl("close", str(j.get("id")), session="bg")
     r = cli("kill", "bg")
     check("kill ends it", r.returncode == 0 and server_pid("bg") is None, (r.returncode, r.stderr))
     # kill takes a session's restart snapshot with it (running or not).
@@ -740,6 +800,62 @@ try:
     cli("start", "-s", "blank", "--incognito")
     r = ctl("wait", "load", "--timeout", "5", session="blank")
     check("wait load on a session started without a URL: done", r.returncode == 0, (r.returncode, r.stderr))
+    # A crashed or hung tab is replaced by the next open, which reports the tab that took its place.
+    blank_url = json.loads(cli("devtools", "blank", "--json").stdout or "{}").get("browserURL", "")
+    def open_crashed(*args):
+        old = ctl_json("tabs", session="blank")[0]["id"]
+        crashed = ext("crash", blank_url, "")
+        r = ctl("open", *args, "--json", session="blank")
+        tabs = ctl_json("tabs", session="blank")
+        new = json.loads(r.stdout or "{}").get("id")
+        return (r.returncode == 0 and "crashed" in crashed.stdout and new != old and [t["id"] for t in tabs] == [new],
+                (old, crashed.stdout, crashed.stderr[-200:], r.returncode, r.stdout, r.stderr, tabs))
+    ok, why = open_crashed(f"{BASE}/page.html?after-crash")
+    check("open on a crashed tab: exit 0, in the tab that replaced it", ok and page_value("location.search + document.readyState", session="blank") == "?after-crashcomplete", why)
+    ok, why = open_crashed(f"{BASE}/page.html?no-wait", "--no-wait")
+    check("open --no-wait on a crashed tab: exit 0, naming the tab that replaced it", ok, why)
+    ctl("wait", "load", session="blank")
+    ok, why = open_crashed("about:blank", "--timeout", "10")
+    check("open about:blank on a crashed tab: exit 0", ok, why)
+    old = ctl_json("tabs", session="blank")[0]["id"]
+    ctl("eval", "setTimeout(() => { while (true); }, 0)", session="blank")
+    r = ctl("open", f"{BASE}/page.html?after-hang", "--timeout", "45", "--json", session="blank")
+    new = json.loads(r.stdout or "{}")
+    check("open on a hung tab: exit 0, in the tab that replaced it", r.returncode == 0 and new.get("id") not in (None, old)
+          and new.get("url", "").endswith("?after-hang"), (old, r.returncode, r.stdout, r.stderr))
+    # Replaced (for an earlier address) while an open waits for the person: it goes on waiting, then goes where it was asked to.
+    bp = Term(["bun", main, "attach", "blank"], cwd=ROOT, env=ENV)
+    bp.wait_frames(1, 20)
+    old = new.get("id")
+    ctl("eval", "setTimeout(() => { while (true); }, 0)", session="blank"); t0 = time.time()
+    ctl("open", f"{BASE}/page.html?earlier", "--no-wait", "--timeout", "1", session="blank")
+    time.sleep(max(0, t0 + 11 - time.time())); bp.key("ctrl+b"); bp.key("question")
+    opener = subprocess.Popen(["bun", main, "ctl", "-s", "blank", "open", f"{BASE}/page.html?wanted", "--timeout", "45", "--json"], cwd=ROOT,
+                              env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    waiting = opener.poll() is None and ctl_json("tabs", session="blank")[0]["id"] == old
+    replaced = wait_until(lambda: ctl_json("tabs", session="blank")[0]["id"] != old, 30)
+    time.sleep(2)
+    during = (opener.poll(), [t["url"] for t in ctl_json("tabs", session="blank")])
+    check("open on a hung tab that's replaced while the person reads help: goes on waiting for them",
+          waiting and replaced and during == (None, [f"{BASE}/page.html?earlier"]), (waiting, replaced, during))
+    bp.key("escape")
+    out, err = opener.communicate(timeout=60)
+    new = json.loads(out or "{}")
+    check("...then goes to its own address, not the earlier one", opener.returncode == 0 and new.get("id") not in (None, old)
+          and new.get("url", "").endswith("?wanted") and [t["url"] for t in ctl_json("tabs", session="blank")] == [new["url"]], (old, opener.returncode, out, err))
+    # The person closes the crashed tab an open waits for: said so, and it doesn't come back.
+    ctl("open", f"{BASE}/page.html?second", "--new-tab", session="blank")
+    ext("crash", blank_url, "?second"); time.sleep(0.5)
+    bp.key("ctrl+b"); bp.key("question"); time.sleep(0.5)
+    opener = subprocess.Popen(["bun", main, "ctl", "-s", "blank", "open", f"{BASE}/page.html?reopened", "--timeout", "20"], cwd=ROOT,
+                              env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1); bp.key("escape"); bp.key("ctrl+w")
+    out, err = opener.communicate(timeout=60)
+    left = [t["url"] for t in ctl_json("tabs", session="blank")]
+    check("open on a crashed tab the person closes meanwhile: exit 1, not reopened",
+          opener.returncode == 1 and "closed" in err and left == [new["url"]], (opener.returncode, out, err, left))
+    bp.close()
     cli("kill", "blank")
     # ctl while a session is still starting (reopening a restart snapshot without a terminal): it waits, never "couldn't start".
     layout = {"spaces": [{"name": "kept", "active": 0, "tabs": [{"root": {"url": f"{BASE}/agent.html?r={i}"}, "focus": 0, "zoomed": False} for i in range(6)]}],

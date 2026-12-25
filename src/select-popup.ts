@@ -74,7 +74,8 @@ export const SELECT_POPUP = String.raw`(() => {
       rowCss(d, { "padding-left": g ? "22px" : "10px", color: disabled[i] ? "#999" : "#111" });
       d.textContent = o.label || o.text || " ";
       d.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
-      d.addEventListener("mouseup", (e) => { e.preventDefault(); e.stopPropagation(); if (enabled(i)) choose(sel, i); });
+      // Only the primary button picks an option; the others leave the menu as it is.
+      d.addEventListener("mouseup", (e) => { e.preventDefault(); e.stopPropagation(); if (e.button === 0 && enabled(i)) choose(sel, i); });
       d.addEventListener("mousemove", () => { if (enabled(i) && active !== i) setActive(i); });
       menu.appendChild(d);
       rows[i] = d;
@@ -86,6 +87,8 @@ export const SELECT_POPUP = String.raw`(() => {
     menu.style.maxHeight = maxH + "px";
     if (below >= Math.min(maxH, opts.length * itemH + 8) || below >= above) menu.style.top = r.bottom + "px";
     else menu.style.bottom = (vh - r.top) + "px";
+    // (The menu stays open after a right or middle click: that click isn't the page's.)
+    for (const k of ["auxclick", "contextmenu"]) menu.addEventListener(k, (e) => { e.preventDefault(); e.stopPropagation(); });
     root.append(menu);
     // As a popover the menu is in the top layer, above modal <dialog>s and
     // fullscreen elements; the host itself is a transparent, click-through
