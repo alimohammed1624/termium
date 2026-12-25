@@ -868,7 +868,7 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
         app?.repaintVisible();
         return;
       case "copyFailed":
-        // The terminal's termium found the copy can't reach the clipboard (see clipboardViaTmux).
+        // The terminal's termium found the copy can't reach the clipboard (see sendCopy).
         app?.copyFailed(String(msg.why ?? ""));
         return;
       case "ping":

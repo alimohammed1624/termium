@@ -152,7 +152,8 @@ try:
     import base64
     def copy(text, times=1):
         """Selects `text` (repeated) in the page and presses Ctrl+C: what reached the outer terminal's clipboard."""
-        cli("ctl", "eval", "(() => { const e = document.getElementById('inp'); e.value = " + json.dumps(text) + f".repeat({times}); e.focus(); e.select(); }})()")
+        cli("ctl", "eval", "(() => { let e = document.getElementById('inp'); "
+            "if (!e) { e = document.createElement('input'); e.id = 'inp'; document.body.prepend(e); } e.value = " + json.dumps(text) + f".repeat({times}); e.focus(); e.select(); }})()")
         start = len(t.raw); t.write("\x03")
         t.wait_for(lambda: f"Copied {len(text) * times} " in t.line(2) or "Not copied" in t.line(2), 10); time.sleep(0.7)
         return [base64.b64decode(m) for m in _re.findall(rb"\x1b\]52;c?;([A-Za-z0-9+/=]*)", bytes(t.raw[start:]))]
@@ -161,6 +162,7 @@ try:
         text = f"copied with {setting}"
         got = copy(text)
         check(f"tmux: ctrl+c copies with set-clipboard {setting}", got == [text.encode()], got)
+    check("tmux: ...and with it on, tmux keeps the copy in a paste buffer too", tmux("show-buffer").stdout == "copied with on", tmux("list-buffers").stdout)
     tmux("set", "-s", "set-clipboard", "external")
     # ...and where it can't, it says so rather than "Copied"
     got = copy("x", 1_000_000)
@@ -283,6 +285,13 @@ try:
     big_now = lambda: any(len(t.images.get(i, b"")) > 1_000_000 for i in t.virtual) and b"\x1b_Gm=1;" in bytes(t.raw[before:])
     check("tmux: without files, a large picture arrives whole in paced chunks", t.wait_for(big_now, 40),
           {i: len(t.images.get(i, b"")) for i in t.virtual})
+    # tmux drops what passes through it while a redraw is pending, as it nearly always is with
+    # pictures streaming inline: a copy is sent again until it's known to have arrived.
+    tmux("select-pane", "-t", "main.1")
+    t.write("\x0c"); time.sleep(0.4); t.write(f"{BASE}/anim.html\r"); time.sleep(4)
+    arrived = [copy(f"streaming {i}")[-1:] == [f"streaming {i}".encode()] for i in range(4)]
+    check("tmux: copies arrive while pictures stream without files", all(arrived), (arrived, t.line(2)))
+    t.write("\x0c"); time.sleep(0.4); t.write(f"{BASE}/noise.html\r"); time.sleep(3)
     # Full redraws (sidebar on and off, a new tab and back) with large pictures, paced: each
     # synchronized update must reach tmux whole, not held open across the pacing waits.
     tmux("select-pane", "-t", "main.1")

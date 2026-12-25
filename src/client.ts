@@ -32,7 +32,7 @@ import {
   graphicsDir,
   sweepGraphicsFiles,
 } from "./session";
-import { clipboardViaTmux, drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, type TmuxClipboard } from "./terminal";
+import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, takeCopies, throughTmux } from "./terminal";
 
 export interface ClientOptions {
   name: string;
@@ -72,8 +72,8 @@ function tmuxPassthroughSetting(): string | null {
   }
 }
 
-/** Inside tmux: its options for a copy, asked at each one (they can change while termium runs). */
-function tmuxClipboard(): TmuxClipboard {
+/** Inside tmux: its options for a copy, asked at each one (they can change while termium runs); "" if it doesn't say. */
+function tmuxCopyOptions(): { setClipboard: string; passthrough: string; maxBytes: number } {
   let out = "";
   try {
     const args = ["display-message", "-p"];
@@ -82,8 +82,9 @@ function tmuxClipboard(): TmuxClipboard {
     if (r.exitCode === 0) out = r.stdout.toString().trim();
   } catch {}
   const [setClipboard = "", passthrough = "", max] = out.split("|");
-  // (Before tmux 3.6 the size was fixed, at the default of today's option.)
-  return { setClipboard, passthrough, maxBytes: Number(max) || 1024 * 1024 };
+  // tmux drops an escape sequence that doesn't fit its buffer, which grows by
+  // doubling up to this size (fixed before tmux 3.6, at today's default).
+  return { setClipboard, passthrough, maxBytes: 2 ** Math.floor(Math.log2(Number(max) || 1024 * 1024)) };
 }
 
 /**
@@ -359,8 +360,10 @@ export async function runClient(o: ClientOptions): Promise<void> {
   };
   let onCapsDone: (() => void) | null = null;
   let onGraphics: (() => void) | null = null;
-  /** The tmux flow-control query being waited for (see pump). */
-  let flowWait: { id: number; done: () => void } | null = null;
+  /** The tmux round trips being waited for, by query id (see pump). */
+  const flowWaits = new Map<number, () => void>();
+  /** The terminal has answered a graphics query: it does, so no answer means tmux dropped it. */
+  let graphicsAnswered = false;
   let onFileProbe: ((ok: boolean) => void) | null = null;
   /** Pictures go to the terminal as temporary files (tmux, terminal on this machine). */
   let fileTransport = false;
@@ -390,13 +393,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const parser = new InputParser((ev) => {
     switch (ev.type) {
       case "kittyGraphics":
+        graphicsAnswered = true;
         if (ev.id === 31) {
           caps.graphics = ev.message === "OK";
           onGraphics?.();
         } else if (ev.id === 32) {
           onFileProbe?.(ev.message === "OK");
-        } else if (flowWait && ev.id === flowWait.id) {
-          flowWait.done();
+        } else {
+          flowWaits.get(ev.id)?.();
         }
         return;
       case "kittyKeyboard":
@@ -666,14 +670,15 @@ export async function runClient(o: ClientOptions): Promise<void> {
   // was delivered), and within a picture slices are spaced out in time. A
   // query must never land between the chunks of one picture: the terminal
   // would take it as the end of that transfer.
-  const outQueue: { data: string; done?: () => void }[] = [];
+  const outQueue: { data: string; done?: () => void; copy?: boolean }[] = [];
   let pumping = false;
   let sent = 0;
   let flowSeq = 0;
   /** Round trips work (they don't while tmux has the pane hidden). */
   let flowOk = true;
   const budget = () => Math.max(8192, (process.stdout.columns || 80) * (process.stdout.rows || 24) * 2);
-  const roundTrip = async (timeoutMs: number): Promise<boolean> => {
+  /** Whether the terminal answers a query through tmux in time; with `along`, whether that got there with it. */
+  const roundTrip = async (timeoutMs: number, along = ""): Promise<boolean> => {
     if (!paneActive) {
       // Its answer would go to another pane: don't ask, just wait a little.
       await Bun.sleep(Math.min(timeoutMs, 300));
@@ -681,13 +686,41 @@ export async function runClient(o: ClientOptions): Promise<void> {
     }
     const id = 1_000_000 + (flowSeq = (flowSeq + 1) % 1_000_000);
     let answered = false;
-    const reply = new Promise<void>((r) => (flowWait = { id, done: () => ((answered = true), r()) }));
+    const reply = new Promise<void>((r) => flowWaits.set(id, () => ((answered = true), r())));
     parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
-    out(`\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`);
+    const query = `\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`;
+    out(along ? throughTmux(along + query) : query);
     await Promise.race([reply, Bun.sleep(timeoutMs)]);
-    if (flowWait?.id === id) flowWait = null;
-    parser.expectApc = false;
+    flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
     return answered;
+  };
+  /**
+   * Puts a copy (an OSC 52 escape) on the terminal's clipboard through tmux.
+   * tmux only takes it from a program with set-clipboard on (the default is
+   * "external"), so it goes through its passthrough, as pictures do. tmux
+   * drops that while it has a redraw pending: sent again until the query
+   * that goes along is answered. The session is told if it can't get there.
+   */
+  const sendCopy = async (copy: string): Promise<void> => {
+    const tmux = tmuxCopyOptions();
+    const failed = (why: string) => send({ t: "copyFailed", why });
+    const off = tmux.passthrough === "off";
+    if (off && tmux.setClipboard !== "on") return failed("tmux has allow-passthrough off");
+    if (copy.length + 100 > tmux.maxBytes) return failed("too long for tmux");
+    if (off) return out(copy);
+    if (tmux.setClipboard === "on") {
+      // tmux would have kept it in a paste buffer too.
+      try {
+        Bun.spawnSync(["tmux", "load-buffer", "-"], { stdin: Buffer.from(copy.replace(/^.*;|\x1b\\$/g, ""), "base64"), stdout: "ignore", stderr: "ignore" });
+      } catch {}
+    }
+    ({ active: paneActive, visible: paneVisible } = tmuxPane());
+    if (!paneActive || !graphicsAnswered) return out(throughTmux(copy)); // no way to know
+    for (const ms of [250, 500, 1000, 2000]) {
+      if (leaving || (await roundTrip(ms, copy))) return;
+    }
+    failed("tmux didn't pass it on");
   };
   /** tmux answers again: send the pictures once more, and see whether files work now. */
   let probing = false;
@@ -740,7 +773,11 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (pumping) return;
     pumping = true;
     while (outQueue.length) {
-      const { data, done } = outQueue.shift()!;
+      const { data, done, copy } = outQueue.shift()!;
+      if (copy) {
+        await sendCopy(data);
+        continue;
+      }
       // The pictures go first, then the text; the pictures' order among
       // themselves (deletes before a reused id is sent again) is kept.
       const apcs = data.match(/\x1b_G[^\x1b]*\x1b\\/g) ?? [];
@@ -832,9 +869,11 @@ export async function runClient(o: ClientOptions): Promise<void> {
   /** Terminal output from the session. */
   const emit = (data: string, done?: () => void) => {
     if (inTmux && data.includes("\x1b]52;")) {
-      const copy = clipboardViaTmux(data, tmuxClipboard());
-      data = copy.data;
-      if (copy.failed) send({ t: "copyFailed", why: copy.failed });
+      // Through the queue: the query that goes along mustn't land between the chunks of a picture.
+      const taken = takeCopies(data);
+      data = taken.data;
+      for (const copy of taken.copies) outQueue.push({ data: copy, copy: true });
+      void pump();
     }
     if (!inTmux || !placeholders) return out(data, done);
     if (!paneVisible && data.includes("\x1b_G")) {
