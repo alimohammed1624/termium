@@ -1777,7 +1777,8 @@ export class App {
     was: { w: number; h: number },
     want: { width: number; height: number; deviceScaleFactor: number },
   ): Promise<boolean> {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
       const probe = this.cdp
         .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
         .then((r) => (r?.result?.value ?? []) as number[])
@@ -1787,7 +1788,7 @@ export class App {
       const frame = { w: outerW - was.w, h: outerH - was.h };
       if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
       if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
-      await Bun.sleep(50);
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
     }
     return false;
   }

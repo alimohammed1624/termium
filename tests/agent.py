@@ -61,8 +61,11 @@ def ctl_json(*args, session="watch"):
 def ext(*args):
     return run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), *args], 60)
 
-def page_value(expr, session="watch"):
-    return ctl_json("eval", expr, session=session).get("value")
+def page_value(expr, session="watch", tab=None):
+    return ctl_json("eval", expr, *([str(tab)] if tab else []), session=session).get("value")
+
+def tab_of(part, session="watch"):
+    return next((t["id"] for t in ctl_json("tabs", session=session) if part in t["url"]), None)
 
 def server_pid(session):
     try:
@@ -697,6 +700,11 @@ try:
     resizes = page_value("resizes", session="scaled"); time.sleep(3)
     check("...and a page that fakes its pixel ratio isn't resized over and over", resizes and page_value("resizes", session="scaled") == resizes,
           (resizes, page_value("resizes", session="scaled")))
+    # On a tab behind another in the browser's window, sizes take longer to land.
+    ext("create", scaled_url, f"{BASE}/agent.html?behind"); ext("create", scaled_url, f"{BASE}/agent.html?front"); time.sleep(1)
+    behind = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", "scaled", tab_of("behind", "scaled"))
+    ext("viewport", scaled_url, "behind", "800", "600", "2.5")
+    check("...and on a tab behind another it comes back too", wait_until(lambda: behind() == [1280, 800, 2], 10), behind())
     cli("kill", "-s", "scaled")
     # Typed and pasted text never reaches the debug log (TERMIUM_DEBUG traces DevTools traffic).
     dbg = Term(["bun", main, "-s", "dbg", "--incognito", f"{BASE}/agent.html"], cwd=ROOT, env=dict(ENV, TERMIUM_DEBUG="1"))
