@@ -1286,6 +1286,8 @@ export class App {
 
   private reload(page: Page, ignoreCache = false): void {
     if (this.wedged(page)) return void this.recover(page, page.url);
+    // Blocked on a dialog, it would reload without asking about unsaved changes.
+    if (page.dialog) return;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -2407,14 +2409,18 @@ export class App {
       };
       const all = measure(true);
       const { texts, w: bw } = room - all.w >= need ? all : measure(false);
+      let left = Math.max(0, room);
       return {
-        w: bw,
+        w: Math.min(bw, left),
         draw: (x: number) => {
           let out = "";
           list.forEach(([, , yes], i) => {
-            out += bg(C.yellow) + " " + bg(C.base) + fg(C.text) + BOLD + texts[i] + RESET;
-            this.clicks.add(2, x + 1, width(texts[i]!), (b) => b === 0 && this.answerPrompt(yes));
-            x += width(texts[i]!) + 1;
+            if (left < 2) return; // (a very narrow line: what fits of them)
+            const text = truncate(texts[i]!, left - 1);
+            out += bg(C.yellow) + " " + bg(C.base) + fg(C.text) + BOLD + text + RESET;
+            this.clicks.add(2, x + 1, width(text), (b) => b === 0 && this.answerPrompt(yes));
+            x += width(text) + 1;
+            left -= width(text) + 1;
           });
           return out;
         },
@@ -4025,7 +4031,8 @@ export class App {
       m.scroll(ev.wheel === "up" ? -1 : ev.wheel === "down" ? 1 : 0);
       this.queueChrome();
     } else if (ev.action === "press") {
-      // A click outside only closes the menu.
+      // A click outside only closes the menu; inside, only the left button chooses.
+      if (m.contains(col, row) && ev.button !== 0) return;
       const item = m.item(m.hit(col, row));
       const page = m.mark(col, row);
       if (item) this.runMenuItem(item.run);
@@ -4082,7 +4089,7 @@ export class App {
       key("Reload", "Ctrl+R", "ctrl+r", !page),
       key("Hard reload", "Ctrl+Shift+R", "ctrl+shift+r", !page),
       { label: "Copy selection", key: "Ctrl+C", disabled: !page, run: () => page && void this.copySelection(page) },
-      { label: "Copy page address", disabled: !page, run: () => page && this.copyText(page.url, "address") },
+      { label: "Copy page address", disabled: !page || page.url.includes(MARKER), run: () => page && this.copyText(page.url, "address") },
       "-",
       key("New tab", "Ctrl+T", "ctrl+t"),
       prefix("Next tab", "^B n", "n"),
@@ -4125,7 +4132,7 @@ export class App {
     };
     const url = tab.focused.url.includes(MARKER) ? undefined : tab.focused.url;
     this.openMenu([
-      { label: "Reload", key: "Ctrl+R", run: live(() => this.reload(tab.focused)) },
+      { label: "Reload", key: "Ctrl+R", disabled: !!tab.focused.dialog, run: live(() => this.reload(tab.focused)) },
       { label: "Duplicate", run: live(() => this.newTab(url)) },
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
       "-",
@@ -4215,7 +4222,7 @@ export class App {
     const found = (await Promise.all(sessions.map((sid) => ask(sid).catch(() => [])))).flat();
     // Older answers (a right-click termium didn't send, an agent's) aren't about this one.
     const info = found.filter((i) => i.at >= pressed).sort((a, b) => b.at - a.at)[0];
-    if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons) return;
+    if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons || this.drag || this.reorder) return;
     const live = (run: () => void) => () => {
       if (this.pages.has(page.sessionId)) run();
     };
@@ -4235,7 +4242,7 @@ export class App {
           ]
         : []),
       ...(info.selection ? [{ label: "Copy", key: "Ctrl+C", run: live(() => void this.copySelection(page)) }] : []),
-      { label: "Copy page address", run: live(() => this.copyText(page.url, "address")) },
+      { label: "Copy page address", disabled: page.url.includes(MARKER), run: live(() => this.copyText(page.url, "address")) },
     ], { col, row });
   }
 

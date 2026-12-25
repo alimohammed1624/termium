@@ -242,7 +242,10 @@ export const CONTEXT_PROBE = String.raw`(() => {
     try { link = a ? (typeof a.href === "string" ? a.href : new URL(a.href.baseVal, a.baseURI).href) : ""; } catch {}
     // Once every listener has run: whether the page took the right-click for itself.
     setTimeout(() => {
-      last = { at: Date.now(), prevented: e.defaultPrevented, link, selection: String(getSelection()).length > 0 };
+      // (Nothing is copied out of a password field.)
+      const f = document.activeElement;
+      const selection = !(f && f.type === "password") && String(getSelection()).length > 0;
+      last = { at: Date.now(), prevented: e.defaultPrevented, link, selection };
     });
   }, true);
   // (Kept, not taken on read: termium picks the newest since its press, and

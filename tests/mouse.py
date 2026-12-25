@@ -242,6 +242,27 @@ try:
             t.click_cell(79, 2); time.sleep(0.6); t.scroll(700, 200, down=True, n=12); time.sleep(0.5)
             click_text("Rename space"); time.sleep(0.6); t.type("work"); time.sleep(0.3); click_text(" OK", row=2); time.sleep(0.6)
             check("clicking OK renames the space", find("work", 3) is not None, t.line(3))
+            # A menu's items take only the left button (Back/Forward and the middle one don't choose).
+            click_text("menu test", row=1, button=2); time.sleep(0.6)
+            at = click_text("Duplicate", button=1); t.click_cell(at[0], at[1], 128); time.sleep(0.8)
+            check("the middle and Back buttons don't choose from a menu", find("Duplicate") is not None and " 2 " not in t.line(1), t.line(1))
+            t.key("escape"); time.sleep(0.4)
+            # A password field's text isn't offered for copying.
+            t.click(220 + 340, 40 + 270); t.mouse(220 + 340, 40 + 270, 0); time.sleep(0.6)
+            t.click(220 + 340, 40 + 270, button=2); time.sleep(1)
+            check("no Copy for a password", t.wait_text("Copy page address", 5) and not any("Ctrl+C" in t.line(r) for r in range(1, 25)))
+            t.key("escape"); time.sleep(0.4)
+            # A page blocked on a dialog isn't reloaded from its tab's menu (Ctrl+R doesn't either).
+            evaluate("(() => { window.kept = 1; return 1; })()")
+            t.click(220 + 200, 40 + 210); time.sleep(0.8)
+            click_text("menu test", row=1, button=2); time.sleep(0.6); click_text("Reload"); time.sleep(0.8)
+            t.key("escape"); time.sleep(0.4); click_text(" OK", row=2); time.sleep(0.8)
+            check("a page blocked on a dialog isn't reloaded from the tab menu", evaluate("window.kept") == [1], evaluate("window.kept"))
+            # Very narrow: the buttons stay on their line.
+            t.click(220 + 35, 40 + 210); time.sleep(0.8); t.resize(12, 20); time.sleep(1.2)
+            check("confirm() in 12 columns: the buttons stay on their line", "OK" in t.line(2) and not t.line(3).strip(), (t.line(2), t.line(3)))
+            click_text("OK", row=2); time.sleep(0.6); t.resize(80, 24); time.sleep(1.2)
+            check("...and OK answers", evaluate("window.answer") == [True], evaluate("window.answer"))
             # Unsaved changes: the question itself always shows.
             t.click(220 + 300, 40 + 300); t.key("a"); time.sleep(0.3)
             evaluate("(() => { addEventListener('beforeunload', (e) => e.preventDefault()); return 1; })()")
