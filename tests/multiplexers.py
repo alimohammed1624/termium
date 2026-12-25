@@ -148,6 +148,29 @@ try:
     t.write(f"{BASE}/page.html\r")
     check("tmux: keyboard input reaches termium", t.wait_for(lambda: state(prof) is not None, 25))
 
+    # Ctrl+C reaches the terminal's clipboard, once, whatever tmux's set-clipboard says ("external" is its default)
+    import base64
+    def copy(text, times=1):
+        """Selects `text` (repeated) in the page and presses Ctrl+C: what reached the outer terminal's clipboard."""
+        cli("ctl", "eval", "(() => { const e = document.getElementById('inp'); e.value = " + json.dumps(text) + f".repeat({times}); e.focus(); e.select(); }})()")
+        start = len(t.raw); t.write("\x03")
+        t.wait_for(lambda: f"Copied {len(text) * times} " in t.line(2) or "Not copied" in t.line(2), 10); time.sleep(0.7)
+        return [base64.b64decode(m) for m in _re.findall(rb"\x1b\]52;c?;([A-Za-z0-9+/=]*)", bytes(t.raw[start:]))]
+    for setting in ("external", "on", "off"):
+        tmux("set", "-s", "set-clipboard", setting)
+        text = f"copied with {setting}"
+        got = copy(text)
+        check(f"tmux: ctrl+c copies with set-clipboard {setting}", got == [text.encode()], got)
+    tmux("set", "-s", "set-clipboard", "external")
+    # ...and where it can't, it says so rather than "Copied"
+    got = copy("x", 1_000_000)
+    check("tmux: a copy too long for tmux says it wasn't copied", got == [] and "Not copied" in t.line(2), (len(got), t.line(2)))
+    t.wait_for(lambda: "Not copied" not in t.line(2), 10)
+    tmux("set", "-g", "allow-passthrough", "off")
+    got = copy("not this")
+    check("tmux: so does one with allow-passthrough off", got == [] and "Not copied" in t.line(2), (got, t.line(2)))
+    tmux("set", "-g", "allow-passthrough", "on")
+
     # switching tabs: the old picture is deleted only after the new one and its cells are out
     t.write("\x14"); time.sleep(1); t.write(f"{PAGE}\r")  # Ctrl+T, a second tab
     t.wait_for(lambda: len(t.virtual) >= 2, 20); time.sleep(2)

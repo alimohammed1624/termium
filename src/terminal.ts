@@ -193,6 +193,33 @@ export function setClipboard(text: string): string {
   return `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}${ST}`;
 }
 
+/** tmux's options that decide whether a copy gets through it ("" if tmux doesn't say). */
+export interface TmuxClipboard {
+  setClipboard: string;
+  passthrough: string;
+  /** Most bytes tmux takes in one escape sequence; it drops a longer one. */
+  maxBytes: number;
+}
+
+/**
+ * Makes the clipboard escapes (OSC 52) in `data` reach the terminal around
+ * tmux. tmux only takes them from programs with set-clipboard on (the
+ * default is "external"); otherwise they go through its passthrough, as
+ * pictures do. `failed` says why if one can't get through (it's left out).
+ */
+export function clipboardViaTmux(data: string, tmux: TmuxClipboard): { data: string; failed: string | null } {
+  let failed: string | null = null;
+  data = data.replace(/\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g, (m) => {
+    const direct = tmux.setClipboard === "on";
+    const seq = direct ? m : `${ESC}Ptmux;${m.replaceAll(ESC, ESC + ESC)}${ST}`;
+    if (!direct && tmux.passthrough === "off") failed = "tmux has allow-passthrough off";
+    else if (seq.length > tmux.maxBytes) failed = "too long for tmux";
+    else return seq;
+    return "";
+  });
+  return { data, failed };
+}
+
 // ------------------------------------------------- unicode placeholders
 //
 // Inside tmux an image can't be placed at a cell: tmux moves the outer

@@ -32,7 +32,7 @@ import {
   graphicsDir,
   sweepGraphicsFiles,
 } from "./session";
-import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough } from "./terminal";
+import { clipboardViaTmux, drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, type TmuxClipboard } from "./terminal";
 
 export interface ClientOptions {
   name: string;
@@ -70,6 +70,20 @@ function tmuxPassthroughSetting(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Inside tmux: its options for a copy, asked at each one (they can change while termium runs). */
+function tmuxClipboard(): TmuxClipboard {
+  let out = "";
+  try {
+    const args = ["display-message", "-p"];
+    if (process.env.TMUX_PANE) args.push("-t", process.env.TMUX_PANE);
+    const r = Bun.spawnSync(["tmux", ...args, "#{set-clipboard}|#{allow-passthrough}|#{input-buffer-size}"], { stdout: "pipe", stderr: "ignore" });
+    if (r.exitCode === 0) out = r.stdout.toString().trim();
+  } catch {}
+  const [setClipboard = "", passthrough = "", max] = out.split("|");
+  // (Before tmux 3.6 the size was fixed, at the default of today's option.)
+  return { setClipboard, passthrough, maxBytes: Number(max) || 1024 * 1024 };
 }
 
 /**
@@ -817,6 +831,11 @@ export async function runClient(o: ClientOptions): Promise<void> {
 
   /** Terminal output from the session. */
   const emit = (data: string, done?: () => void) => {
+    if (inTmux && data.includes("\x1b]52;")) {
+      const copy = clipboardViaTmux(data, tmuxClipboard());
+      data = copy.data;
+      if (copy.failed) send({ t: "copyFailed", why: copy.failed });
+    }
     if (!inTmux || !placeholders) return out(data, done);
     if (!paneVisible && data.includes("\x1b_G")) {
       // Not shown: tmux would drop the pictures anyway (and files would
