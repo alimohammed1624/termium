@@ -161,6 +161,21 @@ try:
     t.key("escape"); time.sleep(0.3)
     check("select menu Esc keeps value", (state() or {}).get("sel") == "gamma")
 
+    # 6c'. only the primary button picks an option; the others leave the menu open
+    def option_at(i):
+        "Pixel position of option i in the open menu (24 px rows, below the select)."
+        r = next(p["value"] for p in pages("(() => { const e = document.getElementById('sel'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x, r.bottom]; })()") if p["value"])
+        return 220 + int(r[0]) + 30, 40 + int(r[1]) + 5 + 24 * i + 12
+    menu_open = lambda: any(p["value"] for p in pages("!!document.querySelector('termium-select')"))
+    click_el("sel"); time.sleep(0.5)
+    for button, name in ((2, "right"), (1, "middle")):
+        t.click(*option_at(1), button=button); time.sleep(0.4)
+        check(f"{name}-clicking an option in the select menu picks nothing and leaves it open",
+              (state() or {}).get("sel") == "gamma" and menu_open(), ((state() or {}).get("sel"), menu_open()))
+    if not menu_open(): click_el("sel"); time.sleep(0.5)
+    t.click(*option_at(1)); time.sleep(0.4)
+    check("...and a left click picks it", (state() or {}).get("sel") == "beta" and not menu_open(), ((state() or {}).get("sel"), menu_open()))
+
     # 6d. file input asks for a path in the address line
     click_el("file")
     check("file chooser prompt", t.wait_text("Upload file:", 5), t.line(2))
