@@ -274,7 +274,8 @@ class Agent {
   private async personFree(page: Page | null, timeoutMs: number, what: string, dialogOf?: Page): Promise<number> {
     const t0 = Date.now();
     const deadline = Math.min(this.deadline, t0 + timeoutMs);
-    while (this.app.humanBusy(dialogOf) && (!page || page === this.app.activePage())) {
+    // (A page replaced meanwhile is still the one they're on.)
+    while (this.app.humanBusy(dialogOf) && (!page || this.app.currentPage(page) === this.app.activePage())) {
       if (Date.now() > deadline) {
         throw new CtlError(
           `the person at the terminal is busy (typing, or editing the address, a prompt or help); ${what}. ` +
@@ -352,10 +353,14 @@ class Agent {
       page = this.page(req.tab);
       await this.personFree(page, timeoutMs, "not navigated");
       this.step("not navigated");
-      this.app.agentNavigate(page, url);
+      page = this.app.currentPage(page); // (replaced while waiting for the person: that one goes)
+      if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
+      const going = await this.app.agentNavigate(page, url);
+      if (!going) throw new CtlError(`tab ${page.num} crashed, and couldn't be replaced`);
+      page = going;
       this.note(`going to ${url}`);
     }
-    if (req.wait !== false) await this.waitLoad(page, this.deadline, true);
+    if (req.wait !== false) page = await this.waitLoad(page, this.deadline, true);
     const t: Record<string, unknown> = { ...this.describe(page) };
     if (held) t.background = "the person at the terminal was busy: opened in the background, not shown";
     // The page stopped on a dialog (alert in its load): said at once; the page can't be asked anything until it's answered.
@@ -1041,23 +1046,30 @@ class Agent {
 
   // ------------------------------------------------------------ waiting
 
-  private async waitLoad(page: Page, deadline: number, navigation: boolean): Promise<void> {
+  /** Waits until the page has loaded; resolves to it, or to the one that replaced it meanwhile (it had hung). */
+  private async waitLoad(page: Page, deadline: number, navigation: boolean): Promise<Page> {
     const started = Date.now();
     let settledAt = 0;
     // At least one look, however short the timeout.
     for (let first = true; first || Date.now() < deadline; first = false) {
+      const current = this.app.currentPage(page);
+      if (current !== page) {
+        // (It goes to the hung page's address from a blank one.)
+        page = current;
+        navigation = true;
+      }
       if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
-      if (page.dialog) return; // the page waits on its dialog: nothing more will load
+      if (page.dialog) return page; // the page waits on its dialog: nothing more will load
       const fresh = !navigation || page.navStarted === 0;
       const state = fresh ? await this.evalValue(page, "[document.readyState, location.href]").catch(() => null) : null;
       // (termium's own blank page isn't loaded yet; a page's real #termium-... fragment is.)
       // (A page opened blank, as a session started without a URL has, is loaded when not navigating.)
       const complete = state?.[0] === "complete" && (!navigation || !this.app.isPlaceholder(String(state?.[1] ?? "")));
-      if (complete && !page.loading) return;
+      if (complete && !page.loading) return page;
       // A same-document navigation (only the #fragment changed) never says it stopped loading.
       if (complete) {
         settledAt ||= Date.now();
-        if (Date.now() - settledAt > 1500 && Date.now() - started > 1500) return;
+        if (Date.now() - settledAt > 1500 && Date.now() - started > 1500) return page;
       } else settledAt = 0;
       await Bun.sleep(100);
     }
@@ -1070,8 +1082,8 @@ class Agent {
     const deadline = Date.now() + timeoutMs;
     const t0 = Date.now();
     if (what === "load") {
-      await this.waitLoad(page, deadline, false);
-      return { tab: page.num, waited: "load", ms: Date.now() - t0 };
+      const loaded = await this.waitLoad(page, deadline, false);
+      return { tab: loaded.num, waited: "load", ms: Date.now() - t0 };
     }
     const value = String(req.value ?? "");
     if (!value) throw new CtlError(`wait ${what} needs a value`, EXIT.usage);
