@@ -53,6 +53,10 @@ export interface Page {
   agentIds?: { gen: number; nodes: Set<number> };
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
+  /** The fresh page now in its place, once it crashed or hung (see recover). */
+  replacedBy?: Page;
+  /** That fresh page while it's on its way (its `placement.url` is where it will go). */
+  recovering?: { placement: { url?: string }; placed: Promise<Page | null> };
   /** An agent is closing it (see agentClose): "refused" once the page said it has unsaved changes. */
   agentClosing?: "yes" | "force" | "refused";
   /** Its browser context (another DevTools client's newContext() makes others). */
@@ -161,7 +165,7 @@ interface Space {
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
   | { kind: "split"; tab: Tab; next: Page; dir: Dir; editUrl: boolean; url?: string }
-  | { kind: "replace"; old: Page; url: string };
+  | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
   | { kind: "url"; edit: LineEdit; page: Page }
@@ -934,6 +938,7 @@ export class App {
       const old = placement.old;
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
+      old.replacedBy = page;
       this.pages.delete(old.sessionId);
       this.byTarget.delete(old.targetId);
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
@@ -972,11 +977,10 @@ export class App {
     placed?.(page);
     await run();
     await setup;
-    const target = placement.kind === "replace" ? (placement.url === "about:blank" ? undefined : placement.url) : placement.url;
     // A new page stays on about:blank#termium-N (shown as an empty address)
     // until something navigates it; navigating it away here would race the
-    // user's first navigation.
-    if (target) this.navigate(page, target);
+    // user's first navigation. (One that came during the setup is newer: it stands.)
+    if (placement.url && page.navSeq === 0) this.navigate(page, placement.url);
     if (placement.kind !== "replace" && placement.editUrl && this.focused === page) this.openUrlPrompt(page, "");
     this.fullRedraw();
     this.onFirstPage?.();
@@ -1223,9 +1227,9 @@ export class App {
     }
   }
 
-  /** Crashed. (A hung renderer is found by `responsive`; a slow server is neither.) */
+  /** Crashed, or being replaced. (A hung renderer is found by `responsive`; a slow server is neither.) */
   private wedged(page: Page): boolean {
-    return page.crashed;
+    return page.crashed || !!page.recovering;
   }
 
   /** Whether the page's renderer answers at all (a hung one never does). */
@@ -1238,13 +1242,13 @@ export class App {
 
   /** Navigates; a crashed page, or one whose renderer is hung, is replaced by a fresh one. */
   private go(page: Page, url: string): void {
-    if (this.wedged(page)) return this.recover(page, url);
+    if (this.wedged(page)) return void this.recover(page, url);
     this.navigate(page, url);
     this.watchHang(page, page.navSeq, url);
   }
 
   private reload(page: Page, ignoreCache = false): void {
-    if (this.wedged(page)) return this.recover(page, page.url);
+    if (this.wedged(page)) return void this.recover(page, page.url);
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -1273,20 +1277,32 @@ export class App {
       await Bun.sleep(2000);
       if (page.navSeq !== seq || page.dialog || !this.pages.has(page.sessionId)) return;
       if (await this.responsive(page, 3000)) return;
-      if (page.navSeq === seq && !page.dialog && this.pages.has(page.sessionId)) {
+      if (page.navSeq === seq && !page.dialog && !page.recovering && this.pages.has(page.sessionId)) {
         this.showToast("The page stopped responding; opened it again");
-        this.recover(page, url);
+        void this.recover(page, url);
       }
     }, 8000);
   }
 
   /**
    * A crashed page (especially one that crashed mid-navigation) may not
-   * come back from a reload, so it's replaced in place by a fresh page.
+   * come back from a reload, so it's replaced in place by a fresh page
+   * (null: it never came). Asked again meanwhile, that page goes to the
+   * newer address.
    */
-  private recover(page: Page, url: string): void {
-    const target = url && !url.includes(MARKER) ? url : "about:blank";
-    void this.createPage({ kind: "replace", old: page, url: target });
+  private recover(page: Page, url: string): Promise<Page | null> {
+    const target = this.isPlaceholder(url) ? undefined : url;
+    if (page.recovering) {
+      page.recovering.placement.url = target;
+      return page.recovering.placed;
+    }
+    const placement: Placement = { kind: "replace", old: page, url: target };
+    const placed = this.placePage(placement).then((p) => {
+      if (!p) page.recovering = undefined;
+      return p;
+    });
+    page.recovering = { placement, placed };
+    return placed;
   }
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */
@@ -2980,7 +2996,7 @@ export class App {
         if (this.mode !== "normal") return;
         const p = this.prompt;
         if (p && p.kind !== "confirm" && (p.kind !== "dialog" || p.page.dialog?.type === "prompt")) {
-          p.edit.insert(ev.text);
+          p.edit.paste(ev.text);
           this.queueChrome();
         } else if (p) {
           // A yes/no prompt or a page blocked on alert/confirm: nowhere for text to go.
@@ -3284,12 +3300,11 @@ export class App {
     const expand = (f: string) => resolvePath(this.cwd, f === "~" || f.startsWith("~/") ? home + f.slice(1) : f);
     // A path that names a file as typed is that file, spaces and all; only
     // otherwise is the text split (quotes and backslashes keep spaces).
-    const whole = expand(splitPaths(text).length === 1 ? splitPaths(text)[0]! : text.trim());
-    let files: string[];
-    if (existsSync(whole) && statSync(whole).isFile()) files = [whole];
-    else if (!prompt.multiple) files = [whole];
-    else files = splitPaths(text).map(expand);
-    const missing = files.find((f) => !existsSync(f) || !statSync(f).isFile());
+    const isFile = (f: string) => existsSync(f) && statSync(f).isFile();
+    const whole = expand(text.trim());
+    let files = splitPaths(text, (f) => isFile(expand(f))).map(expand);
+    if (isFile(whole) || (!prompt.multiple && files.length !== 1)) files = [whole];
+    const missing = files.find((f) => !isFile(f));
     if (!files.length || missing) {
       this.showToast(missing ? `No such file: ${missing}` : "No file given");
       this.prompt = { ...prompt, edit: new LineEdit(text, false) };
@@ -3904,9 +3919,21 @@ export class App {
     return this.placePage({ kind: "tab", space, index: space.active + 1, editUrl: false, url, background, agent: true });
   }
 
-  /** Navigates a page (a crashed or hung one is replaced, as from the address bar). */
-  agentNavigate(page: Page, url: string): void {
+  /**
+   * Navigates a page, resolving to the page that loads it: a crashed one is
+   * replaced (null: that failed), as from the address bar. One found hung
+   * only later is replaced then (see currentPage).
+   */
+  agentNavigate(page: Page, url: string): Promise<Page | null> {
+    if (this.wedged(page)) return this.recover(page, url);
     this.go(page, url);
+    return Promise.resolve(page);
+  }
+
+  /** The page itself, or the one now in its place if it was replaced (crashed or hung). */
+  currentPage(page: Page): Page {
+    while (page.replacedBy) page = page.replacedBy;
+    return page;
   }
 
   /** Shows a page: its space, its tab, and focuses its pane. */
@@ -4017,16 +4044,30 @@ export function safeFileName(name: string): string {
   return clean || "download";
 }
 
+/** The longest file name the usual file systems take. */
+const MAX_NAME_BYTES = 255;
+
+/** The start of `s` that fits in `max` bytes of UTF-8, in whole characters. */
+function cutBytes(s: string, max: number): string {
+  const bytes = Buffer.from(s);
+  if (bytes.length <= max) return s;
+  while ((bytes[max]! & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
+
 /**
  * Claims `name` in `dir`, or "name (1).ext", "name (2).ext", … if taken, by
  * creating it exclusively (O_EXCL), so two downloads (even from two
- * termiums) can never pick the same file. Returns the claimed path.
+ * termiums) can never pick the same file. The stem is shortened if the
+ * result would be too long for a file name. Returns the claimed path.
  */
 export function freeName(dir: string, name: string): string {
-  const ext = extname(name);
+  // (An "extension" that would leave no room for a stem isn't one.)
+  const ext = Buffer.byteLength(extname(name)) > MAX_NAME_BYTES / 2 ? "" : extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; ; i++) {
-    const candidate = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    const tail = (i === 0 ? "" : ` (${i})`) + ext;
+    const candidate = join(dir, cutBytes(stem, MAX_NAME_BYTES - Buffer.byteLength(tail)) + tail);
     try {
       closeSync(openSync(candidate, "wx"));
       return candidate;
