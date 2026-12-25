@@ -123,7 +123,8 @@ The port changes each time the session starts: ask `termium devtools`.
 - No file uploads or downloads in ctl (downloads land in the person's
   download directory); use the DevTools endpoint for uploads.
 - Pages opened while no terminal is attached (after `termium start`, say)
-  are 1280x800. A page that was shown in a terminal keeps that pane's size
+  are 1280x800 CSS pixels (device pixels too, unless the session was
+  started with `--scale`). A page that was shown in a terminal keeps that pane's size
   and pixel ratio after the terminal detaches (on a HiDPI terminal, a
   small viewport at 2x, say): check `eval "[innerWidth, innerHeight,
   devicePixelRatio]"` rather than assuming. When a person attaches, pages
