@@ -27,7 +27,24 @@ test("narrower, it wraps to the width without losing a word", () => {
   }
 });
 
-test("without rows to wrap in (or columns for the longest word), it stays one row an entry", () => {
-  expect(helpLines(KEYS, 40, KEYS.length).lines).toEqual(KEYS);
-  expect(helpLines(KEYS, 20, 40).lines).toEqual(KEYS);
+test("with too few rows for all of it, it wraps what it can and cuts no key", () => {
+  for (let w = 55; w >= 28; w--) {
+    let cut = Infinity;
+    for (let rows = KEYS.length; rows <= 12; rows++) {
+      const { keyW, lines } = helpLines(KEYS, w, rows);
+      expect(lines.length).toBeLessThanOrEqual(rows);
+      for (const [key, desc] of lines) if (desc) expect(width(key)).toBeLessThanOrEqual(keyW);
+      expect(words(lines)).toEqual(words(KEYS));
+      const now = lines.filter(([, desc]) => width(desc) > w - 4 - keyW).length;
+      expect(now).toBeLessThanOrEqual(cut); // more rows never cut more
+      cut = now;
+    }
+    expect(cut).toBe(0);
+  }
+});
+
+test("no spare rows, or hardly any columns: one row an entry", () => {
+  expect(helpLines(KEYS, 40, KEYS.length - 2)).toEqual({ keyW: 21, lines: KEYS });
+  for (let w = 1; w < 10; w++) expect(helpLines(KEYS, w, 40).lines).toEqual(KEYS);
+  expect(helpLines(KEYS, 24, 40).lines.length).toBeGreaterThan(KEYS.length);
 });

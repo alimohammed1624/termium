@@ -2450,7 +2450,7 @@ export class App {
   /**
    * The key reference, drawn over the (blanked) pane area; two columns if
    * it's short. Too narrow a pane area takes the sidebar's columns as well,
-   * and descriptions that still don't fit wrap if there are rows for them.
+   * and descriptions that still don't fit wrap as far as there are rows.
    */
   private helpOverlay(): string {
     let area = this.paneArea();
@@ -4069,8 +4069,9 @@ export { DEFAULT_SEARCH };
 /**
  * The rows of a key reference `w` columns wide: "  key  description". If a
  * description doesn't fit, keys and descriptions wrap, with the key column
- * as wide as gives the fewest rows. Without `rows` for all of that, it's one
- * row an entry (cut where drawn), so that no more keys than need be are left out.
+ * as wide as leaves the fewest cut (then takes the fewest rows). `rows` is
+ * how many there are: with too few to wrap everything, the descriptions
+ * left over stay on one row, cut where drawn, so that no key is pushed out.
  */
 export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
   const widest = (texts: string[]) => Math.max(...texts.map(width));
@@ -4081,16 +4082,32 @@ export function helpLines(entries: [string, string][], w: number, rows: number):
   const keyW = widest(entries.map(([k]) => k));
   let best = { keyW, lines: entries };
   if (keyW + widest(descs) + 4 <= w) return best;
-  let fewest = rows + 1;
-  for (let k = Math.min(keyW, w - 4 - widest(words(descs))); k >= widest(words(keys)); k--) {
-    const lines = entries.flatMap(([key, desc]): [string, string][] => {
+  let fewest = [Infinity, Infinity];
+  const minKey = widest(words(keys));
+  for (let k = Math.min(keyW, Math.max(minKey, w - 4 - widest(words(descs)))); k >= minKey && k + 4 < w; k--) {
+    const wrapped = entries.map(([key, desc]): [string, string][] => {
       if (!desc) return [[key, ""]];
       const left = wrapWords(key, k);
       const right = wrapWords(desc, w - 4 - k);
       return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
     });
-    if (lines.length < fewest) {
-      fewest = lines.length;
+    // Spare rows go to the keys that wrap (a key is never cut), then to descriptions in order.
+    let spare = rows - entries.length;
+    const whole = new Set<number>();
+    for (const keyWraps of [true, false]) {
+      entries.forEach(([key, desc], i) => {
+        if ((!!desc && width(key) > k) !== keyWraps) return;
+        const extra = wrapped[i]!.length - 1;
+        if (extra && extra > spare) return;
+        spare -= extra;
+        whole.add(i);
+      });
+    }
+    if (entries.some(([key, desc], i) => desc && width(key) > k && !whole.has(i))) continue;
+    const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
+    const cut = entries.length - whole.size;
+    if (cut < fewest[0]! || (cut === fewest[0] && lines.length < fewest[1]!)) {
+      fewest = [cut, lines.length];
       best = { keyW: k, lines };
     }
   }
