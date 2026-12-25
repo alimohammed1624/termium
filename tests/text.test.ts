@@ -57,6 +57,10 @@ describe("LineEdit", () => {
     e.key(key("ArrowLeft", { ctrl: true }));
     e.key(key("Delete"));
     expect(e.text).toBe("a/bc");
+    e.insert("\u0301");
+    e.key(key("ArrowLeft", { ctrl: true }));
+    e.key(key("ArrowRight"));
+    expect(e.cursor).toBe(3);
   });
   test.each([["कत", "स्व"], ["🇫🇷", "🇺🇸"], ["👩", "👩‍👧"]])("typing before %s a code point at a time keeps the order", (text, typed) => {
     const e = new LineEdit(text, false);
