@@ -411,8 +411,8 @@ spaces, the back, forward and reload buttons, the address, pane titles and
 the answers of dialogs, and drag the divider between panes. The `≡` button at
 the end of the address line lists every action with its keys; right-click a
 tab, a space, a pane title or the page for a menu (a page with its own menu
-shows that instead). Right-click ← or → for the tab's earlier or later pages,
-and click one to jump straight there. Drag tabs and spaces to reorder them;
+shows that instead). Right-click ← or → for the earlier or later pages of
+the focused pane, and click one to jump straight there. Drag tabs and spaces to reorder them;
 the wheel scrolls the tab bar.
 
 ### Updates
