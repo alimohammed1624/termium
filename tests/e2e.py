@@ -168,6 +168,21 @@ try:
     t.key("escape"); time.sleep(0.3)
     check("select menu Esc keeps value", (state() or {}).get("sel") == "gamma")
 
+    # 6c'. only the primary button picks an option; the others leave the menu open
+    def option_at(i):
+        "Pixel position of option i in the open menu (24 px rows, below the select)."
+        r = next(p["value"] for p in pages("(() => { const e = document.getElementById('sel'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x, r.bottom]; })()") if p["value"])
+        return 220 + int(r[0]) + 30, 40 + int(r[1]) + 5 + 24 * i + 12
+    menu_open = lambda: any(p["value"] for p in pages("!!document.querySelector('termium-select')"))
+    click_el("sel"); time.sleep(0.5)
+    for button, name in ((2, "right"), (1, "middle")):
+        t.click(*option_at(1), button=button); time.sleep(0.4)
+        check(f"{name}-clicking an option in the select menu picks nothing and leaves it open",
+              (state() or {}).get("sel") == "gamma" and menu_open(), ((state() or {}).get("sel"), menu_open()))
+    if not menu_open(): click_el("sel"); time.sleep(0.5)
+    t.click(*option_at(1)); time.sleep(0.4)
+    check("...and a left click picks it", (state() or {}).get("sel") == "beta" and not menu_open(), ((state() or {}).get("sel"), menu_open()))
+
     # 6d. file input asks for a path in the address line
     click_el("file")
     check("file chooser prompt", t.wait_text("Upload file:", 5), t.line(2))
@@ -292,6 +307,21 @@ try:
     # 8. tab switching with prefix
     t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
     check("prefix+1 switches tab", "page.html" in t.line(2) and "popup" not in t.line(2), t.line(2))
+
+    # 8a. switching tabs with a mouse button held: the old page gets its mouseup, the new one hovers at once
+    pages("window.mlog = []; for (const k of ['mousedown', 'mouseup', 'mousemove']) addEventListener(k, () => mlog.push(k)); 1")
+    clicks_before = (state() or {}).get("clicks")
+    mlogs = lambda: {("popup" if "popup=1" in p["url"] else "main"): p["value"] for p in pages("window.mlog") if p["value"] is not None}
+    hx, hy = center("btn"); hx, hy = 220 + int(hx), 40 + int(hy)
+    t.mouse(hx, hy, action="press"); time.sleep(0.2)
+    t.key("ctrl+b"); t.key("2"); time.sleep(0.5)
+    check("switching tabs releases a held mouse button on the page left", mlogs().get("main") == ["mousedown", "mouseup"], mlogs())
+    check("...without clicking what was pressed", (state() or {}).get("clicks") == clicks_before, (clicks_before, (state() or {}).get("clicks")))
+    t.mouse(hx, hy, action="release"); time.sleep(0.2)
+    t.mouse(hx + 40, hy, action="move"); time.sleep(0.1); t.mouse(hx + 80, hy, action="move"); time.sleep(0.3)
+    ml = mlogs()
+    check("...and the page switched to gets the moves, not a stray mouseup", ml.get("popup") and set(ml["popup"]) == {"mousemove"} and len(ml.get("main") or []) == 2, ml)
+    t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
 
     # 8b. a pending dialog survives switching away and back
     click_el("cf")
@@ -427,6 +457,21 @@ try:
     zw = [p["value"]["w"] for p in pages() if p["value"] and "right" not in p["url"] and "popup" not in p["url"]]
     check("zoom gives full width", zw == [1380], zw)
     t.key("ctrl+b"); t.key("z"); time.sleep(0.5)
+
+    # 9'. mouse Back/Forward act on the pane under the pointer, focused or not (the left one is)
+    def split_urls():
+        return sorted(p["url"].split("/")[-1] for p in pages("1") if "popup" not in p["url"])
+    before = split_urls()
+    pages("location.search === '?right=1' ? (location.hash = 'there', 1) : null")
+    moved = sorted(u + "#there" if u.endswith("right=1") else u for u in before)
+    check("right pane has somewhere to go back to", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 500, button=128)
+    check("mouse Back over an unfocused pane goes back there, not in the focused one", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    t.mouse(1250, 500, button=129)
+    check("mouse Forward over an unfocused pane goes forward there", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 50, button=128)
+    check("mouse Back over an unfocused pane's header goes back there", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    check("...and the focus stays where it was", "right=1" not in t.line(2), t.line(2))
 
     # 9a. both panes of a split are live
     time.sleep(1.0)
