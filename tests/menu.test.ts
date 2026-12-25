@@ -75,6 +75,20 @@ describe("menu", () => {
     expect(m.key("enter")).toBe("handled");
   });
 
+  test("the scroll marks' rows can be clicked, only while there's more that way", () => {
+    const m = new Menu(items(40), { col: 1, row: 1 }, screen);
+    expect([m.mark(3, 1), m.mark(3, 24), m.mark(3, 10)]).toEqual([0, 1, 0]);
+    m.scroll(100);
+    expect([m.mark(3, 1), m.mark(3, 24)]).toEqual([-1, 0]);
+  });
+
+  test("on a narrow screen the label stays and its keys go", () => {
+    const m = new Menu([{ label: "Edit address", key: "Ctrl+L", run: noop }], { col: 1, row: 1 }, { col: 1, row: 1, cols: 16, rows: 10 });
+    const row = plain(m.draw({ panel: "", active: "", key: "", disabled: "", separator: "", title: "" }));
+    expect(row).toContain("Edit address");
+    expect(row).not.toContain("Ctrl");
+  });
+
   test("draws every row the width of the menu, keys right-aligned", () => {
     const m = new Menu([{ label: "Reload", key: "Ctrl+R", run: noop }, "-", { label: "Close tab", key: "^B X", run: noop }], { col: 1, row: 1 }, screen, { title: "tab" });
     const rows = plain(m.draw({ panel: "", active: "", key: "", disabled: "", separator: "", title: "" })).split("\n").filter(Boolean);
@@ -95,6 +109,7 @@ describe("click areas", () => {
     expect(c.click(10, 1, 2)).toBe(true);
     expect(c.click(15, 1, 0)).toBe(false);
     expect(c.click(12, 2, 0)).toBe(false);
+    expect(c.click(12, 1, 7)).toBe(false); // the back button isn't a click on what's there
     expect(got).toEqual(["x 0", "wide 2"]);
     c.clear();
     expect(c.click(12, 1, 0)).toBe(false);

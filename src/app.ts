@@ -646,9 +646,9 @@ export class App {
   }
 
   /** The person at the terminal is in the middle of something (address bar, a prompt, help, a key prefix...). */
-  /** The person has something open that takes their keys (address bar, a prompt, a dialog, help, the update box, a key prefix). */
+  /** The person has something open that takes their keys (address bar, a prompt, a dialog, a menu, help, the update box, a key prefix). */
   humanEditing(): boolean {
-    return this.attached && (this.mode !== "normal" || !!this.prompt);
+    return this.attached && (this.mode !== "normal" || !!this.prompt || !!this.menu);
   }
 
   /**
@@ -661,7 +661,7 @@ export class App {
     const own = !!dialogOf && this.prompt?.kind === "dialog" && this.prompt.page === dialogOf;
     const edited = own && !!dialogOf.dialog?.edit && !["", dialogOf.dialog.defaultPrompt].includes(dialogOf.dialog.edit.text);
     const prompt = this.prompt && (!own || edited);
-    return this.attached && (this.mode !== "normal" || !!prompt || Date.now() - this.lastKeyAt < 1500);
+    return this.attached && (this.mode !== "normal" || !!prompt || !!this.menu || Date.now() - this.lastKeyAt < 1500);
   }
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
@@ -1020,8 +1020,6 @@ export class App {
   private onGone(page: Page | undefined): void {
     if (!page) return;
     this.clearForeign(page);
-    // An open menu may be about this page or its tab or space (redrawn away below).
-    this.menu = null;
     this.phTiles.delete(page);
     if (this.hoverPage === page) this.hoverPage = null;
     this.pages.delete(page.sessionId);
@@ -1038,6 +1036,8 @@ export class App {
     const loc = this.locate(page);
     if (loc) {
       const { space, tab } = loc;
+      // An open menu may be about this page, its tab, or a space that goes with it (redrawn away below).
+      if (tab === this.menuTab || (leaves(tab.root).length === 1 && space.tabs.length === 1)) this.menu = null;
       const root = removeLeaf(tab.root, page);
       if (root) {
         tab.root = root;
@@ -2244,11 +2244,13 @@ export class App {
       else this.chromeAction("b");
     });
     line(2, " SPACES", base + "\x1b[2m");
-    this.spaceHits = [];
     let row = 3;
     const fits = Math.max(1, this.rows - 4);
     const keep = this.mode === "spaces" ? this.spaceCursor : this.activeSpace;
-    const firstSpace = Math.max(0, Math.min(keep - fits + 1, this.spaces.length - fits));
+    // (A space being dragged: the list stays put under the pointer.)
+    const top = this.reorder?.kind === "space" ? this.spaceHits[0]?.index ?? 0 : keep - fits + 1;
+    const firstSpace = Math.max(0, Math.min(top, this.spaces.length - fits));
+    this.spaceHits = [];
     this.spaces.forEach((space, i) => {
       if (i < firstSpace || row > this.rows - 2) return;
       const active = i === this.activeSpace;
@@ -2299,8 +2301,10 @@ export class App {
     const total = (from: number, to: number) => items.slice(from, to + 1).reduce((a, t) => a + width(t) + 1, 0);
     const markers = (from: number) => (from > 0 ? 1 : 0) + (active < items.length - 1 ? 1 : 0);
     while (first < active && total(first, active) + width(plus) + markers(first) > w) first++;
+    // A tab being dragged: the bar stays put under the pointer.
+    if (this.reorder?.kind === "tab") first = Math.max(0, Math.min(this.tabRange.first, items.length - 1));
     // Scrolled by hand (wheel, ‹ ›): that, whether or not the active tab is in view.
-    if (this.tabScroll !== null && this.tabScrollFor === this.tab) first = Math.max(0, Math.min(this.tabScroll, items.length - 1));
+    else if (this.tabScroll !== null && this.tabScrollFor === this.tab) first = Math.max(0, Math.min(this.tabScroll, items.length - 1));
     else this.tabScroll = null;
 
     let s = at(1, col) + bg(C.crust);
@@ -2379,16 +2383,19 @@ export class App {
     const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
 
     const prompt = this.prompt;
-    // Clickable answers at the right end of the line, each with its key.
-    const buttons = (list: [label: string, yes: boolean][]) => {
-      const texts = list.map(([label]) => ` ${label} `);
-      const bw = texts.reduce((a, t) => a + width(t) + 1, 0);
+    // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
+    const buttons = (list: [label: string, key: string, yes: boolean][], room: number, need: number) => {
+      const measure = (keys: boolean) => {
+        const texts = list.map(([label, key]) => (keys ? ` ${label}  ${key} ` : ` ${label} `));
+        return { texts, w: texts.reduce((a, t) => a + width(t) + 1, 0) };
+      };
+      const all = measure(true);
+      const { texts, w: bw } = room - all.w >= need ? all : measure(false);
       return {
         w: bw,
-        draw: (at0: number) => {
-          let x = at0;
+        draw: (x: number) => {
           let out = "";
-          list.forEach(([, yes], i) => {
+          list.forEach(([, , yes], i) => {
             out += bg(C.yellow) + " " + bg(C.base) + fg(C.text) + BOLD + texts[i] + RESET;
             this.clicks.add(2, x + 1, width(texts[i]!), (b) => b === 0 && this.answerPrompt(yes));
             x += width(texts[i]!) + 1;
@@ -2398,8 +2405,13 @@ export class App {
       };
     };
     if (prompt && prompt.kind === "confirm") {
-      const b = buttons([["Yes  Enter", true], ["No  Esc", false]]);
-      const text = fit(` ⚠ ${prompt.message}`, Math.max(0, w - modeW - b.w));
+      const msg = ` ⚠ ${prompt.message}`;
+      const b = buttons([["Yes", "Enter", true], ["No", "Esc", false]], w - modeW, width(msg));
+      const room = Math.max(0, w - modeW - b.w);
+      // The question itself ("Quit anyway?") stays whole: the reason before it is cut.
+      const ask = /[^.]*\?$/.exec(msg)?.[0] ?? "";
+      const cut = room - width(ask);
+      const text = width(msg) <= room || cut < 6 ? fit(msg, room) : fit(truncate(msg.slice(0, -ask.length), cut) + ask, room);
       this.promptCursor = null;
       this.navHits = null;
       return s + bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + b.draw(col + width(text)) +
@@ -2411,24 +2423,29 @@ export class App {
         d?.type === "prompt" ? `${d.message} ` :
         d?.type === "beforeunload" ? "Leave this page?" :
         `${d?.message ?? ""}`;
-      const b = buttons(
-        d?.type === "beforeunload" ? [["Leave  Enter", true], ["Stay  Esc", false]] :
-        d?.type === "confirm" || d?.type === "prompt" ? [["OK  Enter", true], ["Cancel  Esc", false]] :
-        [["OK  Enter", true]],
-      );
-      const fieldW = w - modeW - 4 - b.w;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : Math.max(0, fieldW + 4));
-      s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+      const room = w - modeW;
+      const labelW = width(` ⚠ ${label}`);
       if (d?.type === "prompt") {
-        const rest = w - modeW - width(text) - b.w;
+        const b = buttons([["OK", "Enter", true], ["Cancel", "Esc", false]], room, labelW + 12);
+        // Too narrow for a question, an answer and buttons: Enter and Esc still answer.
+        const bw = room - b.w >= 24 ? b.w : 0;
+        const text = fit(` ⚠ ${label}`, Math.min(labelW, Math.max(Math.floor((room - bw) / 2), room - bw - 16)));
+        s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+        const rest = room - width(text) - bw;
         const v = prompt.edit.view(rest - 2);
         this.promptCursor = { row: 2, col: col + width(text) + 1 + v.cursorCol };
         s += bg(C.surface0) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
-        s += b.draw(col + w - modeW - b.w);
+        if (bw) s += b.draw(col + room - bw);
       } else {
+        const b = buttons(
+          d?.type === "beforeunload" ? [["Leave", "Enter", true], ["Stay", "Esc", false]] :
+          d?.type === "confirm" ? [["OK", "Enter", true], ["Cancel", "Esc", false]] :
+          [["OK", "Enter", true]],
+          room, labelW,
+        );
+        const text = fit(` ⚠ ${label}`, Math.max(0, room - b.w));
         this.promptCursor = null;
-        s += b.draw(col + width(text));
-        s += barBg + " ".repeat(Math.max(0, w - modeW - width(text) - b.w));
+        s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + b.draw(col + width(text));
       }
       s += bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
       this.navHits = null;
@@ -2454,12 +2471,17 @@ export class App {
       const label =
         prompt.kind === "rename" ? "Rename space: " :
         prompt.kind === "file" ? (prompt.multiple ? "Upload files (space-separated): " : "Upload file: ") : "";
-      const v = prompt.edit.view(fieldW - 2 - width(label));
+      // (The address has none: a click elsewhere leaves it, and going somewhere needs typing.)
+      const b = buttons([["OK", "Enter", true], ["Cancel", "Esc", false]], fieldW, width(label) + 24);
+      const bw = prompt.kind !== "url" && fieldW - b.w >= width(label) + 12 ? b.w : 0;
+      const textW = fieldW - bw;
+      const v = prompt.edit.view(textW - 2 - width(label));
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
         : v.text;
       s += bg(C.surface1) + fg(C.text) + " " + fg(C.overlay) + label + fg(C.text) + text +
-        " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text))) + RESET;
+        " ".repeat(Math.max(0, textW - 1 - width(label) - width(v.text))) + RESET;
+      if (bw) s += b.draw(urlStart + textW);
       this.promptCursor = prompt.edit.selectAll ? null : { row: 2, col: urlStart + 1 + width(label) + v.cursorCol };
     } else {
       this.promptCursor = null;
@@ -3759,9 +3781,11 @@ export class App {
     if (this.menu) return this.menuMouse(ev, col, row);
 
     if (this.reorder) {
-      if (ev.action === "move") return this.reorderTo(col, row);
+      // (Motion with no button down: the release went elsewhere, outside the window or tmux pane.)
+      if (ev.action === "move" && ev.button !== 3) return this.reorderTo(col, row);
       this.reorder = null;
-      if (ev.action === "release") return this.queueChrome();
+      this.queueChrome();
+      if (ev.action === "release") return;
     }
 
     if (this.drag) {
@@ -3820,9 +3844,9 @@ export class App {
       if (ev.button !== 0) return true;
       if (hit) {
         if (this.mode === "spaces") this.mode = "normal";
-        this.switchSpace(hit.index);
         const space = this.spaces[hit.index];
         if (space) this.reorder = { kind: "space", space };
+        this.switchSpace(hit.index);
       } else if (row === this.newSpaceRow) this.newSpace();
       return true;
     }
@@ -3837,8 +3861,8 @@ export class App {
         if (ev.button === 1 && tab) this.closeTab(tab);
         else if (ev.button === 2) this.tabMenu(hit.index, col);
         else if (ev.button === 0) {
-          this.selectTab(hit.index);
           if (tab) this.reorder = { kind: "tab", tab };
+          this.selectTab(hit.index);
         }
       } else if (this.newTabHit && col >= this.newTabHit.start && col < this.newTabHit.end && ev.button === 0) {
         this.newTab();
@@ -3987,7 +4011,12 @@ export class App {
     } else if (ev.action === "press") {
       // A click outside only closes the menu.
       const item = m.item(m.hit(col, row));
+      const page = m.mark(col, row);
       if (item) this.runMenuItem(item.run);
+      else if (page) {
+        m.scroll(page * m.visible);
+        this.queueChrome();
+      }
       else if (!m.contains(col, row)) this.closeMenu();
     }
   }
@@ -4174,7 +4203,10 @@ export class App {
     const live = (run: () => void) => () => {
       if (this.pages.has(page.sessionId)) run();
     };
-    const link = info.link;
+    // Only what the page itself could go to: not a web page's link to chrome:// or a local file.
+    const link = typeof info.link === "string" ? info.link : "";
+    const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(link)?.[0].toLowerCase() ?? "";
+    const opens = scheme === "http:" || scheme === "https:" || (!!scheme && page.url.toLowerCase().startsWith(scheme));
     this.openMenu([
       { label: "Back", key: "Alt+←", run: live(() => void this.history(page, -1)) },
       { label: "Forward", key: "Alt+→", run: live(() => void this.history(page, 1)) },
@@ -4182,7 +4214,7 @@ export class App {
       "-",
       ...(link
         ? [
-            { label: "Open link in new tab", run: live(() => this.newTab(link)) },
+            { label: "Open link in new tab", disabled: !opens, run: live(() => this.newTab(link)) },
             { label: "Copy link address", run: live(() => this.copyText(link, "link")) },
           ]
         : []),
@@ -4199,7 +4231,7 @@ export class App {
   /** Moves a tab to another space (null: a new one), and goes there. */
   private moveTab(tab: Tab, to: Space | null): void {
     const from = this.locateTab(tab);
-    if (!from || from === to) return;
+    if (!from || from === to || (to && !this.spaces.includes(to))) return;
     if (!to) {
       to = this.newSpaceModel();
       this.spaces.push(to);
@@ -4236,15 +4268,7 @@ export class App {
 
   /** A click on a prompt's button: what Enter (yes) or Escape does. */
   private answerPrompt(yes: boolean): void {
-    const p = this.prompt;
-    if (p?.kind === "confirm") {
-      this.prompt = null;
-      if (yes) p.onYes();
-      this.syncPrompt();
-      this.queueChrome();
-    } else if (p?.kind === "dialog") {
-      this.answerDialog(p.page, yes, yes && p.page.dialog?.type === "prompt" ? p.edit.text : "");
-    }
+    if (this.prompt) this.promptKey({ ...letterKey(""), key: yes ? "Enter" : "Escape" });
   }
 
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
