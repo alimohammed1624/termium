@@ -274,7 +274,7 @@ const BROWSER_SHORTCUTS = new Set([
 /** While a page is blocked on a JavaScript dialog, only these make sense. */
 const DIALOG_GLOBALS = new Set(["ctrl+t", "alt+=", "alt++", "alt+-", "alt+0"]);
 
-/** The viewport of a page opened while no terminal is attached (until one is). */
+/** The viewport of a page opened while no terminal is attached (until one is), at --scale if given (see detachedViewport). */
 const DETACHED_VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, screenWidth: 1920, screenHeight: 1080 };
 
 const SIDEBAR_W = 22;
@@ -929,7 +929,7 @@ export class App {
       this.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid),
       // No terminal to size it to (a session an agent started): a desktop-sized
       // page rather than the small headless window. A terminal attaching resizes it.
-      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", DETACHED_VIEWPORT, sid),
+      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", this.detachedViewport, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
 
     // Put it into the model before applying metrics so it gets the right size.
@@ -1610,6 +1610,10 @@ export class App {
     return Math.round(base * this.zoom * 100) / 100;
   }
 
+  private get detachedViewport() {
+    return { ...DETACHED_VIEWPORT, deviceScaleFactor: this.opts.scale ?? DETACHED_VIEWPORT.deviceScaleFactor };
+  }
+
   private mainCol(): number {
     return (this.sidebar || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
   }
@@ -1776,7 +1780,7 @@ export class App {
     const css = page.css;
     // (A background tab never shown yet has no size of its own: it gets one when shown.)
     if (!css && this.attached) return;
-    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : DETACHED_VIEWPORT;
+    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
     if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
@@ -1785,9 +1789,40 @@ export class App {
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */

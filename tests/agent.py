@@ -61,8 +61,11 @@ def ctl_json(*args, session="watch"):
 def ext(*args):
     return run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), *args], 60)
 
-def page_value(expr, session="watch"):
-    return ctl_json("eval", expr, session=session).get("value")
+def page_value(expr, session="watch", tab=None):
+    return ctl_json("eval", expr, *([str(tab)] if tab else []), session=session).get("value")
+
+def tab_of(part, session="watch"):
+    return next((t["id"] for t in ctl_json("tabs", session=session) if part in t["url"]), None)
 
 def server_pid(session):
     try:
@@ -716,6 +719,39 @@ try:
     check("ls shows it detached", re.search(r"^bg\s+\d+\s+detached", r.stdout, re.M), r.stdout)
     time.sleep(31)
     check("it isn't ended for want of a terminal", server_pid("bg") is not None)
+    # --scale applies from the start, not once a terminal has attached; and another DevTools client leaves it as it was.
+    cli("start", "-s", "scaled", "--incognito", "--scale", "2", f"{BASE}/agent.html")
+    shape = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", session="scaled")
+    check("start --scale: pages have that pixel ratio without a terminal", shape() == [1280, 800, 2], shape())
+    ctl("open", f"{BASE}/agent.html?second", "--new-tab", session="scaled")
+    check("...new tabs too", shape() == [1280, 800, 2], shape())
+    scaled_url = json.loads(cli("devtools", "scaled", "--json").stdout or "{}").get("browserURL", "")
+    held = ext("viewport", scaled_url, "second", "800", "600", "1.5")
+    check("...and again once another DevTools client's own size is gone", held.stdout.strip() == "[800,600]"
+          and wait_until(lambda: shape() == [1280, 800, 2], 10), (held.stdout, held.stderr, shape()))
+    # (Its first size is larger than the browser's own window, then smaller; termium looks 0.15 s after a change.)
+    for first, wait in ((("800", "600"), "100"), (("640", "480"), "180")):
+        holder = subprocess.Popen(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "viewport", scaled_url, "second", *first, "3", "1280", "800", wait],
+                                  stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline(); time.sleep(0.7)
+        kept = [shape() for _ in range(5)]
+        check(f"...while a connected client keeps its own pixel ratio at that very size (from {'x'.join(first)})",
+              holder.poll() is None and all(k == [1280, 800, 1] for k in kept), (holder.poll(), kept))
+        holder.wait(20)
+        check("...until it's gone", wait_until(lambda: shape() == [1280, 800, 2], 10), shape())
+    # A page that says its pixel ratio is something else is put right once, not over and over.
+    page_value("(() => { Object.defineProperty(window, 'devicePixelRatio', { get: () => 1 }); window.resizes = 0; addEventListener('resize', () => resizes++); })()",
+               session="scaled")
+    ext("viewport", scaled_url, "second", "800", "600", "0.5"); time.sleep(3)
+    resizes = page_value("resizes", session="scaled"); time.sleep(3)
+    check("...and a page that fakes its pixel ratio isn't resized over and over", resizes and page_value("resizes", session="scaled") == resizes,
+          (resizes, page_value("resizes", session="scaled")))
+    # On a tab behind another in the browser's window, sizes take longer to land.
+    ext("create", scaled_url, f"{BASE}/agent.html?behind"); ext("create", scaled_url, f"{BASE}/agent.html?front"); time.sleep(1)
+    behind = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", "scaled", tab_of("behind", "scaled"))
+    ext("viewport", scaled_url, "behind", "800", "600", "2.5")
+    check("...and on a tab behind another it comes back too", wait_until(lambda: behind() == [1280, 800, 2], 10), behind())
+    cli("kill", "-s", "scaled")
     # Typed and pasted text never reaches the debug log (TERMIUM_DEBUG traces DevTools traffic).
     dbg = Term(["bun", main, "-s", "dbg", "--incognito", f"{BASE}/agent.html"], cwd=ROOT, env=dict(ENV, TERMIUM_DEBUG="1"))
     dbg.wait_text("Agent fixture", 30); dbg.wait_idle(0.8, 10)

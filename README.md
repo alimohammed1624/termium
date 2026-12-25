@@ -345,8 +345,9 @@ termium --skill                # a SKILL.md that teaches an agent all this
   stale). `--json` for machine-readable output; exit status 0 done, 1
   failed, 2 usage, 3 no such session, 4 timed out, 5 partly done.
 - **`termium start`** starts a session in the background with no
-  terminal (pages opened then are 1280x800; a terminal that attaches sizes
-  them to its panes, and they keep that size when it detaches). On a
+  terminal (pages opened then are 1280x800 CSS pixels, at `--scale` device
+  pixels each, 1 by default; a terminal that attaches sizes them to its
+  panes, and they keep that size when it detaches). On a
   running session it says so (opening its URL there) and exits 0; two at
   once start one session, with both URLs.
 - **The DevTools endpoint.** Every session's browser listens for DevTools
