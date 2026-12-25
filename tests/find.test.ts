@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CLEAR_FIND, FIND_LIMIT, FIND_STYLE, findCount, findScript } from "../src/find";
+import { CLEAR_FIND, FIND_LIMIT, findCount, findScript } from "../src/find";
 import { barCells, markRow } from "../src/scrollbar";
 
 describe("find in page", () => {
@@ -16,7 +16,6 @@ describe("find in page", () => {
         expect(() => new Function(`return ${findScript(q, mode, 3)}`)).not.toThrow();
       }
     }
-    expect(() => new Function(FIND_STYLE)).not.toThrow();
     expect(() => new Function(CLEAR_FIND)).not.toThrow();
   });
 

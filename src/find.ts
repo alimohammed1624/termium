@@ -9,18 +9,8 @@ const CURRENT = "termium-find-current";
 /** At most this many matches are found (the count then reads "N+"). */
 export const FIND_LIMIT = 10000;
 
-/**
- * Run in every new document (in termium's isolated world): how the
- * highlights look. A constructed stylesheet, which a page's Content-
- * Security-Policy can't block and which adds nothing to the page's DOM.
- */
-export const FIND_STYLE = `(() => {
-  try {
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync("::highlight(${ALL}) { background-color: #f9e2af; color: #11111b; } ::highlight(${CURRENT}) { background-color: #fab387; color: #11111b; }");
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-  } catch {}
-})();`;
+/** How the highlights look. */
+const STYLE = `::highlight(${ALL}) { background-color: #f9e2af; color: #11111b; } ::highlight(${CURRENT}) { background-color: #fab387; color: #11111b; }`;
 
 /** What a find in the page answers. */
 export interface FindResult {
@@ -34,41 +24,89 @@ export interface FindResult {
 
 /**
  * An expression that finds `query` in the page's document (case-insensitive,
- * within single text nodes, rendered text only), highlights every match and
+ * within a block, rendered text only; not in frames), highlights every match and
  * the current one, and returns a FindResult. The current match is:
  * - "near": the first one at or below the top of the viewport (as you type);
  * - "goto": match `index` (wrapping around), scrolled into view if it isn't;
  * - "keep": match `index` again, without scrolling (the layout changed).
  */
 export function findScript(query: string, mode: "near" | "goto" | "keep", index = 0): string {
+  // Literal text, but any run of white space matches any other: a page's
+  // source lines break anywhere.
+  const pattern = query.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
   return `(() => {
   const reg = CSS.highlights;
+  // From the element: a page can have its own scrollY or innerHeight. A page
+  // without a doctype may have none (html and body both with an overflow).
+  const root = document.scrollingElement;
+  const pageY = () => (root ? root.scrollTop : window.scrollY);
   const out = { total: 0, index: -1, ys: [] };
   const q = ${JSON.stringify(query)};
   if (!reg || !q) { reg?.delete(${JSON.stringify(ALL)}); reg?.delete(${JSON.stringify(CURRENT)}); return out; }
-  const re = new RegExp(q.replace(/[.*+?^\${}()|[\\]\\\\]/g, "\\\\$&"), "gi");
+  // A constructed stylesheet, which a page's Content-Security-Policy can't
+  // block and which adds no element to the page.
+  try {
+    if (!document.adoptedStyleSheets.some((s) => s.cssRules[0]?.selectorText === "::highlight(${ALL})")) {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(${JSON.stringify(STYLE)});
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }
+  } catch {}
+  const re = new RegExp(${JSON.stringify(pattern)}, "gi");
   const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|SELECT|OPTION)$/;
   const ranges = [];
   const tops = [];
-  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
-  outer: for (let n; (n = walker.nextNode()); ) {
-    if (n.parentElement && skip.test(n.parentElement.tagName)) continue;
+  // Each element's block (the nearest one that isn't inline) and whether its text shows.
+  const infos = new Map();
+  const info = (e) => {
+    let v = infos.get(e);
+    if (!v) {
+      const s = getComputedStyle(e);
+      const up = e.parentElement ? info(e.parentElement) : { block: e, on: true };
+      v = {
+        block: s.display === "inline" || s.display === "contents" ? up.block : e,
+        on: up.on && s.display !== "none" && !skip.test(e.tagName),
+        shown: s.visibility === "visible",
+      };
+      infos.set(e, v);
+    }
+    return v;
+  };
+  // The text of one block, as its text nodes and where each starts in it:
+  // a match may run across them (part of it in bold, or a link).
+  let nodes = [], starts = [], text = "", block = null;
+  const search = () => {
+    let k = 0;
     re.lastIndex = 0;
-    let shown = null; // visibility checked once per node, only when it matches
-    for (let m; (m = re.exec(n.data)); ) {
-      if (!m[0]) { re.lastIndex++; continue; }
-      shown ??= !n.parentElement || getComputedStyle(n.parentElement).visibility === "visible";
-      if (!shown) break;
+    for (let m; ranges.length < ${FIND_LIMIT} && (m = re.exec(text)); ) {
+      while (k + 1 < nodes.length && starts[k + 1] <= m.index) k++;
+      const end = m.index + m[0].length;
+      let l = k;
+      while (l + 1 < nodes.length && starts[l + 1] < end) l++;
       const r = new Range();
-      r.setStart(n, m.index);
-      r.setEnd(n, m.index + m[0].length);
+      r.setStart(nodes[k], m.index - starts[k]);
+      r.setEnd(nodes[l], end - starts[l]);
       const rect = r.getBoundingClientRect();
       if (!rect.width && !rect.height) continue; // not rendered
       ranges.push(r);
       tops.push(rect.top);
-      if (ranges.length >= ${FIND_LIMIT}) break outer;
     }
+    nodes = []; starts = []; text = "";
+  };
+  const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  for (let n; ranges.length < ${FIND_LIMIT} && (n = walker.nextNode()); ) {
+    if (n.nodeType !== 3) {
+      if (/^(BR|HR|IMG|INPUT)$/.test(n.tagName)) search(); // text isn't joined across these
+      continue;
+    }
+    const at = n.parentElement && info(n.parentElement);
+    if (at && !(at.on && at.shown)) continue;
+    if (at && at.block !== block) { search(); block = at.block; }
+    nodes.push(n);
+    starts.push(text.length);
+    text += n.data;
   }
+  search();
   if (!ranges.length) { reg.delete(${JSON.stringify(ALL)}); reg.delete(${JSON.stringify(CURRENT)}); return out; }
   const mode = ${JSON.stringify(mode)};
   const n = ranges.length;
@@ -87,8 +125,7 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
       const dx = c.left < b.left || c.right > b.right ? c.left + c.width / 2 - (b.left + b.right) / 2 : 0;
       if (dx || dy) scroll(dx, dy);
     };
-    const root = document.scrollingElement || document.documentElement;
-    for (let e = r.startContainer.parentElement; e && e !== root && e !== document.body; e = e.parentElement) {
+    for (let e = r.startContainer.parentElement; e && e !== root && e !== document.body && e !== document.documentElement; e = e.parentElement) {
       if (e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth) continue;
       const s = getComputedStyle(e);
       if (!/auto|scroll|hidden/.test(s.overflowX + s.overflowY)) continue;
@@ -96,10 +133,10 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
       const inner = { top: b.top + e.clientTop, left: b.left + e.clientLeft, bottom: b.top + e.clientTop + e.clientHeight, right: b.left + e.clientLeft + e.clientWidth };
       centre(inner, (dx, dy) => e.scrollBy({ left: dx, top: dy, behavior: "instant" }));
     }
-    centre({ top: 0, left: 0, bottom: innerHeight, right: innerWidth }, (dx, dy) => scrollBy({ left: dx, top: dy, behavior: "instant" }));
+    centre({ top: 0, left: 0, bottom: root ? root.clientHeight : window.innerHeight, right: root ? root.clientWidth : window.innerWidth }, (dx, dy) => (root || window).scrollBy({ left: dx, top: dy, behavior: "instant" }));
   }
   // Document positions, measured once any box above has scrolled (that moves what's in it).
-  out.ys = ranges.map((r) => Math.round(r.getBoundingClientRect().top + scrollY));
+  out.ys = ranges.map((r) => Math.round(r.getBoundingClientRect().top + pageY()));
   out.total = n;
   out.index = i;
   return out;

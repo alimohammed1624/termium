@@ -39,7 +39,7 @@ import {
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
-import { CLEAR_FIND, FIND_STYLE, findCount, findScript, type FindResult } from "./find";
+import { CLEAR_FIND, findCount, findScript, type FindResult } from "./find";
 import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -844,7 +844,6 @@ export class App {
       this.cdp.send("Inspector.enable", {}, sid),
       this.ua ? this.cdp.send("Emulation.setUserAgentOverride", this.ua, sid) : null,
       this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SELECT_POPUP, worldName: "termium", runImmediately: true }, sid),
-      this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: FIND_STYLE, worldName: "termium", runImmediately: true }, sid),
       // termium draws the page's scrollbar itself (TERMIUM_NATIVE_SCROLLBAR=1 keeps the browser's too).
       process.env.TERMIUM_NATIVE_SCROLLBAR === "1" ? null :
         this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: HIDE_PAGE_SCROLLBAR, worldName: "termium", runImmediately: true }, sid),
@@ -2537,7 +2536,11 @@ export class App {
         this.redrawScrollbar(page);
         // The document's height changed: the matches may have moved.
         const p = this.prompt;
-        if (relaid && p?.kind === "find" && p.page === page && p.query) this.runFind(p, "keep", p.result?.index ?? 0);
+        // (From the match last asked for, if its answer is still on its way.)
+        if (relaid && p?.kind === "find" && p.page === page && p.query) {
+          if (p.result) this.runFind(p, "keep", p.target ?? p.result.index);
+          else this.runFind(p, "near");
+        }
       })
       .catch(() => {});
     void Promise.race([answer, Bun.sleep(1000)])

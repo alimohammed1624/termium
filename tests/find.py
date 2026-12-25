@@ -156,10 +156,24 @@ try:
     check("paste then three Enters at once: 4/6", count_shown("4/6"), bar_line())
     check("...and that match is in view", t.wait_for(lambda: in_view("row50"), 5))
 
+    # a phrase across source lines or inline tags is found; one across a line break isn't
+    for text, want in (("over two source", "1/1"), ("one partly in bold", "1/1"), ("endshere", "No matches")):
+        t.key("ctrl+a"); t.key("ctrl+k"); t.type(text)
+        check(f"'{text}': {want}", count_shown(want), bar_line())
+
     # text the page doesn't show (visibility: hidden) isn't found
     t.key("ctrl+a"); t.key("ctrl+k"); t.type("ghostword")
     check("hidden text: No matches", count_shown("No matches"), bar_line())
     t.key("ctrl+a"); t.key("ctrl+k"); t.type("needle"); count_shown("/6")
+
+    # a page that replaces its stylesheets, or has its own scrollY, doesn't throw find off
+    own = expected_rows("needle")[0]
+    page_value("(document.adoptedStyleSheets = [], Object.defineProperty(window, 'scrollY', { value: 0 }), 1)")
+    t.key("enter")
+    check("highlights are styled again after the page replaced its stylesheets",
+          t.wait_for(lambda: page_value("document.adoptedStyleSheets.some(s => s.cssRules[0].selectorText.includes('termium-find'))"), 5))
+    t.key("enter"); t.key("enter"); time.sleep(0.5)
+    check("the marks are right on a page with its own scrollY", t.wait_for(lambda: sorted(marks()) == own, 5), (sorted(marks()), own))
 
     # Esc closes: the marks and highlights go
     t.key("escape")
