@@ -1548,7 +1548,7 @@ export class App {
    * Lets go of the mouse buttons held on a page (the terminal or the page's
    * tab went away: their release won't come), telling the page. With
    * `offPage` they're let go just off it, as outside a window: a drag ends,
-   * but what was pressed isn't clicked.
+   * but a button or link pressed isn't clicked (unless it captures the pointer).
    */
   private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
