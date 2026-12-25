@@ -414,6 +414,21 @@ try:
     check("zoom gives full width", zw == [1380], zw)
     t.key("ctrl+b"); t.key("z"); time.sleep(0.5)
 
+    # 9'. mouse Back/Forward act on the pane under the pointer, focused or not (the left one is)
+    def split_urls():
+        return sorted(p["url"].split("/")[-1] for p in pages("1") if "popup" not in p["url"])
+    before = split_urls()
+    pages("location.search === '?right=1' ? (location.hash = 'there', 1) : null")
+    moved = sorted(u + "#there" if u.endswith("right=1") else u for u in before)
+    check("right pane has somewhere to go back to", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 500, button=128)
+    check("mouse Back over an unfocused pane goes back there, not in the focused one", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    t.mouse(1250, 500, button=129)
+    check("mouse Forward over an unfocused pane goes forward there", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 50, button=128)
+    check("mouse Back over an unfocused pane's header goes back there", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    check("...and the focus stays where it was", "right=1" not in t.line(2), t.line(2))
+
     # 9a. both panes of a split are live
     time.sleep(1.0)
     live = {p["url"]: p["value"] for p in pages("({ vis: document.visibilityState, ticks: window.ticks })") if p["value"]}
