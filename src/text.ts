@@ -186,7 +186,9 @@ export class LineEdit {
     const after = this.text.slice(this.cursor);
     let shownBefore = before;
     while (width(shownBefore) > n - 1) {
-      shownBefore = shownBefore.slice(Math.max(1, Math.ceil(shownBefore.length / 8)));
+      // Scroll by whole graphemes: a cut inside one would show half a character.
+      const cut = segmenter.segment(shownBefore).containing(Math.ceil(shownBefore.length / 8) - 1)!;
+      shownBefore = shownBefore.slice(cut.index + cut.segment.length);
     }
     const cursorCol = width(shownBefore);
     const shown = truncate(shownBefore + after, n);

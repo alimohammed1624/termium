@@ -53,6 +53,34 @@ describe("LineEdit", () => {
     e.insert("a\nb\tc");
     expect(e.text).toBe("a b c");
   });
+  test.each([
+    ["emoji", "😀".repeat(25)],
+    ["mixed", "abc" + "😀x".repeat(30)],
+    ["joined emoji", "👩‍👩‍👧".repeat(20)],
+    ["combining marks", "e\u0301".repeat(60)],
+    ["flags", "🇫🇷🇩🇪".repeat(15)],
+    ["wide", "漢字".repeat(30)],
+  ])("scrolls by whole characters: %s", (_name, text) => {
+    const whole = [...new Intl.Segmenter().segment(text)].map((s) => s.segment);
+    const e = new LineEdit(text, false);
+    for (let at = whole.length; at >= 0; at--) {
+      for (const n of [1, 2, 3, 20, 41]) {
+        const v = e.view(n);
+        const shown = [...new Intl.Segmenter().segment(v.text.replace(/…$/, ""))].map((s) => s.segment);
+        // A run of the text's own characters, with the cursor inside the field.
+        expect(whole.some((_, i) => shown.every((c, j) => c === whole[i + j]))).toBe(true);
+        expect(Bun.stringWidth(v.text)).toBeLessThanOrEqual(n);
+        expect(v.cursorCol).toBeLessThan(n);
+        // What is left of the cursor is the end of what comes before it.
+        const before = whole.slice(0, at);
+        while (Bun.stringWidth(before.join("")) > v.cursorCol) before.shift();
+        expect(Bun.stringWidth(before.join(""))).toBe(v.cursorCol);
+        expect(v.text.startsWith(before.join(""))).toBe(true);
+        if (n >= 20) expect(before.length > 0).toBe(at > 0);
+      }
+      e.key(key("ArrowLeft"));
+    }
+  });
 });
 
 describe("splitPaths", () => {
