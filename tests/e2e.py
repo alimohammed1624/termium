@@ -515,6 +515,18 @@ try:
     t.key("escape"); time.sleep(0.8)
     t.shot(f"{OUT}/05-three-panes.png")
 
+    # 10b. Ctrl+W in the address bar closes just the focused pane of a split tab
+    tabs_now = t.line(1).count("│")
+    t.key("ctrl+b"); t.key("minus")
+    check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
+    t.key("escape"); time.sleep(0.3); t.key("ctrl+l")
+    check("the address bar is open", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 5))
+    t.key("ctrl+w"); time.sleep(1.0)
+    left = [p["url"] for p in pages("1")]
+    check("ctrl+w in the address bar closes only the focused pane of a split", len(left) == 4 and "⊞3" in t.line(1)
+          and t.line(1).count("│") == tabs_now and any(u.endswith("/page.html") for u in left) and any("right=1" in u for u in left),
+          (left, t.line(1)))
+
     # 11. new space
     t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.5)
     t.type("example.com"); t.key("enter")
@@ -530,6 +542,13 @@ try:
     t.shot(f"{OUT}/07-help.png")
     t.key("escape"); time.sleep(0.5)
     check("help closes", "termium keys" not in t.text())
+    # ...in a narrow terminal (a multiplexer split) every description still shows whole, and the sidebar comes back
+    t.key("ctrl+b"); t.key("?"); time.sleep(0.5); t.resize(55, 45)
+    check("help in a narrow terminal cuts no description", t.wait_for(lambda: "focus pane left/down/up/right" in t.text() and "this help" in t.text()
+          and not any(l.rstrip().endswith("…") for l in t.text().split("\n")[2:] if "Ctrl+B then…" not in l), 5), t.text())
+    t.key("escape")
+    check("closing it brings the sidebar back", t.wait_for(lambda: "+ new space" in t.text() and "termium keys" not in t.text(), 5), t.text())
+    t.resize(160, 45); time.sleep(1.5)
 
     # 12a. paste while the help overlay is up doesn't reach the page
     click_el("inp"); time.sleep(0.2)

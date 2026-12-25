@@ -303,7 +303,8 @@ zoom and redraws, and pictures are handed to the terminal as temporary
 files (in `/dev/shm`) when it runs on the same machine. `allow-passthrough
 all` also keeps pictures current while the pane is in a hidden window;
 with `on`, a page that changed while hidden shows its old picture until it
-changes again.
+changes again. Ctrl+C copies to the terminal's clipboard through tmux too,
+whatever tmux's `set-clipboard` says.
 
 </details>
 
@@ -352,8 +353,9 @@ termium --skill                # a SKILL.md that teaches an agent all this
   stale). `--json` for machine-readable output; exit status 0 done, 1
   failed, 2 usage, 3 no such session, 4 timed out, 5 partly done.
 - **`termium start`** starts a session in the background with no
-  terminal (pages opened then are 1280x800; a terminal that attaches sizes
-  them to its panes, and they keep that size when it detaches). On a
+  terminal (pages opened then are 1280x800 CSS pixels, at `--scale` device
+  pixels each, 1 by default; a terminal that attaches sizes them to its
+  panes, and they keep that size when it detaches). On a
   running session it says so (opening its URL there) and exits 0; two at
   once start one session, with both URLs.
 - **The DevTools endpoint.** Every session's browser listens for DevTools
@@ -406,9 +408,10 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `q` / `?` | quit / show keys |
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
-`Ctrl+B` prefix still work, and Ctrl+W closes the tab as in Chrome; its own
-editing keys are Ctrl+A/E (start/end), Ctrl+U/K (delete to start/end),
-Ctrl+Backspace (delete word) and Alt/Ctrl+←/→.
+`Ctrl+B` prefix still work, and Ctrl+W closes the focused pane (the tab too
+if that was its only pane); its own editing keys are Ctrl+A/E (start/end),
+Ctrl+U/K (delete to start/end), Ctrl+Backspace (delete word) and
+Ctrl+←/→ (move by word).
 
 The mouse works on everything: click tabs (middle click closes), spaces,
 the back, forward and reload buttons, the address, pane titles, and drag the
