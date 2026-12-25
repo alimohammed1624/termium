@@ -609,29 +609,29 @@ export class App {
     return { spaces, activeSpace: this.activeSpace, sidebar: this.sidebar, zoom: this.zoom, notKept };
   }
 
-  /**
-   * The person has something open that takes their keys (address bar, a
-   * prompt, a dialog, help, the update box, a key prefix). With `dialogOf`,
-   * that page's own dialog on screen doesn't count, unless they've started
-   * typing an answer into it.
-   */
-  humanEditing(dialogOf?: Page): boolean {
-    const own = !!dialogOf && this.prompt?.kind === "dialog" && this.prompt.page === dialogOf;
-    const edited = own && !!dialogOf.dialog?.edit && !["", dialogOf.dialog.defaultPrompt].includes(dialogOf.dialog.edit.text);
-    return this.attached && (this.mode !== "normal" || (!!this.prompt && (!own || edited)));
+  /** The person at the terminal is in the middle of something (address bar, a prompt, help, a key prefix...). */
+  /** The person has something open that takes their keys (address bar, a prompt, a dialog, help, the update box, a key prefix). */
+  humanEditing(): boolean {
+    return this.attached && (this.mode !== "normal" || !!this.prompt);
   }
 
   /**
    * For agents only (`termium ctl`): the person is editing something (see
-   * humanEditing; `dialogOf` is a page whose dialog an agent answers) or
-   * typed in the last moment.
+   * humanEditing) or typed in the last moment. With `dialogOf`, that page's
+   * own dialog on screen doesn't count (an agent answering it), the person typing does.
    */
   humanBusy(dialogOf?: Page): boolean {
-    return this.humanEditing(dialogOf) || (this.attached && Date.now() - this.lastKeyAt < 1500);
+    // (That page's own dialog doesn't count, unless the person has started typing an answer into it.)
+    const own = !!dialogOf && this.prompt?.kind === "dialog" && this.prompt.page === dialogOf;
+    const edited = own && !!dialogOf.dialog?.edit && !["", dialogOf.dialog.defaultPrompt].includes(dialogOf.dialog.edit.text);
+    const prompt = this.prompt && (!own || edited);
+    return this.attached && (this.mode !== "normal" || !!prompt || Date.now() - this.lastKeyAt < 1500);
   }
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
   private lastKeyAt = 0;
+  /** The page that press or click went to; null if termium itself took it (address bar, a prompt, help). */
+  private lastInputPage: Page | null = null;
 
   /** A page address is termium's own placeholder for a blank page (not a real #termium-... fragment). */
   isPlaceholder(url: string): boolean {
@@ -901,15 +901,13 @@ export class App {
       const middle = Date.now() - this.lastMiddlePress < 1500;
       if (middle) this.lastMiddlePress = 0; // one middle click, one background tab
       // A popup from a page you aren't looking at doesn't take focus either.
-      // While the person is editing something (the address, a prompt or help),
-      // nothing opened here does: their draft and keys stay where they are. It
-      // isn't their click or key that opened it (those would have gone to
-      // termium), but a script's or another DevTools client's. The page's own
-      // dialog doesn't count: the click that opened the popup may show one too.
-      // A page another DevTools client opens (no opener in termium) also waits
-      // in the background if they typed a moment ago. Popups and links from the
-      // page they're on don't: it's their own clicks and keys that open those.
-      const background = middle || (opener ? opener !== this.focused || this.humanEditing(opener) : this.humanBusy());
+      // A page another DevTools client opens waits in the background while the
+      // person is busy (editing the address, a prompt or help, or typing a
+      // moment ago): their draft and keys stay where they are. Popups and links
+      // from the page they're on open in front if they just clicked or typed in
+      // it (that's what opens those), or have nothing open to lose.
+      const theirs = !!opener && opener === this.lastInputPage && Date.now() - this.lastKeyAt < 1500;
+      const background = middle || (opener ? opener !== this.focused || (this.humanEditing() && !theirs) : this.humanBusy());
       placement = { kind: "tab", space, index, editUrl: false, background };
     }
 
@@ -2957,7 +2955,10 @@ export class App {
       return;
     }
     // The person's input (keys, pastes, clicks): for a moment after, agents and other clients wait (see humanBusy).
-    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) this.lastKeyAt = Date.now();
+    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) {
+      this.lastKeyAt = Date.now();
+      this.lastInputPage = null; // (until it reaches one)
+    }
     if (!this.ready || this.holds.size > 0) {
       this.early.push(ev);
       return;
@@ -3040,6 +3041,7 @@ export class App {
     const page = this.focused;
     if (!page) return;
     if (BROWSER_RESERVED.has(combo)) return;
+    this.lastInputPage = page;
     if (BROWSER_SHORTCUTS.has(combo)) {
       this.domKey(page, ev, "keydown");
       this.syntheticDown.set(ev.code || ev.key, { page, ev });
@@ -3799,6 +3801,7 @@ export class App {
       Object.assign(lc, { time: now, x: px, y: py, button: ev.button });
       this.mouseButtons |= bits[ev.button] ?? 0;
       this.mouseCapture = page;
+      this.lastInputPage = page;
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {

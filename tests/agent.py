@@ -518,10 +518,23 @@ try:
     h.key("escape"); time.sleep(1.6)
     popped = client_popup("popidle")
     check("...and in front when they aren't", popped == [("popidle=1", True)], popped)
-    for t in ctl_json("tabs"):
-        if "popbusy" in t["url"] or "popidle" in t["url"]:
-            ctl("close", str(t["id"]), "--force")
+    # The person's own click opens in front even with a prompt of termium's up (an upload path here), which a click leaves open.
     ctl("select", str(here["id"])); time.sleep(0.5)
+    ctl("eval", "document.body.insertAdjacentHTML('afterbegin', '<div id=ownpop style=\"position:fixed;z-index:99;inset:0\"><input id=ownfile type=file><a id=ownlink target=_blank href=\"page.html?popown=1\">own</a></div>'); 1")
+    def click_on(id_):
+        x, y, w, ht = ctl_json("eval", f"(() => {{ const r = document.getElementById('{id_}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerWidth, innerHeight]; }})()")["value"]
+        h.click(h.cols * h.cell_w - w + int(x), h.rows * h.cell_h - ht + int(y))
+    click_on("ownfile"); asked = h.wait_text("Upload file:", 5); time.sleep(1.6)
+    click_on("ownlink"); wait_until(lambda: any("popown" in t["url"] for t in ctl_json("tabs")), 8)
+    popped = [t["active"] for t in ctl_json("tabs") if "popown" in t["url"]]
+    check("the person's own click on a link opens in front, even with an upload prompt open", asked and popped == [True], (asked, popped))
+    ctl("eval", "document.getElementById('ownpop').remove(); 1", str(here["id"]))
+    for t in ctl_json("tabs"):
+        if any(q in t["url"] for q in ("popbusy", "popidle", "popown")):
+            ctl("close", str(t["id"]), "--force")
+    time.sleep(1.6); ctl("select", str(here["id"])); time.sleep(0.5)
+    check("...and the upload prompt is there again when they come back", h.wait_text("Upload file:", 5), h.line(2))
+    h.key("escape"); time.sleep(1.6)
 
     # --- a background tab that was shown keeps its size after another client's override on it goes away
     hid = ctl_json("open", f"{BASE}/page.html?hid=1", "--new-tab", "--background").get("id")
