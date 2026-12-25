@@ -166,7 +166,7 @@ try:
     check("a 4-row terminal shows whole rows", len(rows) >= 1, repr([t.line(r) for r in range(1, 5)]))
     if rows:
         t.click_cell(find("Hist", [rows[0]])[0], rows[0])
-        check("and clicking it goes there", t.wait_for(lambda: location() == f"{BASE}/p13.html" or location() == f"{BASE}/different.html", 5), str(location()))
+        check("and clicking it goes there", t.wait_for(lambda: location() == f"{BASE}/different.html", 5), str(location()))
 
     # Two rows: no room for a menu (it would hide its rows yet take clicks), so none opens.
     t.key("escape"); t.resize(160, 2); time.sleep(1.5)
