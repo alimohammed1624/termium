@@ -3603,6 +3603,11 @@ export class App {
     } catch {}
   }
 
+  /** The terminal can't take what was just copied: says so, in place of "Copied". */
+  copyFailed(why: string): void {
+    this.showToast(`Not copied: ${why}`, 5000);
+  }
+
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;

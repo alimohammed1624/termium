@@ -296,7 +296,8 @@ zoom and redraws, and pictures are handed to the terminal as temporary
 files (in `/dev/shm`) when it runs on the same machine. `allow-passthrough
 all` also keeps pictures current while the pane is in a hidden window;
 with `on`, a page that changed while hidden shows its old picture until it
-changes again.
+changes again. Ctrl+C copies to the terminal's clipboard through tmux too,
+whatever tmux's `set-clipboard` says.
 
 </details>
 
