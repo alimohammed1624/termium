@@ -131,11 +131,43 @@ function urlParts(url: string): { parts: string[]; extra: string[]; whole: strin
   if (u.port) parts.push(`:${u.port}`, `${host}:${u.port}`);
   for (const seg of u.pathname.split("/")) parts.push(clean(seg));
   const whole = clean(u.host + u.pathname + u.search + u.hash);
-  return { parts: parts.filter(Boolean), extra: [clean(u.search), clean(u.hash), u.protocol].filter(Boolean), whole, id: u.href };
+  // (A bare "?" or "#", as an href="#" link leaves, makes no other page.)
+  const id = u.href.replace(/[?#]+$/, "");
+  return { parts: parts.filter(Boolean), extra: [clean(u.search), clean(u.hash), u.protocol].filter(Boolean), whole, id };
 }
+
+/**
+ * The fewest of a URL's parts that together no other URL has, as in the URL ("me/termium",
+ * when others have one or the other): each time the part that rules out most of those left,
+ * the shortest of equals, `extra` (its last: the scheme) after `parts`. Empty if even all of
+ * them don't tell it apart.
+ */
+function partsTogether(parts: string[], extra: string[], others: Set<string>[]): string {
+  const shortest = (ps: string[]) => [...new Set(ps)].sort((a, b) => width(ends(a)) - width(ends(b)));
+  const choices = [...shortest(parts), ...shortest(extra)];
+  const picked: string[] = [];
+  while (others.length) {
+    let best = "";
+    let left = others;
+    for (const p of choices) {
+      const rest = others.filter((o) => o.has(p));
+      if (rest.length < left.length) [best, left] = [p, rest];
+    }
+    if (!best) return "";
+    picked.push(best);
+    others = left;
+  }
+  const scheme = picked.find((p) => p === extra[extra.length - 1]);
+  const rest = [...new Set([...parts, ...extra])].filter((p) => p !== scheme && picked.includes(p));
+  return (scheme ? scheme + "//" : "") + rest.reduce((s, p) => s + (s && !/^[:?#]/.test(p) ? "/" : "") + p, "");
+}
+
+/** A long string's start and end: all that can show in a tab (a data: URL can be megabytes). */
+const ends = (s: string) => (s.length > 400 ? s.slice(0, 200) + s.slice(-200) : s);
 
 /** `title · suffix` in at most `max` columns; the title gives way first, down to MIN_TITLE. */
 function withSuffix(title: string, suffix: string, max: number, keepEnd: boolean): string {
+  suffix = ends(suffix);
   const tw = width(title.replace(CONTROLS, " "));
   const titleRoom = Math.max(Math.min(tw, MIN_TITLE), max - width(TITLE_SEP) - width(suffix));
   const suffixRoom = max - width(TITLE_SEP) - titleRoom;
@@ -156,8 +188,8 @@ function withSuffix(title: string, suffix: string, max: number, keepEnd: boolean
 /**
  * Labels for a row of tabs whose titles are cut to `max` columns. Tabs that
  * would look the same get the shortest part of their URL that no other of
- * them has (host, port or path segment; else query or fragment; else the
- * whole URL), after a " · ", all within `max` columns. If cutting that part
+ * them has (host, port or path segment; else query or fragment; else a few
+ * of these together; else the whole URL), after a " · ", all within `max` columns. If cutting that part
  * makes two labels (or a label and another tab's title) look the same, the
  * part's end or another part is shown instead. Every other title comes back
  * unchanged; tabs on the very same URL can't be told apart by it.
@@ -178,13 +210,15 @@ export function distinctTitles(tabs: readonly { title: string; url: string }[], 
       const others = info.filter((o) => o.id !== mine.id);
       if (!mine.whole || !others.length) return;
       const taken = new Set(others.flatMap((o) => [...o.parts, ...o.extra]));
-      const byWidth = (ps: string[]) => ps.filter((p) => !taken.has(p)).sort((a, b) => width(a) - width(b));
+      const byWidth = (ps: string[]) => ps.filter((p) => !taken.has(p)).sort((a, b) => width(ends(a)) - width(ends(b)));
       const title = tabs[i]!.title;
-      const labels = [...byWidth(mine.parts), ...byWidth(mine.extra)].flatMap((p) => [
+      const single = [...byWidth(mine.parts), ...byWidth(mine.extra)];
+      const together = single.length ? "" : partsTogether(mine.parts, mine.extra, others.map((o) => new Set([...o.parts, ...o.extra])));
+      const labels = (together ? [together] : single).flatMap((p) => [
         withSuffix(title, p, max, false),
         withSuffix(title, p, max, true),
       ]);
-      labels.push(withSuffix(title, mine.whole, max, true));
+      labels.push(withSuffix(title, mine.whole, max, true), withSuffix(title, mine.whole, max, false));
       options.set(i, [...new Set(labels)]);
       out[i] = labels[0]!;
     });

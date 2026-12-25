@@ -286,6 +286,38 @@ describe("distinctTitles", () => {
     expect(distinctTitles([tab("D", "http://h/a"), tab("D", "https://h/a")], 22)).toEqual(["D · http:", "D · https:"]);
   });
 
+  test("where no single part is one tab's own, a few together are shown", () => {
+    const grid = (title: string, urls: string[]) => distinctTitles(urls.map((u) => tab(title, u)), 22);
+    expect(grid("Reference", ["v1/users", "v1/orders", "v2/users", "v2/orders"].map((p) => `https://docs.example.com/${p}/reference`))).toEqual([
+      "Reference · v1/users",
+      "Reference · v1/orders",
+      "Reference · v2/users",
+      "Reference · v2/orders",
+    ]);
+    // Owners and repositories, short and longer than fits.
+    for (const [a, b] of [["me", "upstream"], ["alimohammed1624", "someorganisation"]]) {
+      const urls = [`${a}/termium`, `${a}/herdr`, `${b}/termium`, `${b}/herdr`].map((p) => `https://github.com/${p}/pulls`);
+      const out = grid("Pull requests", urls);
+      expect(new Set(out).size).toBe(4);
+      for (const l of out) expect(width(l)).toBeLessThanOrEqual(22);
+    }
+    expect(new Set(grid("Admin", ["staging", "prod"].flatMap((h) => ["billing", "reports"].map((p) => `https://${h}.example.com/${p}`)))).size).toBe(4);
+    // Only the scheme and the host together.
+    expect(new Set(grid("Issues", ["http://a.com/", "https://a.com/", "http://b.org/", "https://c.org/"])).size).toBe(4);
+  });
+
+  test("a bare # or ? isn't another URL", () => {
+    expect(distinctTitles([tab("T", "https://a.com/x"), tab("T", "https://a.com/x#")], 22)).toEqual(["T", "T"]);
+  });
+
+  test("a huge URL is quick to label", () => {
+    const big = "x".repeat(1_000_000);
+    const t0 = performance.now();
+    const out = distinctTitles([tab("T", `https://a.com/one#${big}`), tab("T", `https://a.com/two#${big}1`)], 22);
+    expect(out).toEqual(["T · one", "T · two"]);
+    expect(performance.now() - t0).toBeLessThan(200);
+  });
+
   test("a trailing slash tells URLs apart", () => {
     expect(new Set(distinctTitles([tab("R", "http://h/slash"), tab("R", "http://h/slash/")], 22)).size).toBe(2);
   });
