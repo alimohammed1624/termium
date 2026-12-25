@@ -273,7 +273,8 @@ class Agent {
   private async personFree(page: Page | null, timeoutMs: number, what: string, dialogOf?: Page): Promise<number> {
     const t0 = Date.now();
     const deadline = Math.min(this.deadline, t0 + timeoutMs);
-    while (this.app.humanBusy(dialogOf) && (!page || page === this.app.activePage())) {
+    // (A page replaced meanwhile is still the one they're on.)
+    while (this.app.humanBusy(dialogOf) && (!page || this.app.currentPage(page) === this.app.activePage())) {
       if (Date.now() > deadline) {
         throw new CtlError(
           `the person at the terminal is busy (typing, or editing the address, a prompt or help); ${what}. ` +

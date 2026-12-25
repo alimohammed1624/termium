@@ -763,18 +763,25 @@ try:
     new = json.loads(r.stdout or "{}")
     check("open on a hung tab: exit 0, in the tab that replaced it", r.returncode == 0 and new.get("id") not in (None, old)
           and new.get("url", "").endswith("?after-hang"), (old, r.returncode, r.stdout, r.stderr))
-    # Replaced (for an earlier address) while an open waits for the person: the open still goes where it was asked to.
+    # Replaced (for an earlier address) while an open waits for the person: it goes on waiting, then goes where it was asked to.
     bp = Term(["bun", main, "attach", "blank"], cwd=ROOT, env=ENV)
     bp.wait_frames(1, 20)
     old = new.get("id")
     ctl("eval", "setTimeout(() => { while (true); }, 0)", session="blank"); t0 = time.time()
     ctl("open", f"{BASE}/page.html?earlier", "--no-wait", "--timeout", "1", session="blank")
-    time.sleep(max(0, t0 + 11 - time.time())); bp.key("ctrl+l"); bp.key("ctrl+a"); bp.type("draft")
-    r = ctl("open", f"{BASE}/page.html?wanted", "--timeout", "45", "--json", session="blank")
-    new = json.loads(r.stdout or "{}")
-    check("open on a hung tab that's replaced while the person is busy: goes to its own address, not the earlier one",
-          r.returncode == 0 and new.get("id") not in (None, old) and new.get("url", "").endswith("?wanted")
-          and [t["url"] for t in ctl_json("tabs", session="blank")] == [new["url"]], (old, r.returncode, r.stdout, r.stderr))
+    time.sleep(max(0, t0 + 11 - time.time())); bp.key("ctrl+b"); bp.key("question")
+    opener = subprocess.Popen(["bun", main, "ctl", "-s", "blank", "open", f"{BASE}/page.html?wanted", "--timeout", "45", "--json"], cwd=ROOT,
+                              env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    replaced = wait_until(lambda: ctl_json("tabs", session="blank")[0]["id"] != old, 30)
+    time.sleep(2)
+    during = (opener.poll(), [t["url"] for t in ctl_json("tabs", session="blank")])
+    check("open on a hung tab that's replaced while the person reads help: goes on waiting for them",
+          replaced and during == (None, [f"{BASE}/page.html?earlier"]), (replaced, during))
+    bp.key("escape")
+    out, err = opener.communicate(timeout=60)
+    new = json.loads(out or "{}")
+    check("...then goes to its own address, not the earlier one", opener.returncode == 0 and new.get("id") not in (None, old)
+          and new.get("url", "").endswith("?wanted") and [t["url"] for t in ctl_json("tabs", session="blank")] == [new["url"]], (old, opener.returncode, out, err))
     bp.close()
     cli("kill", "blank")
     # ctl while a session is still starting (reopening a restart snapshot without a terminal): it waits, never "couldn't start".
