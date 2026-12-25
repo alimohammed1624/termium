@@ -383,7 +383,7 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | --- | --- |
 | Ctrl+L, F6, Alt+D | edit the address (Enter goes, Esc cancels) |
 | Ctrl+T / Ctrl+W | new tab / close pane |
-| Alt+← / Alt+→, mouse back/forward | back / forward |
+| Alt+← / Alt+→, mouse back/forward | back / forward (the mouse: in the pane under the pointer) |
 | Ctrl+R, F5 (Ctrl+Shift+R hard) | reload |
 | Alt+= / Alt+- / Alt+0 | zoom in / out / reset |
 | Ctrl+C | copy the selection to the clipboard |
