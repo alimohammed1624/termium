@@ -33,7 +33,7 @@ test("narrower, it wraps to the width without losing a word", () => {
 test("with too few rows for all of it, it wraps what it can and cuts no key", () => {
   for (let w = 55; w >= 12; w--) {
     let cut = Infinity;
-    for (let rows = KEYS.length; rows <= 30; rows++) {
+    for (let rows = KEYS.length; rows <= 60; rows++) {
       const { keyW, lines } = helpLines(KEYS, w, rows);
       expect(lines.length).toBeLessThanOrEqual(rows);
       for (const [key, desc] of lines) if (desc) expect(width(key)).toBeLessThanOrEqual(keyW);
