@@ -48,10 +48,10 @@ export function splitPaths(s: string, isFile: (path: string) => boolean = () => 
       const word = /^\S+/.exec(s.slice(i))![0];
       const escaped = /^(?:\\.|\S)+/s.exec(s.slice(i))![0];
       const plain = escaped.replace(/\\(.)/gs, "$1");
-      const typed = isFile(word) ? word : isFile(plain) ? escaped : null;
-      if (typed) {
-        out.push(typed === word ? word : plain);
-        i += typed.length - 1;
+      const asTyped = isFile(word);
+      if (asTyped || isFile(plain)) {
+        out.push(asTyped ? word : plain);
+        i += (asTyped ? word : escaped).length - 1;
         continue;
       }
     }
