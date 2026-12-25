@@ -176,9 +176,9 @@ type Prompt =
   | { kind: "confirm"; tag: "quit" | "close" | "restart"; edit: LineEdit; message: string; onYes: () => void };
 
 // The popup address bar and command palette (see paletteOverlay): `sel` is
-// the highlighted row (-1: none), chosen for the text in `selFor`; `first`
-// the first row shown.
-type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; selFor: string | null; first: number };
+// the highlighted row (-1: none) and `picked` its entry's id, chosen for the
+// text in `selFor`; `first` the first row shown.
+type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; picked: string | null; selFor: string | null; first: number };
 
 type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update";
 
@@ -2172,7 +2172,12 @@ export class App {
 
   /** The pane area shows an overlay (help, the update box, the popup address bar), not the pages. */
   private covered(): boolean {
-    return this.mode === "help" || this.mode === "update" || this.prompt?.kind === "url";
+    return this.mode === "help" || this.mode === "update" || !!this.palette();
+  }
+
+  /** The popup address bar, if it's up (it steps aside while panes are resized, to show them). */
+  private palette(): UrlPrompt | null {
+    return this.prompt?.kind === "url" && this.mode !== "resize" ? this.prompt : null;
   }
 
   /** The popup address bar was drawn: once it's gone, the pages are drawn again. */
@@ -2190,7 +2195,7 @@ export class App {
     if (mainCol > 1) s += this.drawSidebar();
     s += this.drawTabBar(mainCol, mainW);
     s += this.drawUrlBar(mainCol, mainW);
-    const palette = this.prompt?.kind === "url" ? this.prompt : null;
+    const palette = this.palette();
     if (!palette) this.paletteHits = null;
     if (this.paletteShown && !palette) {
       this.paletteShown = false;
@@ -2619,8 +2624,9 @@ export class App {
    * What the popup address bar offers for its text: go to it (or search
    * for it), then the actions, open tabs and pages seen before that match.
    * The text as it opened (the address, selected) lists everything;
-   * ">" lists actions and tabs only. Keeps the highlighted row in range, and puts it
-   * back on the first row whenever the text changes.
+   * ">" lists actions and tabs only. The highlight stays on its entry as
+   * pages come and go (none, if it's gone), and goes back to the first row
+   * whenever the text changes.
    */
   private paletteList(p: UrlPrompt): PaletteItem[] {
     const typed = p.edit.text.trim();
@@ -2631,7 +2637,7 @@ export class App {
     if (url) {
       const search = url === this.opts.search.replace("%s", encodeURIComponent(typed));
       go = {
-        kind: "go",
+        kind: "go", id: "go",
         text: search ? `Search for ${typed}` : `Go to ${url}`,
         hint: "Enter",
         run: () => {
@@ -2646,21 +2652,35 @@ export class App {
     if (p.selFor !== key) {
       p.selFor = key;
       p.sel = list.length && (go || commands) ? 0 : -1;
+      p.picked = list[p.sel]?.id ?? null;
       p.first = 0;
     }
-    p.sel = Math.min(p.sel, list.length - 1);
+    p.sel = list.findIndex((it) => it.id === p.picked);
+    if (p.sel < 0) p.picked = null;
     return list;
   }
 
-  /** Open tabs other than this one, in every space (choosing one shows it). */
+  /** Moves the popup address bar's highlight by `step` rows. */
+  private paletteMove(p: UrlPrompt, step: number): void {
+    const list = this.paletteList(p);
+    if (list.length) p.sel = Math.max(0, Math.min(list.length - 1, p.sel + step));
+    p.picked = list[p.sel]?.id ?? null;
+    this.queueChrome();
+  }
+
+  /** Open pages other than this one, in every tab and space (choosing one shows it). */
   private tabItems(): PaletteItem[] {
     const items: PaletteItem[] = [];
     for (const space of this.spaces) {
       space.tabs.forEach((tab, i) => {
-        if (tab === this.tab) return;
-        const page = tab.focused;
-        const where = space === this.space ? (i < 9 ? `Ctrl+B ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
-        items.push({ kind: "tab", text: pageTitle(page), hint: where, keywords: displayUrl(page), run: () => void this.agentSelect(page) });
+        for (const page of leaves(tab.root)) {
+          if (page === this.focused) continue;
+          let where = space === this.space ? (i < 9 ? `Ctrl+B ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
+          // A pane its tab's shortcut wouldn't focus.
+          if (tab === this.tab) where = "in this tab";
+          else if (page !== tab.focused) where = `${space === this.space ? "" : `${space.name} · `}tab ${i + 1}, other pane`;
+          items.push({ kind: "tab", id: `tab ${page.sessionId}`, text: pageTitle(page), hint: where, keywords: displayUrl(page), run: () => void this.agentSelect(page) });
+        }
       });
     }
     return items;
@@ -2668,12 +2688,12 @@ export class App {
 
   /** Pages seen in this session and no longer open, latest first (choosing one opens it in `page`). */
   private historyItems(page: Page): PaletteItem[] {
-    const open = new Set([...this.pages.values()].map((p) => p.url));
+    const open = new Set([...this.pages.values()].map((p) => pageKey(p.url)));
     const items: PaletteItem[] = [];
-    for (const [url, title] of [...this.visited].reverse()) {
-      if (open.has(url)) continue;
+    for (const [key, { url, title }] of [...this.visited].reverse()) {
+      if (open.has(key)) continue;
       items.push({
-        kind: "history", text: title || url, hint: url.replace(/^https?:\/\//, ""), keywords: url,
+        kind: "history", id: `history ${key}`, text: title || url, hint: url.replace(/^https?:\/\//, ""), keywords: url,
         run: () => {
           if (this.pages.has(page.sessionId)) this.go(page, url);
         },
@@ -2682,14 +2702,15 @@ export class App {
     return items;
   }
 
-  /** Addresses (and titles) seen in this session, oldest first. */
-  private visited = new Map<string, string>();
+  /** Pages seen in this session, oldest first, by pageKey. */
+  private visited = new Map<string, { url: string; title: string }>();
 
   private remember(page: Page): void {
     const url = displayUrl(page);
     if (!url || url.startsWith("chrome")) return;
-    this.visited.delete(url);
-    this.visited.set(url, page.title && page.title !== url && !page.title.includes(MARKER) ? page.title : "");
+    const key = pageKey(url);
+    this.visited.delete(key);
+    this.visited.set(key, { url, title: page.title && page.title !== url && !page.title.includes(MARKER) ? page.title : "" });
     if (this.visited.size > 200) this.visited.delete(this.visited.keys().next().value!);
   }
 
@@ -3538,28 +3559,27 @@ export class App {
 
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
-    this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, selFor: null, first: 0 };
+    this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
     this.queueChrome();
   }
 
   /** Keys the popup address bar's list takes (the rest edit its text): true if taken. */
   private paletteKey(p: UrlPrompt, ev: KeyEvent): boolean {
-    const list = this.paletteList(p);
     if (ev.key === "Enter") {
-      this.runPaletteItem(p, list);
+      // (Held down, it runs one row, not the next box's too: "New tab" opens another.)
+      if (ev.event !== "repeat") this.runPaletteItem(p);
       return true;
     }
     const steps: Record<string, number> = { arrowdown: 1, "ctrl+n": 1, arrowup: -1, "ctrl+p": -1, pagedown: 10, pageup: -10 };
     const step = steps[comboOf(ev)];
     if (step === undefined) return false;
-    if (list.length) p.sel = Math.max(0, Math.min(list.length - 1, p.sel + step));
-    this.queueChrome();
+    this.paletteMove(p, step);
     return true;
   }
 
   /** Closes the popup address bar and does what its highlighted row says (nothing highlighted: just closes). */
-  private runPaletteItem(p: UrlPrompt, list = this.paletteList(p)): void {
-    const item = list[p.sel];
+  private runPaletteItem(p: UrlPrompt): void {
+    const item = this.paletteList(p)[p.sel];
     this.prompt = null;
     item?.run();
     this.queueChrome();
@@ -3571,9 +3591,7 @@ export class App {
     if (!hits) return;
     const inside = inRect(hits.box, col, row);
     if (ev.action === "wheel" && inside && (ev.wheel === "up" || ev.wheel === "down")) {
-      const n = this.paletteList(p).length;
-      if (n) p.sel = Math.max(0, Math.min(n - 1, p.sel + (ev.wheel === "down" ? 1 : -1)));
-      this.queueChrome();
+      this.paletteMove(p, ev.wheel === "down" ? 1 : -1);
       return;
     }
     if (ev.action !== "press") return;
@@ -3586,12 +3604,14 @@ export class App {
       this.prompt = null;
       this.queueChrome();
       if (!inRect(this.paneArea(), col, row)) this.chromeClick(ev, col, row);
+      else if (this.mode !== "normal") this.setMode("normal");
       return;
     }
     // The row as drawn (the list may have changed since, with keys not yet drawn).
     const hit = hits.rows.find((h) => h.row === row);
     if (hit && ev.button === 0) {
       this.prompt = null;
+      if (this.mode !== "normal") this.setMode("normal");
       hit.item.run();
       this.queueChrome();
     }
@@ -3890,11 +3910,15 @@ export class App {
 
     // A gesture the popup address bar took ends there, whatever it opened
     // (help, the update box): its moves and releases reach nothing else.
+    // (Unless a release got lost: a move with no button down, or a button pressed again.)
+    const lost = ev.action === "move" ? ev.button === 3 : ev.action === "press" && this.paletteHeld.has(ev.button);
+    if (lost) this.paletteHeld.clear();
     if (this.paletteHeld.size) {
       if (ev.action === "press") this.paletteHeld.add(ev.button);
       else if (ev.action === "release") {
         if (ev.button === 3) this.paletteHeld.clear(); // (a release that doesn't say which)
-        else this.paletteHeld.delete(ev.button);
+        // A button pressed on a page before the popup opened is still that page's.
+        else if (!this.paletteHeld.delete(ev.button) && this.mouseCapture) this.pageMouse(this.mouseCapture, ev, px, py);
       }
       return;
     }
@@ -3934,18 +3958,19 @@ export class App {
     }
     // Nothing reaches a page until the pages are drawn again after the popup
     // (a button pressed meanwhile is the popup's too, see paletteHeld).
-    if (this.paletteShown && this.prompt?.kind !== "url") {
+    const palette = this.palette();
+    if (this.paletteShown && !palette) {
       if (ev.action === "press") this.paletteHeld.add(ev.button);
       return;
     }
-    if (this.prompt?.kind === "url") return this.paletteMouse(this.prompt, ev, col, row);
+    if (palette) return this.paletteMouse(palette, ev, col, row);
 
     if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
 
     const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
     if (!g) return;
     if (ev.action === "press") {
-      if (this.prompt?.kind === "rename") {
+      if (this.prompt?.kind === "url" || this.prompt?.kind === "rename") {
         this.prompt = null;
         this.queueChrome();
       }
@@ -4386,6 +4411,11 @@ function pageTitle(page: Page): string {
   const blank = (s: string) => !s || s.includes(MARKER) || s === "about:blank";
   if (!blank(page.title)) return page.title;
   return blank(page.url) ? "New Tab" : page.url.replace(/^https?:\/\//, "");
+}
+
+/** One page whatever part of it is shown: its address without the #fragment (kept if it's a route, "#/inbox"). */
+function pageKey(url: string): string {
+  return url.replace(/#(?![/!]).*$/, "");
 }
 
 function displayUrl(page: Page): string {

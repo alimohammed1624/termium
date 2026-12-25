@@ -46,7 +46,9 @@ def row_with(s):
 def popup_open():
     return "Go to an address, search, or run a command" in t.text()
 
+u = None
 try:
+    # --- the box, its list and the mouse
     check("page loads", t.wait_text("termium test page", 40)); t.wait_idle(1.0, 15)
     check("page picture shown", len(t.placements) > 0)
 
@@ -184,8 +186,86 @@ try:
     t.key("ctrl+l"); t.wait_for(popup_open, 3); t.paste(">reset zoom")
     check("a paste lands in the box", t.wait_for(lambda: row_with("Reset zoom") and not row_with("Split right"), 3), t.text())
     t.key("escape")
+
+    # --- pages changing while the box is open, panes, resizing, held keys and buttons
+    u = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr8-more", "--incognito", f"{BASE}/page.html?one"], cwd=ROOT)
+    def uctl(*args):
+        r = subprocess.run(["bun", os.path.join(ROOT, "src/main.ts"), "ctl", "-s", "pr8-more", *args, "--json"], cwd=ROOT,
+                           env=dict(os.environ, XDG_RUNTIME_DIR=u.runtime_dir), capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout) if r.stdout.strip() else None
+    def value(expr):
+        v = uctl("eval", expr)
+        return v.get("value") if isinstance(v, dict) else v
+    uopen = lambda: "Go to an address, search, or run a command" in u.text()
+    def box(text=""):
+        u.key("ctrl+l"); u.wait_for(uopen, 5); u.type(text); u.wait_idle(0.3, 5)
+    def go(q):
+        box(f"{BASE}/{q}"); u.key("enter"); u.wait_for(lambda: q in u.line(2) and not uopen(), 10); time.sleep(1)
+    def rows(icon):
+        return [l for l in u.screen.display if f" {icon} " in l]
+    check("second session loads", u.wait_text("termium test page", 40)); u.wait_idle(0.8, 10)
+
+    # A page that changes its #fragment is one page in the history; a route is its own.
+    value("for (let i = 0; i < 12; i++) location.hash = 'part' + i; 1"); time.sleep(0.5)
+    go("page.html?two"); go("page.html?three")
+    box("page.html")
+    check("history: one row per page, not per #fragment", len(rows("↺")) == 2 and "#part11" in u.text(), rows("↺"))
+
+    # The highlight stays on its entry when the list changes under it: Enter opens what's shown picked.
+    # (The page goes elsewhere by itself, so "?three" joins the history above the others.)
+    u.key("escape"); time.sleep(0.3)
+    value(f"setTimeout(() => {{ location.href = '{BASE}/page.html?four'; }}, 2500); 1")
+    box("page.html"); u.key("down"); time.sleep(0.4)
+    check("Down picks the latest page seen", "2/" in u.text(), u.text())
+    check("...another joins above it", u.wait_for(lambda: len(rows("↺")) == 3, 10), rows("↺"))
+    u.key("enter")
+    check("...and Enter opens the one picked", u.wait_for(lambda: "?two" in u.line(2), 6), u.line(2))
+    time.sleep(1)
+
+    # Another pane of this tab is offered; choosing it focuses it.
+    u.key("ctrl+b"); u.key("v"); u.wait_for(lambda: "⊞2" in u.line(1) and uopen(), 8)
+    u.type(f"{BASE}/anim.html"); u.key("enter"); u.wait_for(lambda: "anim.html" in u.line(2), 8); time.sleep(1)
+    box("?two")
+    check("the other pane of this tab is offered", any("in this tab" in l for l in rows("▣")), u.text())
+    u.key("down"); u.key("enter")
+    check("choosing it focuses that pane", u.wait_for(lambda: "?two" in u.line(2) and not uopen(), 5), u.line(2))
+
+    # Resizing with the box open shows the panes; the box comes back after.
+    u.wait_for(lambda: len(u.placements) >= 2, 5)
+    box("a draft"); u.key("ctrl+b"); u.key("r")
+    check("Ctrl+B r with the box open shows the panes", u.wait_for(lambda: len(u.placements) >= 2 and not uopen(), 5), u.placements)
+    before = sorted(p[2] for p in u.placements.values())
+    u.key("l"); u.key("l")
+    check("...resizing them", u.wait_for(lambda: len(u.placements) >= 2 and sorted(p[2] for p in u.placements.values()) != before, 5), u.placements)
+    u.key("escape")
+    check("...and the box is back after, draft intact", u.wait_for(lambda: uopen() and "a draft" in u.text(), 5), u.text())
+    picking = lambda: u.line(2).rstrip().endswith("SPACES")  # the mode's label, at the end of the line
+    u.key("ctrl+b"); u.key("w")
+    check("Ctrl+B w with the box open picks a space", u.wait_for(picking, 3), u.line(2))
+    u.click_cell(u.cols - 3, u.rows - 2)
+    check("a click on the page area closes the box and ends the mode", u.wait_for(lambda: not uopen() and not picking(), 3), u.line(2))
+
+    # A button held on the page when the box opens is released on that page, whatever else is pressed.
+    value("window.__b = []; for (const k of ['mousedown', 'mouseup', 'mousemove']) addEventListener(k, (e) => __b.push([k, e.button, e.buttons]), true); 1")
+    x, y = 300, 700
+    seq = lambda b, up: u.write(f"\x1b[<{b};{x + 1};{y + 1}{'m' if up else 'M'}")
+    seq(0, False); time.sleep(0.3); u.key("ctrl+l"); u.wait_for(uopen, 5); u.wait_idle(0.3, 5)
+    seq(2, False); time.sleep(0.2); seq(0, True); time.sleep(0.2); seq(2, True); time.sleep(0.5)
+    got = [e[:2] for e in value("__b") or [] if e[0] != "mousemove"]
+    check("a page's button is let go though another closed the box meanwhile", got == [["mousedown", 0], ["mouseup", 0]], got)
+    # A release that never came doesn't leave the mouse dead.
+    box(); seq(0, False); time.sleep(0.5); value("__b.length = 0; 1")
+    seq(35, False); u.click(x, y); time.sleep(0.6)
+    got = [e[:2] for e in value("__b") or [] if e[0] != "mousemove"]
+    check("after a lost release, the next click works", got == [["mousedown", 0], ["mouseup", 0]], got)
+
+    # Enter held down on "New tab" doesn't close the new tab's own box.
+    box(">new tab"); u.write("\x1b[13;1:1u"); time.sleep(1.5); u.write("\x1b[13;1:2u\x1b[13;1:2u\x1b[13;1:3u"); time.sleep(0.6)
+    check("Enter held on 'New tab' leaves the new tab's box open", uopen() and " 2 " in u.line(1), u.text())
 finally:
     t.close()
+    if u:
+        u.close()
     srv.terminate()
     shutil.rmtree(profile, ignore_errors=True)
 
