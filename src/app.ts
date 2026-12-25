@@ -2470,7 +2470,8 @@ export class App {
     }
     page.scrollQuery = "busy";
     const sid = page.sessionId;
-    void Promise.race([this.cdp.send("Page.getLayoutMetrics", {}, sid), Bun.sleep(1000)])
+    // A busy page answers late: its answer still counts, but the next query doesn't wait for it.
+    const answer = this.cdp.send("Page.getLayoutMetrics", {}, sid)
       .then((m: any) => {
         const v = m?.cssLayoutViewport;
         const total = m?.cssContentSize?.height;
@@ -2478,7 +2479,8 @@ export class App {
         page.scroll = { y: v.pageY, view: v.clientHeight, total };
         this.redrawScrollbar(page);
       })
-      .catch(() => {})
+      .catch(() => {});
+    void Promise.race([answer, Bun.sleep(1000)])
       .finally(() => {
         const again = page.scrollQuery === "again";
         page.scrollQuery = undefined;

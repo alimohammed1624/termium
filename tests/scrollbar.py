@@ -246,6 +246,12 @@ try:
     check("a contained body's overflow doesn't lock the bar", t.wait_for(lambda: (scroll_y() or 0) > 300, 5), scroll_y())
     page_value("(document.body.style.overflow = '', document.body.style.contain = '', 1)")
 
+    # a page busy for a while right after a scroll (no frame follows): the thumb still catches up
+    page_value("(scrollTo(0, 0), 1)"); time.sleep(0.8)
+    page_value("(addEventListener('scroll', () => requestAnimationFrame(() => setTimeout(() => { const t = Date.now(); while (Date.now() - t < 1500); })), { once: true }), 1)")
+    t.click(x, (BOTTOM - 1) * CH + 10)
+    check("the thumb catches up with a page busy after a scroll", t.wait_for(lambda: thumb_rows() and thumb_rows()[0] > TOP, 6), (scroll_y(), thumb_rows()))
+
     # a page without a doctype whose html and body both have an overflow (no document.scrollingElement)
     t.key("ctrl+l"); t.type(f"{BASE}/quirks.html"); t.key("enter")
     qy = lambda: page_value("scrollY", "quirks.html") or 0
