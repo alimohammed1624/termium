@@ -2275,7 +2275,7 @@ export class App {
       if (used + tw + width(plus) + more > w) break;
       last = i;
       const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
-      s += style + text + RESET + bg(C.backdrop) + fg(C.hover) + "│";
+      s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
       used += tw + 1;
     }
@@ -2428,7 +2428,7 @@ export class App {
     for (const sep of this.seps) {
       if (sep.split.dir !== "h") continue;
       for (let r = 0; r < sep.rect.rows; r++) {
-        s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.hover) + "│";
+        s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.line) + "│";
       }
     }
     return s + RESET;

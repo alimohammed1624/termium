@@ -81,18 +81,18 @@ try:
     check("no Catppuccin Mocha in the chrome", not (chrome_bgs(t) & {"1e1e2e", "11111b", "181825", "313244"}), chrome_bgs(t))
     check("chrome is light", all(lum(c) > 0.5 for c in chrome_bgs(t) if c != "default"), chrome_bgs(t))
 
-    # 2. Its <select> popup takes the chrome's accent (palette 12, made readable).
+    # 2. Its <select> popup takes the chrome's accent (palette 4, as 12 is a grey; made readable).
     c = sel_center()
     check("select found", c is not None)
     if c:
         # The page starts below the bars and right of the sidebar (as in tests/e2e.py).
         x0, y0 = 220, 40
-        before = accent_pixels(t, (0x7d, 0x8f, 0x92))
+        before = accent_pixels(t, (0x3d, 0x85, 0xb5))
         t.click(x0 + int(c[0]), y0 + int(c[1]))
         t.key("down")
-        ok = t.wait_for(lambda: accent_pixels(t, (0x7d, 0x8f, 0x92)) > before + 200, 8)
+        ok = t.wait_for(lambda: accent_pixels(t, (0x3d, 0x85, 0xb5)) > before + 200, 8)
         t.shot(f"{OUT}/light-select.png")
-        check("select popup highlight uses the theme's accent", ok, (before, accent_pixels(t, (0x7d, 0x8f, 0x92))))
+        check("select popup highlight uses the theme's accent", ok, (before, accent_pixels(t, (0x3d, 0x85, 0xb5))))
         t.key("escape")
     # The keys overlay (a dialog) too.
     t.key("ctrl+b"); t.key("?")

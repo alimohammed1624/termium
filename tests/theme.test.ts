@@ -46,6 +46,13 @@ function checkReadable(p: Palette, derived = true) {
     ["green/background", p.green, p.background, 2.8],
     ["yellow/background", p.yellow, p.background, 2.8],
   ];
+  // Status colors are drawn on the tab bar and in the address field too, and
+  // the shades that tell areas apart have to be told apart.
+  const faint = derived ? Math.min(2.8, base * 0.72) : 2.8;
+  for (const c of ["red", "green", "yellow", "orange"] as const) {
+    pairs.push([`${c}/backdrop`, p[c], p.backdrop, faint], [`${c}/surface`, p[c], p.surface, faint]);
+  }
+  pairs.push(["line/backdrop", p.line, p.backdrop, 1.35], ["surface/panel", p.surface, p.panel, 1.1], ["hover/panel", p.hover, p.panel, 1.2]);
   for (const [name, a, b, min] of pairs) expect({ name, ratio: contrast(a, b) >= min }).toEqual({ name, ratio: true });
 }
 
@@ -89,6 +96,16 @@ describe("palettes", () => {
       expect(luminance(p.backdrop)).toBeGreaterThan(0.4);
       checkReadable(p);
     }
+  });
+  test("greys in the bright palette entries (Solarized) give way to the normal colors", () => {
+    const p = resolvePalette("auto", SOLARIZED_LIGHT);
+    const spread = (c: string) => {
+      const v = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16));
+      return Math.max(...v) - Math.min(...v);
+    };
+    for (const c of [p.accent, p.green, p.yellow, p.red]) expect(spread(c)).toBeGreaterThan(60);
+    // With nothing but greys, the bright one is the accent.
+    expect(fromTerminal({ fg: "ffffff", bg: "000000", ansi: { 4: "808080", 12: "c0c0c0" } })!.accent).toBe("c0c0c0");
   });
   test("a dark terminal gets a dark chrome in its own colors", () => {
     const p = resolvePalette("auto", GRUVBOX_DARK);
@@ -155,6 +172,15 @@ describe("input parser (legacy keys: ESC ] is also Alt+])", () => {
     await Bun.sleep(150);
     p.feed("fd/f6f6/e3e3\x1b\\x");
     expect(evs.map((e) => (e.type === "color" ? e.spec : e.key))).toEqual(["rgb:fdfd/f6f6/e3e3", "x"]);
+  });
+  test("while replies are awaited, one split right at its start is read too", async () => {
+    for (const n of [2, 3, 4]) {
+      const { p, evs } = parser(true);
+      p.feed("\x1b]11;rgb:fd/f6/e3\x1b\\".slice(0, n));
+      await stall();
+      p.feed("\x1b]11;rgb:fd/f6/e3\x1b\\".slice(n));
+      expect(evs).toEqual([{ type: "color", which: "bg", spec: "rgb:fd/f6/e3" }]);
+    }
   });
   test("a lone Alt+] is a key, after a moment", async () => {
     const { p, evs } = parser();

@@ -197,7 +197,7 @@ export const SELECT_POPUP = String.raw`(() => {
  * colors (read each time a popup opens).
  */
 export function selectPopupColors(p: Palette): string {
-  const k = { bg: p.background, text: p.text, border: p.hover, group: p.muted, off: p.dim, on: p.accent, onText: p.onAccent };
+  const k = { bg: p.background, text: p.text, border: p.line, group: p.muted, off: p.dim, on: p.accent, onText: p.onAccent };
   const css = Object.fromEntries(Object.entries(k).map(([name, hex]) => [name, `#${hex}`]));
   return `window.__termiumColors = ${JSON.stringify(css)}; if (window.__termiumRestyle) window.__termiumRestyle();`;
 }

@@ -265,9 +265,10 @@ export class InputParser {
       this.legacyChar(stalled[1]!, true);
       this.drain();
       this.watchStall();
-      // A color reply already past its number (ESC ] 11;) is no keypress: it
-      // may wait longer for the rest (a slow link splitting it).
-    }, /^\x1b\](?:1[01]|4;\d{1,3});/.test(stalled) ? 1000 : 40);
+      // A color reply already past its number (ESC ] 11;), or any start of one
+      // while replies are awaited, is no keypress: it may wait longer for the
+      // rest (a slow link splitting it).
+    }, stalled[1] === "]" && (this.expectApc || /^(?:1[01]|4;\d{1,3});/.test(stalled.slice(2))) ? 1000 : 40);
   }
 
   private drain(): void {
