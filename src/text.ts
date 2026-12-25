@@ -111,6 +111,9 @@ export function fade(s: string, max: number, from: string, to: string): string {
   if (max <= 0) return "";
   s = s.replace(CONTROLS, " ");
   if (width(s) <= max) return s;
+  // Only blanks cut off: nothing is missing.
+  const seen = s.trimEnd();
+  if (width(seen) <= max) return seen + " ".repeat(max - width(seen));
   const cells: string[] = [];
   let w = 0;
   for (const { segment } of segmenter.segment(s)) {

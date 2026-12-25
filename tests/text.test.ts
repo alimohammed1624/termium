@@ -61,6 +61,10 @@ describe("fade", () => {
     expect(fade("日本語", 1, "ffffff", "000000")).toBe("…");
     expect(fade("🔥🔥 all day long", 7, "ffffff", "000000")).not.toContain("…");
   });
+  test("losing only trailing blanks is no cut", () => {
+    expect(fade(" showing tab 1  ", 14, "ffffff", "000000")).toBe(" showing tab 1");
+    expect(fade("ab    ", 4, "ffffff", "000000")).toBe("ab  ");
+  });
   test("controls are blanked and fadeFit pads to the width", () => {
     expect(fade("a\x1bb", 5, "ffffff", "000000")).toBe("a b");
     const out = fadeFit("hello world", 6, "ffffff", "000000");
