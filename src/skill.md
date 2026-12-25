@@ -48,17 +48,20 @@ Snapshot lines look like `- button "Sign in" [3:58@2] disabled`. An id is
 tab is focused, and the document it was taken from (DOC). Ids stay valid
 while the element exists in that document; once the tab (or a frame in
 it) loads a new document they're stale (exit 1): take a new snapshot.
+If a tab has crashed or hung, `open` puts a fresh tab in its place (a hung
+one after about 15 s) and prints the new tab's number: use that one from
+then on (after `--no-wait`, look in `tabs`).
 
 | Command | Does |
 | --- | --- |
 | `tabs [--json]` | list tabs: id, title, url, space, tab, pane; `*` = focused |
-| `open URL [--new-tab] [--background] [--no-wait]` | navigate the focused tab (or `--tab N`), or open a new tab; waits for the load |
+| `open URL [--new-tab] [--background] [--no-wait]` | navigate the focused tab (or `--tab N`), or open a new tab; waits for the load (`--no-wait`: returns once it's on its way, whether or not it will load) |
 | `select TAB` / `close [TAB] [--force]` | show and focus a tab / close it |
 | `snapshot [TAB]` | accessibility tree as text, with element ids |
 | `text [TAB]` | the page's readable text |
 | `click ID` / `click --xy X,Y` | click an element (or a point in CSS pixels); `--double`, `--right` |
 | `type ID TEXT [--append] [--submit]` | replace a field's text; on a `<select>`, choose that option |
-| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a` |
+| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a`, `shift+1` (types `!`), `+` |
 | `scroll [ID] up\|down\|left\|right [PX]` | scroll the page (or the area under an element) |
 | `shot [TAB] [-o FILE] [--full]` | save a PNG; prints its path (default: a temp file) |
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
@@ -131,7 +134,9 @@ The port changes each time the session starts: ask `termium devtools`.
   `click`, `type`, `key`, `scroll`, `close` and `dialog` wait if they'd
   act on the tab they're on; past `--timeout` that's exit 4 and nothing
   was done. `open --new-tab` then opens the tab in the background and says
-  so (`background` in `--json`); so do tabs other DevTools clients open.
+  so (`background` in `--json`); so do tabs other DevTools clients open
+  (except that a `window.open` run in the page they're on opens in front
+  if they're only typing in it: it could be their own key that did it).
   Every command takes `--tab N` to act on another tab without showing it.
   `eval` isn't held back: it runs in the page as is, so don't use it to
   act on the person's tab while they're busy.
