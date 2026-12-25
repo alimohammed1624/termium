@@ -96,7 +96,19 @@ export class LineEdit {
       this.selectAll = false;
     }
     this.text = this.text.slice(0, this.cursor) + clean + this.text.slice(this.cursor);
-    this.cursor += clean.length;
+    this.cursor = this.boundaryFrom(this.cursor + clean.length);
+  }
+
+  /**
+   * The first grapheme boundary at or after `i`. An edit can join the text on
+   * both sides of the cursor into one grapheme (a pasted joiner between two
+   * emoji); the cursor then goes after it, never inside.
+   */
+  private boundaryFrom(i: number): number {
+    for (const { index } of segmenter.segment(this.text)) {
+      if (index >= i) return index;
+    }
+    return this.text.length;
   }
 
   private prevBoundary(): number {
@@ -109,10 +121,7 @@ export class LineEdit {
   }
 
   private nextBoundary(): number {
-    for (const { index, segment } of segmenter.segment(this.text)) {
-      if (index >= this.cursor) return index + segment.length;
-    }
-    return this.text.length;
+    return this.boundaryFrom(this.cursor + 1);
   }
 
   private wordLeft(): number {
@@ -161,10 +170,11 @@ export class LineEdit {
     } else if (k === "Backspace") {
       const to = ctrl || alt ? this.wordLeft() : this.prevBoundary();
       this.text = this.text.slice(0, to) + this.text.slice(this.cursor);
-      this.cursor = to;
+      this.cursor = this.boundaryFrom(to);
     } else if (k === "Delete" || (ctrl && k === "d")) {
       const to = this.nextBoundary();
       this.text = this.text.slice(0, this.cursor) + this.text.slice(to);
+      this.cursor = this.boundaryFrom(this.cursor);
     } else if (ctrl && k === "u") {
       this.text = this.text.slice(this.cursor);
       this.cursor = 0;
