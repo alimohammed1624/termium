@@ -130,16 +130,31 @@ try:
     check("the tab is still marked while the page handles it (4.5 s in)", tab_dot(1) and space_dot(1), (tab_bar(), space_row(1)))
     check("the mark clears a few seconds after the page is done", h.wait_for(lambda: not tab_dot(1) and not space_dot(1), 8), (tab_bar(), space_row(1)))
 
-    # --- a crashed tab the agent's open replaces: the one in its place is marked
+    # --- a page that crashes while it handles input: the mark doesn't wait for an answer that never comes
+    ctl("eval", "document.body.insertAdjacentHTML('afterbegin', `<button onclick=\"const e = Date.now() + 20000; while (Date.now() < e);\">Endless</button>`)", str(bg))
+    endless = ref(ctl("snapshot", str(bg)).stdout, "button", "Endless")
+    r = ctl("click", endless, "--timeout", "1")
+    check("a click on a hung handler times out, its tab still marked", r.returncode == 4 and tab_dot(2), (r.returncode, r.stderr, tab_bar()))
     url = json.loads(subprocess.run(["bun", main, "devtools", SESSION, "--json"], cwd=ROOT, env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=30).stdout or "{}").get("browserURL", "")
-    crashed = subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "crash", url, "page.html"], cwd=ROOT, env=dict(os.environ, **ENV),
+    crashed = subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "kill-busy", url], cwd=ROOT, env=dict(os.environ, **ENV),
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+    check("the page crashes and its mark clears soon after", h.wait_for(lambda: not tab_dot(2) and not space_dot(1), 6), (crashed.stdout, tab_bar(), space_row(1)))
+
+    # --- a crashed tab the agent's open replaces: the one in its place is marked
     r = ctl("open", f"{BASE}/page.html?replaced", "--tab", str(bg), "--json")
     new = json.loads(r.stdout or "{}").get("id")
     check("opening on a crashed tab replaces it", "crashed" in crashed.stdout and r.returncode == 0 and new not in (None, bg), (crashed.stdout, crashed.stderr, r.returncode, r.stdout, r.stderr))
     check("the tab in its place is marked", h.wait_for(lambda: tab_dot(2) and space_dot(1), 2), (tab_bar(), space_row(1)))
     check("and its mark clears", h.wait_for(lambda: not tab_dot(2) and not space_dot(1), 6), (tab_bar(), space_row(1)))
+
+    # --- in a split, the header of the pane it acts on
+    h.key("ctrl+b"); h.key("v"); time.sleep(1); h.key("escape"); time.sleep(0.5)
+    header_dot = lambda: "● Agent fixture — " in h.text()
+    check("a split shows pane headers, unmarked", h.wait_for(lambda: "Agent fixture — " in h.text(), 5) and not header_dot(), h.text())
+    r = ctl("scroll", "down", "--tab", "1")
+    check("acting on a pane marks its header", r.returncode == 0 and h.wait_for(header_dot, 2), (r.returncode, r.stderr, h.text()))
+    check("and that clears", h.wait_for(lambda: not header_dot(), 6), h.text())
 finally:
     if h:
         h.stop_server(SESSION)

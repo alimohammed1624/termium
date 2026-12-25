@@ -333,8 +333,8 @@ class Agent {
 
   /**
    * The command is over: its pages keep their mark while input it sent is
-   * still being handled (up to 10 s, as the queue waits; not while a dialog
-   * holds it), then for a moment more.
+   * still being handled (up to 10 s, as the queue waits; not once a dialog
+   * holds it or the page crashed), then for a moment more.
    */
   async release(underWay: Promise<unknown>): Promise<void> {
     let settled = false;
@@ -342,7 +342,7 @@ class Agent {
     const end = Date.now() + 10_000;
     const pages = [...this.driven];
     this.driven.clear();
-    while (!settled && Date.now() < end && !pages.map((p) => this.app.currentPage(p)).some((p) => p.dialog || !this.app.isOpen(p))) await Bun.sleep(100);
+    while (!settled && Date.now() < end && !pages.map((p) => this.app.currentPage(p)).some((p) => p.dialog || p.crashed || !this.app.isOpen(p))) await Bun.sleep(100);
     for (const page of pages) this.app.agentDriving(page, false);
   }
 
