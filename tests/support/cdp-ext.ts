@@ -6,9 +6,10 @@
 //   bun tests/support/cdp-ext.ts close <browserURL> <targetId>
 //   bun tests/support/cdp-ext.ts popup <browserURL> <url-part> <url>
 //       window.open(<url>) from that page, as if on a click (Puppeteer's and Playwright's evaluate do that)
-//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds>
+//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds> [<w2> <h2> <ms>]
 //       sets the page's viewport from this client, prints what the page reports,
-//       stays connected for <seconds>, then disconnects (its override goes with it)
+//       (changes it to w2 x h2 <ms> later,) stays connected for <seconds>, then
+//       disconnects (its override goes with it)
 //   bun tests/support/cdp-ext.ts crash <browserURL> <url-part>      crashes the page's renderer
 import { CDP } from "../../src/cdp";
 
@@ -49,11 +50,17 @@ if (cmd === "create") {
   await Promise.race([gone, Bun.sleep(5000).then(() => Promise.reject(new Error("didn't crash")))]);
   console.log("crashed");
 } else if (cmd === "viewport") {
-  const [part, w, h, secs] = rest;
+  const [part, w, h, secs, w2, h2, ms] = rest;
   const sessionId = await attach(part!);
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: Number(w), height: Number(h), deviceScaleFactor: 1, mobile: false }, sessionId);
+  const size = (w?: string, h?: string) =>
+    cdp.send("Emulation.setDeviceMetricsOverride", { width: Number(w), height: Number(h), deviceScaleFactor: 1, mobile: false }, sessionId);
+  await size(w, h);
   const r = await cdp.send("Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }, sessionId);
   console.log(JSON.stringify(r.result.value));
+  if (w2) {
+    await Bun.sleep(Number(ms));
+    await size(w2, h2);
+  }
   await Bun.sleep(Number(secs) * 1000);
 } else {
   throw new Error(`unknown command ${cmd}`);
