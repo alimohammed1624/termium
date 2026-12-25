@@ -4,7 +4,7 @@ real termium + real headless Helium in a PTY that reports a light palette.
 
 Usage: python3 tests/theme.py [outdir]
 """
-import os, shutil, subprocess, sys, tempfile, time
+import json, os, shutil, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from drive import Term
@@ -58,14 +58,13 @@ def accent_pixels(t, rgb):
         return 0
     return sum(1 for p in img.get_flattened_data() if all(abs(a - b) < 20 for a, b in zip(p, rgb)))
 
-def sel_center():
-    import json
-    expr = "(() => { const e = document.getElementById('sel'); const r = e.getBoundingClientRect(); return [r.x + 20, r.y + r.height/2]; })()"
+def page_value(expr):
+    """`expr` in the open page (the first one that gives something)."""
     r = subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-eval.ts"), profile, expr], capture_output=True, text=True, timeout=20)
-    for p in json.loads(r.stdout or "[]"):
-        if p["value"]:
-            return p["value"]
-    return None
+    return next((p["value"] for p in json.loads(r.stdout or "[]") if p["value"]), None)
+
+def sel_center():
+    return page_value("(() => { const e = document.getElementById('sel'); const r = e.getBoundingClientRect(); return [r.x + 20, r.y + r.height/2]; })()")
 
 def term(colors, *extra, env=None):
     return Term(MAIN + list(extra), cols=140, rows=40, cwd=ROOT, env={**ENV, **(env or {})}, colors=colors)
@@ -81,18 +80,18 @@ try:
     check("no Catppuccin Mocha in the chrome", not (chrome_bgs(t) & {"1e1e2e", "11111b", "181825", "313244"}), chrome_bgs(t))
     check("chrome is light", all(lum(c) > 0.5 for c in chrome_bgs(t) if c != "default"), chrome_bgs(t))
 
-    # 2. Its <select> popup takes the chrome's accent (palette 12, made readable).
+    # 2. Its <select> popup takes the chrome's accent (palette 4, as 12 is a grey; made readable).
     c = sel_center()
     check("select found", c is not None)
     if c:
         # The page starts below the bars and right of the sidebar (as in tests/e2e.py).
         x0, y0 = 220, 40
-        before = accent_pixels(t, (0x7d, 0x8f, 0x92))
+        before = accent_pixels(t, (0x3d, 0x85, 0xb5))
         t.click(x0 + int(c[0]), y0 + int(c[1]))
         t.key("down")
-        ok = t.wait_for(lambda: accent_pixels(t, (0x7d, 0x8f, 0x92)) > before + 200, 8)
+        ok = t.wait_for(lambda: accent_pixels(t, (0x3d, 0x85, 0xb5)) > before + 200, 8)
         t.shot(f"{OUT}/light-select.png")
-        check("select popup highlight uses the theme's accent", ok, (before, accent_pixels(t, (0x7d, 0x8f, 0x92))))
+        check("select popup highlight uses the theme's accent", ok, (before, accent_pixels(t, (0x3d, 0x85, 0xb5))))
         t.key("escape")
     # The keys overlay (a dialog) too.
     t.key("ctrl+b"); t.key("?")
@@ -138,6 +137,9 @@ try:
         t.shot(f"{OUT}/latte-open-select.png")
         check("a select menu left open takes the new terminal's colors", ok, accent_pixels(t, latte))
         t.key("escape")
+    # Leave the page in the back/forward cache, for the next terminal to go back to.
+    t.key("ctrl+l"); t.type(URL.replace("page.html", "agent.html")); t.key("enter")
+    t.wait_for(lambda: page_value("location.pathname") == "/agent.html", 15)
     t.key("ctrl+b"); t.key("d")
     t.wait_for(lambda: not t.alive, 10)
     t.close()
@@ -146,6 +148,17 @@ try:
     t = term(None, "attach", SESSION)
     t.wait_frames(1, 30); t.wait_idle(1.0)
     check("no color replies: Catppuccin Mocha", bar_bg(t) == "1e1e2e", bar_bg(t))
+    t.key("alt+left")
+    t.wait_for(lambda: page_value("location.pathname") == "/page.html", 15)
+    t.wait_idle(1.0)
+    if c:
+        before = accent_pixels(t, mauve)
+        t.click(220 + int(c[0]), 40 + int(c[1]))
+        t.key("down")
+        ok = t.wait_for(lambda: accent_pixels(t, mauve) > before + 200, 8)
+        t.shot(f"{OUT}/back-select.png")
+        check("a page restored with Back has the new colors too", ok, (before, accent_pixels(t, mauve)))
+        t.key("escape")
     t.key("ctrl+q")
     t.wait_for(lambda: not t.alive, 15)
     t.close()

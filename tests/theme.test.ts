@@ -37,8 +37,7 @@ function checkReadable(p: Palette, derived = true) {
     ["text/hover", p.text, p.hover, base * 0.7],
     ["muted/background", p.muted, p.background, Math.min(4, base * 0.9)],
     ["dim/background", p.dim, p.background, 2.8],
-    // (Catppuccin's own dim on its hover color is fainter: it's kept as it is.)
-    ["dim/hover", p.dim, p.hover, derived ? Math.min(2.8, base * 0.85) : 1],
+    ["muted/hover", p.muted, p.hover, derived ? Math.min(2.8, base * 0.72) : 2.7],
     ["accent/background", p.accent, p.background, 2.8],
     ["onAccent/accent", p.onAccent, p.accent, Math.min(4.4, base * 0.85)],
     ["onYellow/yellow", p.onYellow, p.yellow, 2.8],
@@ -46,6 +45,13 @@ function checkReadable(p: Palette, derived = true) {
     ["green/background", p.green, p.background, 2.8],
     ["yellow/background", p.yellow, p.background, 2.8],
   ];
+  // Status colors are drawn on the tab bar and in the address field too, and
+  // the shades that tell areas apart have to be told apart.
+  const faint = derived ? Math.min(2.8, base * 0.72) : 2.8;
+  for (const c of ["red", "green", "yellow", "orange"] as const) {
+    pairs.push([`${c}/backdrop`, p[c], p.backdrop, faint], [`${c}/surface`, p[c], p.surface, faint]);
+  }
+  pairs.push(["line/backdrop", p.line, p.backdrop, 1.35], ["surface/panel", p.surface, p.panel, 1.1], ["hover/panel", p.hover, p.panel, 1.2]);
   for (const [name, a, b, min] of pairs) expect({ name, ratio: contrast(a, b) >= min }).toEqual({ name, ratio: true });
 }
 
@@ -90,6 +96,16 @@ describe("palettes", () => {
       checkReadable(p);
     }
   });
+  test("greys in the bright palette entries (Solarized) give way to the normal colors", () => {
+    const p = resolvePalette("auto", SOLARIZED_LIGHT);
+    const spread = (c: string) => {
+      const v = [0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16));
+      return Math.max(...v) - Math.min(...v);
+    };
+    for (const c of [p.accent, p.green, p.yellow, p.red]) expect(spread(c)).toBeGreaterThan(60);
+    // With nothing but greys, the bright one is the accent.
+    expect(fromTerminal({ fg: "ffffff", bg: "000000", ansi: { 4: "808080", 12: "c0c0c0" } })!.accent).toBe("c0c0c0");
+  });
   test("a dark terminal gets a dark chrome in its own colors", () => {
     const p = resolvePalette("auto", GRUVBOX_DARK);
     expect(p.background).toBe("282828");
@@ -98,6 +114,13 @@ describe("palettes", () => {
     expect(p.red).toBe("fb4934");
     expect(luminance(p.backdrop)).toBeLessThan(luminance(p.background));
     checkReadable(p);
+  });
+  test("inactive items recede: dim is fainter than muted", () => {
+    for (const t of [GRUVBOX_DARK, BLACK, XTERM_LIGHT, SOLARIZED_LIGHT, { fg: "d8dee9", bg: "2e3440" }, { fg: "dcdccc", bg: "3f3f3f" }]) {
+      const p = fromTerminal(t)!;
+      expect(contrast(p.dim, p.background)).toBeLessThanOrEqual(contrast(p.muted, p.background));
+    }
+    expect(contrast(fromTerminal(GRUVBOX_DARK)!.dim, "282828") * 1.3).toBeLessThan(contrast(fromTerminal(GRUVBOX_DARK)!.muted, "282828"));
   });
   test("a black background still sets the chrome apart", () => {
     const p = fromTerminal(BLACK)!;
@@ -129,7 +152,7 @@ describe("input parser (legacy keys: ESC ] is also Alt+])", () => {
   const parser = (expectApc = false) => {
     const evs: any[] = [];
     const p = new InputParser((e) => evs.push(e));
-    p.expectApc = expectApc;
+    p.expectApc = p.expectColors = expectApc;
     return { p, evs };
   };
   const stall = () => Bun.sleep(80);
@@ -155,6 +178,15 @@ describe("input parser (legacy keys: ESC ] is also Alt+])", () => {
     await Bun.sleep(150);
     p.feed("fd/f6f6/e3e3\x1b\\x");
     expect(evs.map((e) => (e.type === "color" ? e.spec : e.key))).toEqual(["rgb:fdfd/f6f6/e3e3", "x"]);
+  });
+  test("while replies are awaited, one split right at its start is read too", async () => {
+    for (const n of [2, 3, 4]) {
+      const { p, evs } = parser(true);
+      p.feed("\x1b]11;rgb:fd/f6/e3\x1b\\".slice(0, n));
+      await stall();
+      p.feed("\x1b]11;rgb:fd/f6/e3\x1b\\".slice(n));
+      expect(evs).toEqual([{ type: "color", which: "bg", spec: "rgb:fd/f6/e3" }]);
+    }
   });
   test("a lone Alt+] is a key, after a moment", async () => {
     const { p, evs } = parser();

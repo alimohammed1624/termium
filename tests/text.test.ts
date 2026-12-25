@@ -69,6 +69,39 @@ describe("LineEdit", () => {
     e.key(key("n", {}, "n"));
     expect(e.text).toBe("n");
   });
+  test("Delete after pasting a joiner between two emoji removes one character", () => {
+    const e = new LineEdit("👩👩Z", false);
+    e.key(key("Home"));
+    e.key(key("ArrowRight"));
+    e.paste("\u200d");
+    e.key(key("Delete"));
+    expect(e.text).toBe("👩\u200d👩");
+  });
+  test("Delete removes no more than the character the cursor is in or before", () => {
+    for (const [text, rest] of [["abc", "bc"], ["👩‍👩‍👧Z", "Z"], ["🇫🇷Z", "Z"]] as const) {
+      const e = new LineEdit(text, false);
+      e.key(key("Home"));
+      e.key(key("Delete"));
+      expect(e.text).toBe(rest);
+    }
+    // Ctrl+Left stops after the slash, inside "/" + accent.
+    const e = new LineEdit("a/\u0301bc", false);
+    e.key(key("ArrowLeft", { ctrl: true }));
+    e.key(key("Delete"));
+    expect(e.text).toBe("a/bc");
+    e.insert("\u0301");
+    e.key(key("ArrowLeft", { ctrl: true }));
+    e.key(key("ArrowRight"));
+    expect(e.cursor).toBe(3);
+  });
+  test.each([["कत", "स्व"], ["🇫🇷", "🇺🇸"], ["👩", "👩‍👧"]])("typing before %s a code point at a time keeps the order", (text, typed) => {
+    const e = new LineEdit(text, false);
+    e.key(key("Home"));
+    if (text === "कत") e.key(key("ArrowRight"));
+    const at = e.cursor;
+    for (const ch of typed) e.key(key(ch, {}, ch));
+    expect(e.text).toBe(text.slice(0, at) + typed + text.slice(at));
+  });
   test("cursor movement, word delete and submit", () => {
     const e = new LineEdit("", false);
     e.insert("foo bar");
@@ -85,12 +118,64 @@ describe("LineEdit", () => {
     e.insert("a\nb\tc");
     expect(e.text).toBe("a b c");
   });
+  test.each([
+    ["emoji", "😀".repeat(25)],
+    ["mixed", "abc" + "😀x".repeat(30)],
+    ["joined emoji", "👩‍👩‍👧".repeat(20)],
+    ["combining marks", "e\u0301".repeat(60)],
+    ["flags", "🇫🇷🇩🇪".repeat(15)],
+    ["wide", "漢字".repeat(30)],
+  ])("scrolls by whole characters: %s", (_name, text) => {
+    const whole = [...new Intl.Segmenter().segment(text)].map((s) => s.segment);
+    const e = new LineEdit(text, false);
+    for (let at = whole.length; at >= 0; at--) {
+      for (const n of [1, 2, 3, 20, 41]) {
+        const v = e.view(n);
+        const shown = [...new Intl.Segmenter().segment(v.text.replace(/…$/, ""))].map((s) => s.segment);
+        // A run of the text's own characters, with the cursor inside the field.
+        expect(whole.some((_, i) => shown.every((c, j) => c === whole[i + j]))).toBe(true);
+        expect(Bun.stringWidth(v.text)).toBeLessThanOrEqual(n);
+        expect(v.cursorCol).toBeLessThan(n);
+        // What is left of the cursor is the end of what comes before it.
+        const before = whole.slice(0, at);
+        while (Bun.stringWidth(before.join("")) > v.cursorCol) before.shift();
+        expect(Bun.stringWidth(before.join(""))).toBe(v.cursorCol);
+        expect(v.text.startsWith(before.join(""))).toBe(true);
+        if (n >= 20) expect(before.length > 0).toBe(at > 0);
+      }
+      e.key(key("ArrowLeft"));
+    }
+  });
 });
 
 describe("splitPaths", () => {
   test("quotes and escapes", () => {
     expect(splitPaths(`a.txt "my file.pdf" b\\ c.png  'd e'`)).toEqual(["a.txt", "my file.pdf", "b c.png", "d e"]);
     expect(splitPaths("   ")).toEqual([]);
+  });
+  test.each([
+    [`/x/O'Brien.txt`, [`/x/O'Brien.txt`]],
+    [`O'Brien.txt D'Arcy.txt 'my file.txt'`, [`O'Brien.txt`, `D'Arcy.txt`, `my file.txt`]],
+    [`O'Brien's.txt a.txt`, [`O'Brien's.txt`, `a.txt`]],
+    [`/x/'Tis.txt /x/'Twas.txt 5".txt 7".txt`, [`/x/'Tis.txt`, `/x/'Twas.txt`, `5".txt`, `7".txt`]],
+    [`'Twas.txt O'Brien.txt`, [`'Twas.txt`, `O'Brien.txt`]],
+    [`/x/'n'.txt "Heroes".txt`, [`/x/'n'.txt`, `"Heroes".txt`]],
+    // Escaped or quoted elsewhere in the path.
+    [`/x/Pat\\ O'Brien's\\ notes.txt b.txt`, [`/x/Pat O'Brien's notes.txt`, `b.txt`]],
+    [`'/x/My Docs'/O'Brien's.txt`, [`/x/My Docs/O'Brien's.txt`]],
+    // What shells and terminals write for a name with an apostrophe.
+    [`'/x/O'\\''Brien.txt' '/x/O'"'"'Brien.txt' /x/O\\'Brien.txt "/x/O'Brien.txt"`, Array(4).fill(`/x/O'Brien.txt`)],
+    [`~/'my file.txt' "/x/my dir"/a.txt ''`, [`~/my file.txt`, `/x/my dir/a.txt`, ``]],
+  ])("quotes that are part of a name stay: %s", (text, paths) => {
+    expect(splitPaths(text)).toEqual(paths);
+  });
+  test("a word that is a file as typed is not unquoted", () => {
+    const files = [`/x/'dir'/a.txt`, `'n'`, `b\\c.txt`];
+    expect(splitPaths(`/x/'dir'/a.txt 'n' b\\c.txt 'n o'`, (f) => files.includes(f))).toEqual([...files, "n o"]);
+    expect(splitPaths(`O\\'Brien.txt 'O'\\''Brien.txt'`, (f) => f === "O'Brien.txt")).toEqual(["O'Brien.txt", "O'Brien.txt"]);
+    // Only the spaces escaped, as some terminals paste a dropped file.
+    const album = `/David Bowie/"Heroes"/01.mp3`;
+    expect(splitPaths(`/David\\ Bowie/"Heroes"/01.mp3 /David\\ Bowie/"Low"/02.mp3`, (f) => f === album)).toEqual([album, "/David Bowie/Low/02.mp3"]);
   });
 });
 
