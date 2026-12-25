@@ -23,17 +23,16 @@ const CONTROLS = /[\x00-\x1f\x7f-\x9f]/g;
 
 /**
  * Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes.
- * A word that is a file as typed stays as typed. A quote only counts where
- * quoting starts (at a name, or next to another quote) and ends; elsewhere,
- * as in O'Brien.txt, it is part of the name.
+ * A word that is a file as typed (or with only its backslashes undone) keeps
+ * its quotes. Otherwise a quote only counts where quoting starts (at a name,
+ * or next to another quote) and ends; elsewhere, as in O'Brien.txt, it is
+ * part of the name.
  */
 export function splitPaths(s: string, isFile: (path: string) => boolean = () => false): string[] {
   const out: string[] = [];
   const closes = (i: number) => i + 1 >= s.length || /[\s/'"\\]/.test(s[i + 1]!);
-  const isClosed = (from: number, q: string) => {
-    for (let i = s.indexOf(q, from); i >= 0; i = s.indexOf(q, i + 1)) if (closes(i)) return true;
-    return false;
-  };
+  const lastClose: Record<string, number> = { "'": -1, '"': -1 };
+  for (let i = 0; i < s.length; i++) if (s[i]! in lastClose && closes(i)) lastClose[s[i]!] = i;
   let cur = "";
   let quote: string | null = null;
   let any = false;
@@ -47,13 +46,16 @@ export function splitPaths(s: string, isFile: (path: string) => boolean = () => 
     }
     if (!cur && !any && !/\s/.test(ch)) {
       const word = /^\S+/.exec(s.slice(i))![0];
-      if (isFile(word)) {
-        out.push(word);
-        i += word.length - 1;
+      const escaped = /^(?:\\.|\S)+/s.exec(s.slice(i))![0];
+      const plain = escaped.replace(/\\(.)/gs, "$1");
+      const typed = isFile(word) ? word : isFile(plain) ? escaped : null;
+      if (typed) {
+        out.push(typed === word ? word : plain);
+        i += typed.length - 1;
         continue;
       }
     }
-    if ((ch === "'" || ch === '"') && mayQuote && isClosed(i + 1, ch)) {
+    if ((ch === "'" || ch === '"') && mayQuote && lastClose[ch]! > i) {
       quote = ch;
       any = true;
     } else if (ch === "\\" && i + 1 < s.length) {

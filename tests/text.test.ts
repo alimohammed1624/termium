@@ -79,6 +79,9 @@ describe("splitPaths", () => {
   test("a word that is a file as typed is not unquoted", () => {
     const files = [`/x/'dir'/a.txt`, `'n'`, `b\\c.txt`];
     expect(splitPaths(`/x/'dir'/a.txt 'n' b\\c.txt 'n o'`, (f) => files.includes(f))).toEqual([...files, "n o"]);
+    // Only the spaces escaped, as some terminals paste a dropped file.
+    const album = `/David Bowie/"Heroes"/01.mp3`;
+    expect(splitPaths(`/David\\ Bowie/"Heroes"/01.mp3 /David\\ Bowie/"Low"/02.mp3`, (f) => f === album)).toEqual([album, "/David Bowie/Low/02.mp3"]);
   });
 });
 
