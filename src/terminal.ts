@@ -30,7 +30,7 @@ export function setTmuxPassthrough(on: boolean): void {
  */
 export function wrapGraphics(data: string): string {
   if (!tmuxPassthrough || !data.includes(`${ESC}_G`)) return data;
-  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, (m) => `${ESC}Ptmux;${m.replaceAll(ESC, ESC + ESC)}${ST}`);
+  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, throughTmux);
 }
 
 /**
@@ -201,6 +201,18 @@ export function deleteImage(id: number): string {
 /** OSC 52: put text on the system clipboard. */
 export function setClipboard(text: string): string {
   return `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}${ST}`;
+}
+
+/** Takes the clipboard escapes (OSC 52) out of `data`: tmux needs them sent another way (see throughTmux). */
+export function takeCopies(data: string): { data: string; copies: string[] } {
+  const copies: string[] = [];
+  data = data.replace(/\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g, (m) => (copies.push(m), ""));
+  return { data, copies };
+}
+
+/** Wraps escapes in one of tmux's passthrough sequences: all of them reach the outer terminal, or none does. */
+export function throughTmux(data: string): string {
+  return `${ESC}Ptmux;${data.replaceAll(ESC, ESC + ESC)}${ST}`;
 }
 
 // ------------------------------------------------- unicode placeholders

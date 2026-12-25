@@ -13,8 +13,10 @@ export interface Palette {
   panel: string;
   /** Text fields (the address bar). */
   surface: string;
-  /** Hovered, selected or focused items; separators. */
+  /** Hovered, selected or focused items. */
   hover: string;
+  /** Separators between tabs and panes, and the <select> menu's border. */
+  line: string;
   /** Text: the main color. */
   text: string;
   /** Secondary text. */
@@ -60,6 +62,7 @@ export const CATPPUCCIN_MOCHA: Palette = {
   panel: "181825",
   surface: "313244",
   hover: "45475a",
+  line: "45475a",
   text: "cdd6f4",
   muted: "a6adc8",
   dim: "6c7086",
@@ -80,17 +83,18 @@ export const CATPPUCCIN_LATTE: Palette = {
   panel: "e6e9ef",
   surface: "ccd0da",
   hover: "bcc0cc",
+  line: "acb0be",
   text: "4c4f69",
   muted: "6c6f85",
   dim: "7c7f93",
   accent: "8839ef",
   onAccent: "eff1f5",
   link: "1e66f5",
-  green: "38962a",
+  green: "2d7f21",
   red: "d20f39",
-  yellow: "c27a10",
+  yellow: "a5660a",
   onYellow: "eff1f5",
-  orange: "e0560a",
+  orange: "cb4c06",
 };
 
 /** The palette for `theme` ("auto" if unset) in a terminal with `colors`. */
@@ -104,9 +108,10 @@ export function resolvePalette(theme: string | undefined, colors: TermColors | u
  * Chrome colors derived from the terminal's: its background and text, with
  * shades between them for panels and fields (darker panels on a dark
  * background, as Catppuccin has them), the accent from palette 12 (bright
- * blue) and red/green/yellow from 9–11. Colors too faint against the
- * background are moved toward the text color until they read. Null if the
- * terminal didn't give its background.
+ * blue) and red/green/yellow from 9–11, or from 4 and 1–3 where the bright
+ * ones are greys (Solarized). Colors too faint against what they're drawn on
+ * are moved toward the text color until they read. Null if the terminal
+ * didn't give its background.
  */
 export function fromTerminal(t: TermColors): Palette | null {
   const bgc = hex(t.bg);
@@ -114,7 +119,10 @@ export function fromTerminal(t: TermColors): Palette | null {
   let fgc = hex(t.fg);
   const dark = fgc ? luminance(bgc) < luminance(fgc) : luminance(bgc) < 0.18;
   fgc ??= dark ? "d8d8d8" : "282828";
-  const ansi = (...ix: number[]) => ix.map((i) => hex(t.ansi?.[i])).find((c) => c) ?? null;
+  const ansi = (...ix: number[]) => {
+    const given = ix.map((i) => hex(t.ansi?.[i])).filter((c) => c !== null);
+    return given.find(colorful) ?? given[0] ?? null;
+  };
 
   let background = bgc;
   let backdrop: string;
@@ -129,19 +137,19 @@ export function fromTerminal(t: TermColors): Palette | null {
       background = mix(bgc, fgc, 0.1);
     }
   } else {
-    backdrop = mix(bgc, fgc, 0.12);
-    panel = mix(bgc, fgc, 0.055);
+    backdrop = mix(bgc, fgc, 0.08);
+    panel = mix(bgc, fgc, 0.035);
   }
-  // Text on the chrome needs contrast, but never more than the terminal's own text has.
-  const most = contrast(fgc, background) * 0.9;
-  const read = (c: string, min = 3, on = background) => readable(c, on, fgc, Math.min(min, most));
   // Fields and hovered items: shades of the background, kept light enough in a light theme for text to read on them.
-  const surface = mix(background, fgc, dark ? 0.12 : 0.08);
-  const hover = mix(background, fgc, dark ? 0.2 : 0.14);
+  const surface = mix(background, fgc, 0.12);
+  const hover = mix(background, fgc, 0.2);
+  // Text on the chrome needs contrast, but never more than the terminal's own text has there.
+  const read = (c: string, min = 3, ons = [background, backdrop, surface]) =>
+    ons.reduce((c, on) => readable(c, on, fgc, Math.min(min, contrast(fgc, on) * 0.9)), c);
   const red = read(ansi(9, 1) ?? (dark ? CATPPUCCIN_MOCHA.red : CATPPUCCIN_LATTE.red));
   const yellow = read(ansi(11, 3) ?? (dark ? CATPPUCCIN_MOCHA.yellow : CATPPUCCIN_LATTE.yellow));
   // The accent also carries text (the mode badge, the selected <select> item).
-  const accent = read(ansi(12, 4) ?? (dark ? CATPPUCCIN_MOCHA.link : CATPPUCCIN_LATTE.link), 4.5);
+  const accent = read(ansi(12, 4) ?? (dark ? CATPPUCCIN_MOCHA.link : CATPPUCCIN_LATTE.link), 4.5, [background, panel]);
   const ink = (on: string) => [backdrop, background, fgc].reduce((a, b) => (contrast(b, on) > contrast(a, on) ? b : a));
   return {
     background,
@@ -149,10 +157,11 @@ export function fromTerminal(t: TermColors): Palette | null {
     panel,
     surface,
     hover,
+    line: mix(background, fgc, dark ? 0.2 : 0.35),
     text: fgc,
-    muted: read(mix(background, fgc, 0.75), 4.5),
-    // Labels in fields (the address bar's "upload:" prompt) are dim on hover.
-    dim: read(mix(background, fgc, 0.45), 3, hover),
+    // (Labels in fields, like the address bar's "upload:" prompt, are muted on hover.)
+    muted: read(read(mix(background, fgc, 0.75), 4.5, [background, panel, backdrop]), 3, [hover]),
+    dim: read(mix(background, fgc, 0.45), 3, [background, panel, backdrop, surface]),
     accent,
     onAccent: ink(accent),
     link: read(ansi(4, 12) ?? accent),
@@ -227,6 +236,9 @@ export function contrast(a: string, b: string): number {
   const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
   return (hi! + 0.05) / (lo! + 0.05);
 }
+
+/** Is `c` a color, rather than a shade of grey? */
+const colorful = (c: string) => Math.max(...channels(c)) - Math.min(...channels(c)) >= 32;
 
 /** `c`, moved toward `toward` until its contrast with `bg` is at least `min`. */
 function readable(c: string, bg: string, toward: string, min: number): string {
