@@ -455,6 +455,14 @@ try:
     t.key("escape"); time.sleep(0.8)
     t.shot(f"{OUT}/05-three-panes.png")
 
+    # 10b. Ctrl+W in the address bar closes just the focused pane of a split tab
+    tabs_now = t.line(1).count("│")
+    t.key("ctrl+b"); t.key("minus")
+    check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
+    t.key("escape"); time.sleep(0.3); t.key("ctrl+l"); time.sleep(0.2); t.key("ctrl+w"); time.sleep(1.0)
+    check("ctrl+w in the address bar closes only the focused pane of a split", len(pages("1")) == 4 and t.line(1).count("│") == tabs_now
+          and "⊞3" in t.line(1), (len(pages("1")), t.line(1)))
+
     # 11. new space
     t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.5)
     t.type("example.com"); t.key("enter")
