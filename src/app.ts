@@ -1750,7 +1750,7 @@ export class App {
     if (!css && this.attached) return;
     const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
-    // (Its pixel ratio too: the headless window may be just as large, at a ratio of 1.)
+    // (Its pixel ratio too: the size can come back without it, see below.)
     const kept = await this.viewportIs(page, { w: want.width, h: want.height, dsf: want.deviceScaleFactor });
     if (!size || kept || (this.attached && this.geom.has(page))) return;
     // Put back at most once a second; a change meanwhile (a client letting go
