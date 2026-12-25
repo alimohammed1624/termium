@@ -210,16 +210,22 @@ try:
     go("page.html?two"); go("page.html?three")
     box("page.html")
     check("history: one row per page, not per #fragment", len(rows("↺")) == 2 and "#part11" in u.text(), rows("↺"))
+    u.key("escape"); time.sleep(0.3)
+    value("location.hash = 'inbox/1'; setTimeout(() => location.hash = 'sent/1', 300); 1"); time.sleep(1); go("anim.html")
+    box("page.html?three")
+    check("...but fragments that are routes are pages of their own", len(rows("↺")) == 3, rows("↺"))
+    u.key("escape"); time.sleep(0.3)
+    go("page.html?three")
 
     # The highlight stays on its entry when the list changes under it: Enter opens what's shown picked.
     # (The page goes elsewhere by itself, so "?three" joins the history above the others.)
-    u.key("escape"); time.sleep(0.3)
     value(f"setTimeout(() => {{ location.href = '{BASE}/page.html?four'; }}, 2500); 1")
-    box("page.html"); u.key("down"); time.sleep(0.4)
-    check("Down picks the latest page seen", "2/" in u.text(), u.text())
-    check("...another joins above it", u.wait_for(lambda: len(rows("↺")) == 3, 10), rows("↺"))
+    box("page.html?"); n = len(rows("↺")); u.key("down"); time.sleep(0.4)
+    check("Down picks the latest page seen", f"2/{n + 1} " in u.text() and "sent/1" in rows("↺")[0], u.text())
+    check("...another joins above it", u.wait_for(lambda: len(rows("↺")) == n + 1, 10), rows("↺"))
     u.key("enter")
-    check("...and Enter opens the one picked", u.wait_for(lambda: "?two" in u.line(2), 6), u.line(2))
+    check("...and Enter opens the one picked", u.wait_for(lambda: "sent/1" in u.line(2), 6), u.line(2))
+    go("page.html?two")
     time.sleep(1)
 
     # Another pane of this tab is offered; choosing it focuses it.
@@ -262,6 +268,24 @@ try:
     # Enter held down on "New tab" doesn't close the new tab's own box.
     box(">new tab"); u.write("\x1b[13;1:1u"); time.sleep(1.5); u.write("\x1b[13;1:2u\x1b[13;1:2u\x1b[13;1:3u"); time.sleep(0.6)
     check("Enter held on 'New tab' leaves the new tab's box open", uopen() and " 2 " in u.line(1), u.text())
+    # ...nor answers "Leave this page?", nor presses Enter on the page.
+    go("page.html?guarded")
+    held = lambda: (u.write("\x1b[13;1:1u"), time.sleep(0.8), u.write("\x1b[13;1:2u\x1b[13;1:2u\x1b[13;1:3u"), time.sleep(0.8))
+    value("document.getElementById('btn').focus(); window.__k = []; addEventListener('keydown', (e) => __k.push(e.key), true); 1")
+    box(">zoom in"); held()
+    check("Enter held on 'Zoom in' doesn't reach the page", "110%" in u.line(2) and value("__k") == [], (u.line(2), value("__k")))
+    u.key("enter"); time.sleep(0.5)
+    check("...the next Enter does", value("__k") == ["Enter"], value("__k"))
+    inp = value("(() => { const r = document.getElementById('guard').getBoundingClientRect(); return [r.x + 10, r.y + r.height / 2]; })()")
+    u.click(220 + int(inp[0] * 1.1), 40 + int(inp[1] * 1.1)); time.sleep(0.3); u.type("draft"); time.sleep(0.5)
+    box(">close pane"); held()
+    check("Enter held on 'Close pane' leaves \"Leave this page?\" to be answered", "Leave this page?" in u.line(2) and " 2 " in u.line(1), (u.line(1), u.line(2)))
+    u.key("enter")
+    check("...and a new Enter answers it", u.wait_for(lambda: " 2 " not in u.line(1), 6), u.line(1))
+    # No room for the box at all: the address line takes the text.
+    u.resize(60, 2); time.sleep(0.6); box("tiny")
+    check("two rows: the address line shows the text", "tiny" in u.line(2) and "›" not in u.text(), u.text())
+    u.key("escape")
 finally:
     t.close()
     if u:

@@ -1583,6 +1583,7 @@ export class App {
     }
     this.mousePressedAt = null;
     this.paletteHeld.clear();
+    this.enterHeld = false;
     this.mouseCapture = null;
     this.mouseButtons = 0;
     this.drag = null;
@@ -2569,6 +2570,8 @@ export class App {
    */
   private paletteOverlay(p: UrlPrompt): string {
     const area = this.paneArea();
+    this.paletteHits = null;
+    if (area.row > this.rows) return ""; // (no room: the address line has the text and the cursor)
     const list = this.paletteList(p);
     const boxW = Math.min(area.cols, Math.max(40, Math.min(90, area.cols - 8)));
     // Short of room, just the text and what fits of the list.
@@ -3241,6 +3244,10 @@ export class App {
 
   private onKey(ev: KeyEvent): void {
     const release = ev.event === "release";
+    if (this.enterHeld && ev.key === "Enter") {
+      if (ev.event === "repeat") return;
+      this.enterHeld = false;
+    }
     if (release) {
       // Only release keys whose press reached the page.
       const k = ev.code || ev.key;
@@ -3566,8 +3573,8 @@ export class App {
   /** Keys the popup address bar's list takes (the rest edit its text): true if taken. */
   private paletteKey(p: UrlPrompt, ev: KeyEvent): boolean {
     if (ev.key === "Enter") {
-      // (Held down, it runs one row, not the next box's too: "New tab" opens another.)
-      if (ev.event !== "repeat") this.runPaletteItem(p);
+      this.enterHeld = true;
+      this.runPaletteItem(p);
       return true;
     }
     const steps: Record<string, number> = { arrowdown: 1, "ctrl+n": 1, arrowup: -1, "ctrl+p": -1, pagedown: 10, pageup: -10 };
@@ -3576,6 +3583,9 @@ export class App {
     this.paletteMove(p, step);
     return true;
   }
+
+  /** The Enter that ran a row is still down: its repeats mustn't answer what that opened ("Leave this page?"), nor reach the page. */
+  private enterHeld = false;
 
   /** Closes the popup address bar and does what its highlighted row says (nothing highlighted: just closes). */
   private runPaletteItem(p: UrlPrompt): void {
@@ -4413,9 +4423,9 @@ function pageTitle(page: Page): string {
   return blank(page.url) ? "New Tab" : page.url.replace(/^https?:\/\//, "");
 }
 
-/** One page whatever part of it is shown: its address without the #fragment (kept if it's a route, "#/inbox"). */
+/** One page whatever part of it is shown: its address without the #fragment (kept if it looks like a route: "#/inbox", "#inbox/1", "#!inbox"). */
 function pageKey(url: string): string {
-  return url.replace(/#(?![/!]).*$/, "");
+  return url.replace(/#(?!!)[^/]*$/, "");
 }
 
 function displayUrl(page: Page): string {
