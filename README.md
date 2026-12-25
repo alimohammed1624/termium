@@ -403,9 +403,13 @@ While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
 editing keys are Ctrl+A/E (start/end), Ctrl+U/K (delete to start/end),
 Ctrl+Backspace (delete word) and Alt/Ctrl+←/→.
 
-The mouse works on everything: click tabs (middle click closes), spaces,
-the back, forward and reload buttons, the address, pane titles, and drag the
-divider between panes.
+The mouse works on everything: click tabs (middle click or `×` closes),
+spaces, the back, forward and reload buttons, the address, pane titles and
+the answers of dialogs, and drag the divider between panes. The `≡` button at
+the end of the address line lists every action with its keys; right-click a
+tab, a space, a pane title or the page for a menu (a page with its own menu
+shows that instead). Drag tabs and spaces to reorder them; the wheel scrolls
+the tab bar.
 
 ### Updates
 

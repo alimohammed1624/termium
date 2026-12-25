@@ -4308,6 +4308,8 @@ export class App {
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {
+      // A release whose press went elsewhere (it chose from a menu, or closed one) isn't the page's.
+      if (!(this.mouseButtons & (bits[ev.button] ?? 0))) return;
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
       const sent = send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });

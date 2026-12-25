@@ -119,6 +119,13 @@ try:
     t.click_cell(1 + 22 + 140, 40); time.sleep(0.6)  # outside the menu
     check("a click outside closes the menu", find("Open link in new tab") is None)
 
+    # Closing it with a right-click: the page gets neither that click nor its release, and the old menu stays gone.
+    evaluate("(() => { window.ups = 0; addEventListener('mouseup', () => window.ups++, true); return 1; })()")
+    t.click(220 + 30, 40 + 28, button=2); time.sleep(1)
+    t.click(220 + 900, 40 + 600, button=2); time.sleep(1.2)
+    check("a right-click outside closes the menu, for good", find("Open link in new tab") is None and evaluate("window.ups") == [1],
+          evaluate("window.ups"))
+
     # A page's confirm(): clickable answers.
     t.click(220 + 35, 40 + 210); time.sleep(1)
     check("dialog shows its buttons", t.wait_text("Cancel  Esc", 5), t.line(2))
