@@ -146,6 +146,13 @@ try:
     h = pages("document.getElementById('h') && document.getElementById('h').textContent")
     check("prompt answer reaches page", any(p["value"] == "prompt: Ada" for p in h), h)
 
+    # 6a. pasting a joiner between two emoji makes them one character; Delete then removes only the next
+    t.click(220 + int(pr[0]), 40 + int(pr[1]))
+    check("prompt shown (joined emoji)", t.wait_text("Your name?", 5))
+    t.paste("\U0001f469\U0001f469Z"); t.key("home"); t.key("right"); t.paste("\u200d"); t.key("delete"); t.key("enter"); time.sleep(0.6)
+    h = pages("document.getElementById('h') && document.getElementById('h').textContent")
+    check("Delete after a pasted joiner removes one character", any(p["value"] == "prompt: \U0001f469\u200d\U0001f469" for p in h), h)
+
     # 6b. user agent does not say HeadlessChrome / webdriver
     st = state() or {}
     check("user agent hides HeadlessChrome", "HeadlessChrome" not in st.get("ua", "x") and st.get("webdriver") is False, (st.get("ua"), st.get("webdriver")))
@@ -176,6 +183,13 @@ try:
     check("file chooser prompt (again)", t.wait_text("Upload file:", 5), t.line(2))
     t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "Project Notes.txt")); t.key("enter"); time.sleep(0.6)
     check("path with spaces attaches the whole name", (state() or {}).get("file") == "Project Notes.txt", state() and state().get("file"))
+    # an apostrophe is part of the name, even when a file without it exists
+    open(os.path.join(updir, "OBrien.txt"), "w").write("wrong")
+    open(os.path.join(updir, "O'Brien.txt"), "w").write("right")
+    click_el("file")
+    check("file chooser prompt (apostrophe)", t.wait_text("Upload file:", 5), t.line(2))
+    t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "O'Brien.txt")); t.key("enter"); time.sleep(0.6)
+    check("path with an apostrophe attaches that file", (state() or {}).get("file") == "O'Brien.txt", state() and state().get("file"))
     shutil.rmtree(updir, ignore_errors=True)
 
     # 6d2a. a relative path is taken relative to where termium runs, and doesn't crash the page
