@@ -308,6 +308,21 @@ try:
     t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
     check("prefix+1 switches tab", "page.html" in t.line(2) and "popup" not in t.line(2), t.line(2))
 
+    # 8a. switching tabs with a mouse button held: the old page gets its mouseup, the new one hovers at once
+    pages("window.mlog = []; for (const k of ['mousedown', 'mouseup', 'mousemove']) addEventListener(k, () => mlog.push(k)); 1")
+    clicks_before = (state() or {}).get("clicks")
+    mlogs = lambda: {("popup" if "popup=1" in p["url"] else "main"): p["value"] for p in pages("window.mlog") if p["value"] is not None}
+    hx, hy = center("btn"); hx, hy = 220 + int(hx), 40 + int(hy)
+    t.mouse(hx, hy, action="press"); time.sleep(0.2)
+    t.key("ctrl+b"); t.key("2"); time.sleep(0.5)
+    check("switching tabs releases a held mouse button on the page left", mlogs().get("main") == ["mousedown", "mouseup"], mlogs())
+    check("...without clicking what was pressed", (state() or {}).get("clicks") == clicks_before, (clicks_before, (state() or {}).get("clicks")))
+    t.mouse(hx, hy, action="release"); time.sleep(0.2)
+    t.mouse(hx + 40, hy, action="move"); time.sleep(0.1); t.mouse(hx + 80, hy, action="move"); time.sleep(0.3)
+    ml = mlogs()
+    check("...and the page switched to gets the moves, not a stray mouseup", ml.get("popup") and set(ml["popup"]) == {"mousemove"} and len(ml.get("main") or []) == 2, ml)
+    t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
+
     # 8b. a pending dialog survives switching away and back
     click_el("cf")
     check("confirm shown", t.wait_text("Proceed?", 5), t.line(2))
