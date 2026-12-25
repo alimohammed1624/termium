@@ -402,7 +402,7 @@ While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
 `Ctrl+B` prefix still work, and Ctrl+W closes the focused pane (the tab too
 if that was its only pane); its own editing keys are Ctrl+A/E (start/end),
 Ctrl+U/K (delete to start/end), Ctrl+Backspace (delete word) and
-Alt/Ctrl+←/→.
+Ctrl+←/→ (move by word).
 
 The mouse works on everything: click tabs (middle click closes), spaces,
 the back, forward and reload buttons, the address, pane titles, and drag the
