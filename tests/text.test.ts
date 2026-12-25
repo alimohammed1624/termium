@@ -59,6 +59,8 @@ describe("fade", () => {
     expect(fade("all day 🔥🔥🔥🔥", 11, "ffffff", "000000")).toBe("all day 🔥…");
     expect(fade("I ❤️❤️❤️", 5, "ffffff", "000000")).toBe("I ❤️…");
     expect(fade("日本語", 1, "ffffff", "000000")).toBe("…");
+    expect(fade(" is available", 1, "ffffff", "000000")).toBe("…");
+    expect(fade("x          y", 5, "ffffff", "000000")).toBe("x   …");
     expect(fade("🔥🔥 all day long", 7, "ffffff", "000000")).not.toContain("…");
   });
   test("losing only trailing blanks is no cut", () => {
