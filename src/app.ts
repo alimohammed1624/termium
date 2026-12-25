@@ -4008,16 +4008,30 @@ export function safeFileName(name: string): string {
   return clean || "download";
 }
 
+/** The longest file name the usual file systems take. */
+const MAX_NAME_BYTES = 255;
+
+/** The start of `s` that fits in `max` bytes of UTF-8, in whole characters. */
+function cutBytes(s: string, max: number): string {
+  const bytes = Buffer.from(s);
+  if (bytes.length <= max) return s;
+  while ((bytes[max]! & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
+
 /**
  * Claims `name` in `dir`, or "name (1).ext", "name (2).ext", … if taken, by
  * creating it exclusively (O_EXCL), so two downloads (even from two
- * termiums) can never pick the same file. Returns the claimed path.
+ * termiums) can never pick the same file. The stem is shortened if the
+ * result would be too long for a file name. Returns the claimed path.
  */
 export function freeName(dir: string, name: string): string {
-  const ext = extname(name);
+  // (An "extension" that would leave no room for a stem isn't one.)
+  const ext = Buffer.byteLength(extname(name)) > MAX_NAME_BYTES / 2 ? "" : extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; ; i++) {
-    const candidate = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    const tail = (i === 0 ? "" : ` (${i})`) + ext;
+    const candidate = join(dir, cutBytes(stem, MAX_NAME_BYTES - Buffer.byteLength(tail)) + tail);
     try {
       closeSync(openSync(candidate, "wx"));
       return candidate;
