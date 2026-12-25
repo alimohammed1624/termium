@@ -7,6 +7,7 @@
 //   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds>
 //       sets the page's viewport from this client, prints what the page reports,
 //       stays connected for <seconds>, then disconnects (its override goes with it)
+//   bun tests/support/cdp-ext.ts crash <browserURL> <url-part>      crashes the page's renderer
 import { CDP } from "../../src/cdp";
 
 const [cmd, browserURL, ...rest] = process.argv.slice(2);
@@ -25,6 +26,16 @@ if (cmd === "create") {
 } else if (cmd === "close") {
   await cdp.send("Target.closeTarget", { targetId: rest[0] });
   console.log("closed");
+} else if (cmd === "crash") {
+  const { targetInfos } = await cdp.send("Target.getTargets");
+  const t = targetInfos.find((t: any) => t.type === "page" && t.url.includes(rest[0]));
+  if (!t) throw new Error(`no page with ${rest[0]}`);
+  const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: t.targetId, flatten: true });
+  const gone = new Promise((r) => cdp.on("Target.targetCrashed", r));
+  await cdp.send("Target.setDiscoverTargets", { discover: true });
+  cdp.send("Page.crash", {}, sessionId).catch(() => {});
+  await Promise.race([gone, Bun.sleep(5000).then(() => Promise.reject(new Error("didn't crash")))]);
+  console.log("crashed");
 } else if (cmd === "viewport") {
   const [part, w, h, secs] = rest;
   const { targetInfos } = await cdp.send("Target.getTargets");
