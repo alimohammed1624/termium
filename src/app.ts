@@ -288,7 +288,7 @@ const letterKey = (k: string): KeyEvent => ({
 /** While a page is blocked on a JavaScript dialog, only these make sense. */
 const DIALOG_GLOBALS = new Set(["ctrl+t", "alt+=", "alt++", "alt+-", "alt+0"]);
 
-/** The viewport of a page opened while no terminal is attached (until one is). */
+/** The viewport of a page opened while no terminal is attached (until one is), at --scale if given (see detachedViewport). */
 const DETACHED_VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, screenWidth: 1920, screenHeight: 1080 };
 
 const MENU_STYLE: MenuStyle = {
@@ -968,7 +968,7 @@ export class App {
       this.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid),
       // No terminal to size it to (a session an agent started): a desktop-sized
       // page rather than the small headless window. A terminal attaching resizes it.
-      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", DETACHED_VIEWPORT, sid),
+      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", this.detachedViewport, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
 
     // Put it into the model before applying metrics so it gets the right size.
@@ -1658,6 +1658,10 @@ export class App {
     return Math.round(base * this.zoom * 100) / 100;
   }
 
+  private get detachedViewport() {
+    return { ...DETACHED_VIEWPORT, deviceScaleFactor: this.opts.scale ?? DETACHED_VIEWPORT.deviceScaleFactor };
+  }
+
   private mainCol(): number {
     return (this.sidebar || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
   }
@@ -1826,7 +1830,7 @@ export class App {
     const css = page.css;
     // (A background tab never shown yet has no size of its own: it gets one when shown.)
     if (!css && this.attached) return;
-    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : DETACHED_VIEWPORT;
+    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
     if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
@@ -1835,9 +1839,40 @@ export class App {
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */
@@ -2633,12 +2668,17 @@ export class App {
     return s;
   }
 
-  /** The key reference, drawn over the (blanked) pane area; two columns if it's short. */
+  /**
+   * The key reference, drawn over the (blanked) pane area; two columns if
+   * it's short. Too narrow a pane area takes the sidebar's columns as well,
+   * and descriptions that still don't fit wrap as far as there are rows.
+   */
   private helpOverlay(): string {
-    const area = this.paneArea();
+    let area = this.paneArea();
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
+    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
     const news: [style: string, text: string][] = [];
     const cur = this.opts.version;
@@ -2659,8 +2699,9 @@ export class App {
     if (news.length) news.push(["", ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
-    const perCol = Math.ceil(HELP.length / columns);
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
+    const help = columns === 1 ? helpLines(HELP, boxW, area.rows - news.length - 4) : { keyW, lines: HELP };
+    const perCol = Math.ceil(help.lines.length / columns);
     const boxH = Math.min(area.rows, perCol + news.length + 4);
     const shown = Math.max(0, Math.min(perCol, boxH - 4 - news.length)); // entry rows per column that fit
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
@@ -2669,7 +2710,7 @@ export class App {
     let s = this.placeholders ? "" : this.deleteOwnImages();
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
     const panel = bg(C.base) + fg(C.text);
-    const hidden = Math.max(0, HELP.length - shown * columns);
+    const hidden = Math.max(0, help.lines.length - shown * columns);
     s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(" termium keys", boxW) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
@@ -2677,11 +2718,11 @@ export class App {
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
-        const entry = HELP[c * perCol + r];
-        const text = entry && entry[0] ? `  ${entry[0].padEnd(keyW)}  ${entry[1]}` : "";
+        const entry = help.lines[c * perCol + r];
+        const text = entry && (entry[0] || entry[1]) ? `  ${entry[0].padEnd(help.keyW)}  ${entry[1]}` : "";
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
-      const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
+      const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
       s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.mauve) : "") + fit(line, boxW) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
@@ -3732,6 +3773,11 @@ export class App {
     } catch {}
   }
 
+  /** The terminal can't take what was just copied: says so, in place of "Copied". */
+  copyFailed(why: string): void {
+    this.showToast(`Not copied: ${why}`, 5000);
+  }
+
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;
@@ -4764,6 +4810,54 @@ function displayUrl(page: Page): string {
 }
 
 export { DEFAULT_SEARCH };
+
+/**
+ * The rows of a key reference `w` columns wide: "  key  description". If a
+ * description doesn't fit, keys and descriptions wrap, with the key column
+ * as wide as leaves the fewest cut (then breaks no word, then takes the
+ * fewest rows). `rows` is how many there are: with too few to wrap
+ * everything, the descriptions left over stay on one row, cut where drawn,
+ * so that no key is pushed out.
+ */
+export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
+  const widest = (texts: string[]) => Math.max(...texts.map(width));
+  const words = (texts: string[]) => texts.flatMap((t) => t.split(" "));
+  // (A heading, with no description, has the whole row.)
+  const keys = entries.filter(([, d]) => d).map(([k]) => k);
+  const descs = entries.map(([, d]) => d);
+  const keyW = widest(entries.map(([k]) => k));
+  let best = { keyW, lines: entries };
+  if (keyW + widest(descs) + 4 <= w) return best;
+  let fewest = [Infinity, 0, 0];
+  for (let k = Math.min(keyW, w - 5); k >= widest(words(keys)); k--) {
+    const wrapped = entries.map(([key, desc]): [string, string][] => {
+      if (!desc) return [[key, ""]];
+      const left = wrapWords(key, k);
+      const right = wrapWords(desc, w - 4 - k);
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
+    });
+    // Spare rows go to the keys that wrap (a key is never cut), then to the descriptions that need the fewest.
+    let spare = rows - entries.length;
+    const whole = new Set<number>();
+    const keyWraps = (i: number) => !!entries[i]![1] && width(entries[i]![0]) > k;
+    const order = [...entries.keys()].sort((a, b) => Number(keyWraps(b)) - Number(keyWraps(a)) || wrapped[a]!.length - wrapped[b]!.length);
+    for (const i of order) {
+      const extra = wrapped[i]!.length - 1;
+      if (extra && extra > spare) continue;
+      spare -= extra;
+      whole.add(i);
+    }
+    if (order.some((i) => keyWraps(i) && !whole.has(i))) continue;
+    const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
+    const score = [entries.length - whole.size, w - 4 - k < widest(words(descs)) ? 1 : 0, lines.length];
+    const differs = score.findIndex((n, i) => n !== fewest[i]);
+    if (differs >= 0 && score[differs]! < fewest[differs]!) {
+      fewest = score;
+      best = { keyW: k, lines };
+    }
+  }
+  return best;
+}
 
 /** Words of `text` in lines of at most `w` columns (a longer word is cut). */
 export function wrapWords(text: string, w: number): string[] {
