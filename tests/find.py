@@ -168,6 +168,7 @@ try:
 
     # when the page grows, the current match stays the same one, whatever its number now
     def from_top():
+        time.sleep(1.0)  # (just after a step, find brings its match back into view if the layout changes)
         page_value("(scrollTo(0, 0), document.body.scrollTo(0, 0), 1)"); time.sleep(0.3)
         t.key("ctrl+a"); t.key("ctrl+k"); t.type("needle"); return count_shown("1/6")
     from_top(); t.key("enter"); count_shown("2/6"); time.sleep(0.5)
@@ -179,7 +180,7 @@ try:
 
     # quick Enters all count on a (slow) page that grows as it's scrolled
     page_value("(window.grow = () => { document.body.insertAdjacentHTML('beforeend', '<div>more</div>'); const t = Date.now(); while (Date.now() - t < 60); }, addEventListener('scroll', grow), 1)")
-    from_top()
+    check("from the top: 1/6", from_top(), bar_line())
     for _ in range(8):
         t.key("enter"); time.sleep(0.02)
     time.sleep(1.0)
@@ -245,6 +246,45 @@ try:
     t.click(600, 500); t.key("ctrl+b"); t.key("f")
     check("find bar open before the chooser", t.wait_for(lambda: "Find:" in bar_line(), 2), bar_line())
     check("a file chooser replaces it", t.wait_for(lambda: "Upload file:" in bar_line(), 6), bar_line())
+    t.key("escape"); time.sleep(0.3)
+
+    def more(kind):
+        t.key("ctrl+l"); t.type(f"{BASE}/find-more.html#{kind}"); t.key("enter")
+        t.wait_for(lambda: page_value("location.hash", "find-more.html") == "#" + kind, 10)
+        if kind != "details": page_value("(location.reload(), 1)", "find-more.html")
+        t.wait_for(lambda: page_value("document.readyState", "find-more.html") == "complete", 10); t.wait_idle(1.0, 10)
+        t.key("ctrl+b"); t.key("f"); t.wait_for(lambda: "Find:" in bar_line(), 5)
+        t.key("ctrl+a"); t.key("ctrl+k"); t.type("needle")
+
+    # what a closed <details> (or other skipped content) holds isn't found
+    more("details")
+    check("collapsed content isn't found: 1/2", count_shown("1/2"), bar_line())
+    t.key("escape")
+
+    # holding Enter on a page where a search takes a while: the count keeps up, and Esc is done at once
+    more("lines"); count_shown("1/1200")
+    for _ in range(60):
+        t.key("enter"); time.sleep(0.03)
+    check("60 Enters on a big page are done soon after", t.wait_for(lambda: "61/1200" in bar_line(), 2.5), bar_line())
+    for _ in range(20):
+        t.key("enter"); time.sleep(0.03)
+    t.key("escape")
+    check("...and Esc removes the highlights soon", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 0, 2.5))
+
+    # a match in a section that's laid out only as it comes near still ends up in view
+    more("sections"); count_shown("1/9")
+    out = []
+    for i in range(2, 10):
+        t.key("enter"); count_shown(f"{i}/9")
+        if not t.wait_for(lambda: page_value(match_in_view, "find-more.html"), 2): out.append(i)
+    check("matches in late-laid-out sections are in view", out == [], out)
+
+    # find moved to another pane in one go: nothing is left in the first
+    t.key("escape"); t.key("ctrl+b"); t.key("v"); time.sleep(1.5); t.key("escape")
+    t.key("ctrl+b"); t.key("h"); t.key("ctrl+b"); t.key("f")
+    check("find in the left pane", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 2, 5))
+    t.write("\x02l\x02f")
+    check("...then in the right one: the left's highlights go", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 0, 5))
 finally:
     t.close()
     srv.terminate()

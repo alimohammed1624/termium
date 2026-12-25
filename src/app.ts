@@ -39,7 +39,7 @@ import {
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
-import { CLEAR_FIND, findCount, findScript, type FindResult } from "./find";
+import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
 import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -185,11 +185,16 @@ type Prompt =
   | { kind: "rename"; edit: LineEdit; space: Space }
   | { kind: "dialog"; edit: LineEdit; page: Page }
   /**
-   * Find in page: `result` answers the latest search sent (`query`, number
-   * `seq`); `target` is the match asked for while that answer is on its way,
-   * `steps` the Enters (+1) and Shift+Enters (-1) pressed before a new search answered.
+   * Find in page: `query` is the text last searched for, `result` its latest
+   * answer. One search runs at a time (`busy`); of those asked for meanwhile
+   * only the last is run (`next`). `target` is the match asked for while its
+   * answer is on its way, `steps` the Enters (+1) and Shift+Enters (-1)
+   * pressed before a new search answered, `scrolledAt` when find last scrolled.
    */
-  | { kind: "find"; edit: LineEdit; page: Page; query: string; seq: number; result?: FindResult; target?: number; steps?: number }
+  | {
+      kind: "find"; edit: LineEdit; page: Page; query: string; result?: FindResult; target?: number; steps?: number;
+      busy?: boolean; next?: { mode: FindMode; index: number }; scrolledAt?: number;
+    }
   | { kind: "confirm"; tag: "quit" | "close" | "restart"; edit: LineEdit; message: string; onYes: () => void };
 
 type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update";
@@ -2539,12 +2544,11 @@ export class App {
         const relaid = !!page.scroll && page.scroll.total !== total;
         page.scroll = { y: v.pageY, view: v.clientHeight, total };
         this.redrawScrollbar(page);
-        // The document's height changed: the matches may have moved.
+        // The document's height changed: the matches may have moved. (Just after a
+        // step, that's often what the step brought into view being laid out.)
         const p = this.prompt;
-        // (From the match last asked for, if its answer is still on its way.)
         if (relaid && p?.kind === "find" && p.page === page && p.query) {
-          if (p.result) this.runFind(p, "keep", p.target ?? p.result.index);
-          else this.runFind(p, "near");
+          this.runFind(p, Date.now() - (p.scrolledAt ?? 0) < 1000 ? "settle" : "keep", p.target ?? p.result?.index ?? 0);
         }
       })
       .catch(() => {});
@@ -3526,19 +3530,23 @@ export class App {
 
   private openFind(page: Page): void {
     if (page.dialog) return;
-    const prompt: Extract<Prompt, { kind: "find" }> = { kind: "find", edit: new LineEdit(this.lastFind, true), page, query: "", seq: 0 };
+    const prompt: Extract<Prompt, { kind: "find" }> = { kind: "find", edit: new LineEdit(this.lastFind, true), page, query: "" };
     this.prompt = prompt;
+    this.syncFind(); // (another page's, if its find bar was up until now)
     if (this.lastFind) this.runFind(prompt, "near");
     this.queueChrome();
   }
 
   /** Searches the find bar's text in its page; the answer updates the count and the scrollbar's marks. */
-  private runFind(prompt: Extract<Prompt, { kind: "find" }>, mode: "near" | "goto" | "keep", index = 0): void {
+  private runFind(prompt: Extract<Prompt, { kind: "find" }>, mode: FindMode, index = 0): void {
     const { page } = prompt;
     const query = prompt.edit.text;
-    const seq = ++prompt.seq;
-    // ("keep" doesn't answer for a match asked for and still on its way: the next step goes on from that one.)
-    if (mode !== "keep") prompt.target = mode === "goto" ? index : undefined;
+    const again = mode === "keep" || mode === "settle";
+    // (A match asked for and still on its way stays asked for: the next step goes on from it.)
+    if (!again) {
+      prompt.target = mode === "goto" ? index : undefined;
+      prompt.scrolledAt = Date.now();
+    }
     if (query !== prompt.query) {
       prompt.result = undefined;
       prompt.steps = 0;
@@ -3546,13 +3554,19 @@ export class App {
     prompt.query = query;
     if (query) this.lastFind = query;
     this.findShown = page;
+    if (prompt.busy) {
+      // (A search waiting to go to a match measures the layout anew anyway.)
+      if (!again || !prompt.next) prompt.next = { mode, index };
+      return;
+    }
+    prompt.busy = true;
     void this.evalApart(page, findScript(query, mode, index))
       .then((r: any) => {
         const res = r?.result?.value as FindResult | undefined;
-        // Only the latest answer, while its find bar is up.
-        if (!res || this.prompt !== prompt || seq !== prompt.seq) return;
+        // Only while its find bar is up, for the text now in it.
+        if (!res || this.prompt !== prompt || query !== prompt.query) return;
         prompt.result = res;
-        prompt.target = undefined;
+        if (!prompt.next || prompt.next.mode === "keep" || prompt.next.mode === "settle") prompt.target = undefined;
         // Steps taken while it was on its way go on from its match.
         const steps = prompt.steps ?? 0;
         prompt.steps = 0;
@@ -3562,7 +3576,13 @@ export class App {
         this.redrawScrollbar(page);
         this.queueChrome();
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        prompt.busy = false;
+        const next = prompt.next;
+        prompt.next = undefined;
+        if (next && this.prompt === prompt) this.runFind(prompt, next.mode, next.index);
+      });
   }
 
   /** Evaluates in termium's isolated world of the page: its DOM, without the page's own globals. */
@@ -3906,6 +3926,8 @@ export class App {
   // ---------------------------------------------------------- mouse
 
   private onMouse(ev: MouseEvent): void {
+    // Scrolling by hand: find doesn't bring its match back.
+    if (this.prompt?.kind === "find" && (ev.action === "wheel" || ev.action === "press")) this.prompt.scrolledAt = 0;
     // Pixel position (0-based) of the pointer within the grid.
     const px = this.pixelMouse ? ev.x - 1 : (ev.x - 0.5) * this.cellW;
     const py = this.pixelMouse ? ev.y - 1 : (ev.y - 0.5) * this.cellH;

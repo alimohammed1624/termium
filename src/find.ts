@@ -12,6 +12,9 @@ export const FIND_LIMIT = 10000;
 /** How the highlights look. */
 const STYLE = `::highlight(${ALL}) { background-color: #f9e2af; color: #11111b; } ::highlight(${CURRENT}) { background-color: #fab387; color: #11111b; }`;
 
+/** Which match becomes the current one (see findScript). */
+export type FindMode = "near" | "goto" | "keep" | "settle";
+
 /** What a find in the page answers. */
 export interface FindResult {
   /** Matches found (at most FIND_LIMIT). */
@@ -28,10 +31,11 @@ export interface FindResult {
  * the current one, and returns a FindResult. The current match is:
  * - "near": the first one at or below the top of the viewport (as you type);
  * - "goto": match `index` (wrapping around), scrolled into view if it isn't;
- * - "keep": the same match again (or match `index`), without scrolling (the layout changed).
+ * - "keep": the same match again (or match `index`), without scrolling (the layout changed);
+ * - "settle": the same, scrolled into view again if the layout moved it out of it.
  * Meant for termium's isolated world: a page may have its own Highlight or scrollY.
  */
-export function findScript(query: string, mode: "near" | "goto" | "keep", index = 0): string {
+export function findScript(query: string, mode: FindMode, index = 0): string {
   // Literal text, but any run of white space matches any other: a page's
   // source lines break anywhere.
   const pattern = query.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
@@ -53,16 +57,22 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
   const skip = /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|SELECT|OPTION)$/;
   const ranges = [];
   const tops = [];
-  // Each element's block (the nearest one that isn't inline) and whether its text shows.
+  // Each element's block (the nearest one that isn't inline), whether its own
+  // text shows (shown, on), and whether its box does (around: a closed
+  // <details> shows its summary, but none of the rest).
   const infos = new Map();
   const info = (e) => {
     let v = infos.get(e);
     if (!v) {
       const s = getComputedStyle(e);
-      const up = e.parentElement ? info(e.parentElement) : { block: e, on: true };
+      const p = e.parentElement;
+      const up = p ? info(p) : { block: e, on: true, around: true };
+      const summary = e.tagName === "SUMMARY" && p?.tagName === "DETAILS" && p.querySelector(":scope > summary") === e;
+      const around = (summary ? up.around : up.on) && s.display !== "none" && s.contentVisibility !== "hidden" && !skip.test(e.tagName);
       v = {
         block: s.display === "inline" || s.display === "contents" ? up.block : e,
-        on: up.on && s.display !== "none" && !skip.test(e.tagName),
+        around,
+        on: around && !(e.tagName === "DETAILS" && !e.open),
         shown: s.visibility === "visible",
       };
       infos.set(e, v);
@@ -108,7 +118,7 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
   const mode = ${JSON.stringify(mode)};
   const n = ranges.length;
   // The current match as it was, if it's still there (matches may have come or gone before it).
-  const was = mode === "keep" ? [...(reg.get(${JSON.stringify(CURRENT)}) ?? [])][0] : null;
+  const was = mode === "keep" || mode === "settle" ? [...(reg.get(${JSON.stringify(CURRENT)}) ?? [])][0] : null;
   const same = was ? ranges.findIndex((r) => r.startContainer === was.startContainer && r.startOffset === was.startOffset) : -1;
   const i = same >= 0 ? same : mode === "near" ? Math.max(0, tops.findIndex((t) => t >= 0)) : ((${Math.trunc(index)} % n) + n) % n;
   reg.set(${JSON.stringify(ALL)}, new Highlight(...ranges));

@@ -12,7 +12,7 @@ describe("find in page", () => {
 
   test("the scripts parse, whatever is searched for", () => {
     for (const q of ["", "a", "a.b(c)*[d]\\e$f^", "`${x}`", '"quoted"', " ", "日本"]) {
-      for (const mode of ["near", "goto", "keep"] as const) {
+      for (const mode of ["near", "goto", "keep", "settle"] as const) {
         expect(() => new Function(`return ${findScript(q, mode, 3)}`)).not.toThrow();
       }
     }
