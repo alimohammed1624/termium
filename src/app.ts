@@ -1750,26 +1750,44 @@ export class App {
     if (!css && this.attached) return;
     const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
-    // (Its pixel ratio too: the size can come back without it, see below.)
-    const kept = await this.viewportIs(page, { w: want.width, h: want.height, dsf: want.deviceScaleFactor });
-    if (!size || kept || (this.attached && this.geom.has(page))) return;
+    if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
     // just after setting its size) is checked again then, never dropped.
     const since = Date.now() - (page.reassertedAt ?? 0);
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
-    if (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1) {
-      // Only the pixel ratio is wrong: put back after another client let go,
-      // an unchanged override gives the size alone. Cleared, the page drops to
-      // the headless window's size, and the check that brings sets it anew.
-      // (If a client holds the page at this very size, it keeps it.)
-      await this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
-      return;
-    }
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Only a page that was at its own window's size (`was`) and
+   * took the size is one nobody holds: clearing would take a client's
+   * viewport from it.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW = 0, outerH = 0] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (was.w > outerW || was.h > outerH) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      await Bun.sleep(50);
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */

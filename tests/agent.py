@@ -676,9 +676,26 @@ try:
     check("start --scale: pages have that pixel ratio without a terminal", shape() == [1280, 800, 2], shape())
     ctl("open", f"{BASE}/agent.html?second", "--new-tab", session="scaled")
     check("...new tabs too", shape() == [1280, 800, 2], shape())
-    held = ext("viewport", json.loads(cli("devtools", "scaled", "--json").stdout or "{}").get("browserURL", ""), "second", "800", "600", "1.5")
+    scaled_url = json.loads(cli("devtools", "scaled", "--json").stdout or "{}").get("browserURL", "")
+    held = ext("viewport", scaled_url, "second", "800", "600", "1.5")
     check("...and again once another DevTools client's own size is gone", held.stdout.strip() == "[800,600]"
           and wait_until(lambda: shape() == [1280, 800, 2], 10), (held.stdout, held.stderr, shape()))
+    holder = subprocess.Popen(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "viewport", scaled_url, "second", "800", "600", "4", "1280", "800"],
+                              stdout=subprocess.PIPE, text=True)
+    holder.stdout.readline(); time.sleep(0.5)
+    kept = []
+    while holder.poll() is None and len(kept) < 8:
+        kept.append(shape()); time.sleep(0.2)
+    check("...while a connected client keeps its own pixel ratio at that very size", kept and all(k == [1280, 800, 1] for k in kept), kept)
+    holder.wait(20)
+    check("...until it's gone", wait_until(lambda: shape() == [1280, 800, 2], 10), shape())
+    # A page that says its pixel ratio is something else is put right once, not over and over.
+    page_value("(() => { Object.defineProperty(window, 'devicePixelRatio', { get: () => 1 }); window.resizes = 0; addEventListener('resize', () => resizes++); })()",
+               session="scaled")
+    ext("viewport", scaled_url, "second", "800", "600", "0.5"); time.sleep(3)
+    resizes = page_value("resizes", session="scaled"); time.sleep(3)
+    check("...and a page that fakes its pixel ratio isn't resized over and over", resizes and page_value("resizes", session="scaled") == resizes,
+          (resizes, page_value("resizes", session="scaled")))
     cli("kill", "-s", "scaled")
     # Typed and pasted text never reaches the debug log (TERMIUM_DEBUG traces DevTools traffic).
     dbg = Term(["bun", main, "-s", "dbg", "--incognito", f"{BASE}/agent.html"], cwd=ROOT, env=dict(ENV, TERMIUM_DEBUG="1"))

@@ -4,9 +4,10 @@
 //   bun tests/support/cdp-ext.ts create <browserURL> <url>          prints the new target's id
 //   bun tests/support/cdp-ext.ts create-isolated <browserURL> <url> <seconds>   in a new browser context, kept that long
 //   bun tests/support/cdp-ext.ts close <browserURL> <targetId>
-//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds>
+//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds> [<w2> <h2>]
 //       sets the page's viewport from this client, prints what the page reports,
-//       stays connected for <seconds>, then disconnects (its override goes with it)
+//       (changes it to w2 x h2 0.1 s later,) stays connected for <seconds>, then
+//       disconnects (its override goes with it)
 import { CDP } from "../../src/cdp";
 
 const [cmd, browserURL, ...rest] = process.argv.slice(2);
@@ -26,14 +27,20 @@ if (cmd === "create") {
   await cdp.send("Target.closeTarget", { targetId: rest[0] });
   console.log("closed");
 } else if (cmd === "viewport") {
-  const [part, w, h, secs] = rest;
+  const [part, w, h, secs, w2, h2] = rest;
   const { targetInfos } = await cdp.send("Target.getTargets");
   const t = targetInfos.find((t: any) => t.type === "page" && t.url.includes(part));
   if (!t) throw new Error(`no page with ${part}`);
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: t.targetId, flatten: true });
-  await cdp.send("Emulation.setDeviceMetricsOverride", { width: Number(w), height: Number(h), deviceScaleFactor: 1, mobile: false }, sessionId);
+  const size = (w?: string, h?: string) =>
+    cdp.send("Emulation.setDeviceMetricsOverride", { width: Number(w), height: Number(h), deviceScaleFactor: 1, mobile: false }, sessionId);
+  await size(w, h);
   const r = await cdp.send("Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }, sessionId);
   console.log(JSON.stringify(r.result.value));
+  if (w2) {
+    await Bun.sleep(100);
+    await size(w2, h2);
+  }
   await Bun.sleep(Number(secs) * 1000);
 } else {
   throw new Error(`unknown command ${cmd}`);
