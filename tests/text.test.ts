@@ -37,6 +37,39 @@ describe("LineEdit", () => {
     e.key(key("n", {}, "n"));
     expect(e.text).toBe("n");
   });
+  test("Delete after pasting a joiner between two emoji removes one character", () => {
+    const e = new LineEdit("👩👩Z", false);
+    e.key(key("Home"));
+    e.key(key("ArrowRight"));
+    e.paste("\u200d");
+    e.key(key("Delete"));
+    expect(e.text).toBe("👩\u200d👩");
+  });
+  test("Delete removes no more than the character the cursor is in or before", () => {
+    for (const [text, rest] of [["abc", "bc"], ["👩‍👩‍👧Z", "Z"], ["🇫🇷Z", "Z"]] as const) {
+      const e = new LineEdit(text, false);
+      e.key(key("Home"));
+      e.key(key("Delete"));
+      expect(e.text).toBe(rest);
+    }
+    // Ctrl+Left stops after the slash, inside "/" + accent.
+    const e = new LineEdit("a/\u0301bc", false);
+    e.key(key("ArrowLeft", { ctrl: true }));
+    e.key(key("Delete"));
+    expect(e.text).toBe("a/bc");
+    e.insert("\u0301");
+    e.key(key("ArrowLeft", { ctrl: true }));
+    e.key(key("ArrowRight"));
+    expect(e.cursor).toBe(3);
+  });
+  test.each([["कत", "स्व"], ["🇫🇷", "🇺🇸"], ["👩", "👩‍👧"]])("typing before %s a code point at a time keeps the order", (text, typed) => {
+    const e = new LineEdit(text, false);
+    e.key(key("Home"));
+    if (text === "कत") e.key(key("ArrowRight"));
+    const at = e.cursor;
+    for (const ch of typed) e.key(key(ch, {}, ch));
+    expect(e.text).toBe(text.slice(0, at) + typed + text.slice(at));
+  });
   test("cursor movement, word delete and submit", () => {
     const e = new LineEdit("", false);
     e.insert("foo bar");

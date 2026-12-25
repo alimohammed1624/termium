@@ -99,6 +99,24 @@ export class LineEdit {
     this.cursor += clean.length;
   }
 
+  /**
+   * Inserts pasted text. If that joins the text after it into one grapheme (a
+   * joiner between two emoji), the cursor goes after it. Not so for typed
+   * text: it comes a code point at a time, and the next may belong in between.
+   */
+  paste(s: string): void {
+    this.insert(s);
+    this.cursor = this.boundaryFrom(this.cursor);
+  }
+
+  /** The first grapheme boundary at or after `i`. */
+  private boundaryFrom(i: number): number {
+    for (const { index } of segmenter.segment(this.text)) {
+      if (index >= i) return index;
+    }
+    return this.text.length;
+  }
+
   private prevBoundary(): number {
     let prev = 0;
     for (const { index } of segmenter.segment(this.text)) {
@@ -109,10 +127,7 @@ export class LineEdit {
   }
 
   private nextBoundary(): number {
-    for (const { index, segment } of segmenter.segment(this.text)) {
-      if (index >= this.cursor) return index + segment.length;
-    }
-    return this.text.length;
+    return this.boundaryFrom(this.cursor + 1);
   }
 
   private wordLeft(): number {
