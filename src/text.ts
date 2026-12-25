@@ -104,7 +104,8 @@ const FADE_CELLS = 3;
  * Like truncate, but cut-off text ends in a fade instead of an ellipsis:
  * its last few cells shade from `from` (the text color) into `to` (the
  * background behind it), both 6-digit hex, in 24-bit color. Leaves the
- * foreground set to `from`. Text that fits comes back as is.
+ * foreground set to `from`. Text that fits comes back as is; text cut at
+ * an emoji, which can't fade, keeps the ellipsis.
  */
 export function fade(s: string, max: number, from: string, to: string): string {
   if (max <= 0) return "";
@@ -120,6 +121,8 @@ export function fade(s: string, max: number, from: string, to: string): string {
   }
   // Fade letters, not the blank a cut can end on.
   while (cells.length > 1 && !cells.at(-1)!.trim()) cells.pop();
+  // Emoji are drawn in their own colors, whatever the text's; and there may be room for no letter at all.
+  if (!cells.length || /\p{Emoji_Presentation}|\uFE0F/u.test(cells.at(-1)!)) return truncate(s, max);
   // The last FADE_CELLS columns (fewer letters when they're wide); the first letter stays readable.
   let n = 0;
   for (let tw = 0; n < cells.length - 1 && tw < FADE_CELLS; n++) tw += width(cells[cells.length - 1 - n]!);

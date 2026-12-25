@@ -239,6 +239,12 @@ let TRUECOLOR = false;
 /** `s` (in `from` on `on`) cut to `n` columns, fading out or with an ellipsis; `pad` fills the rest with spaces. */
 const clip = (s: string, n: number, from: string, on: string, pad = false) =>
   TRUECOLOR ? (pad ? fadeFit : fade)(s, n, from, on) : (pad ? fit : truncate)(s, n);
+/** How a piece of text in a box is drawn. */
+interface Ink {
+  color: string;
+  bold?: boolean;
+}
+const inked = (i: Ink) => fg(i.color) + (i.bold ? BOLD : "");
 
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
@@ -2538,23 +2544,23 @@ export class App {
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
     // A newer termium: what it is and how to get it, across the top.
-    const news: [style: string, text: string][] = [];
+    const news: [ink: Ink, text: string][] = [];
     const cur = this.opts.version;
     if (!this.updatesShown) {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
-      news.push([fg(C.yellow) + BOLD, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([fg(C.text), "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
+      news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
+      news.push([{ color: C.text }, "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
     } else if (this.updateLatest) {
-      news.push([fg(C.green) + BOLD, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([fg(C.text), "  Ctrl+B U updates, or run:"]);
+      news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
+      news.push([{ color: C.text }, "  Ctrl+B U updates, or run:"]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
     if (cmd) {
-      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([fg(C.link), `  ${l}`]);
+      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([{ color: C.link }, `  ${l}`]);
     }
-    if (news.length) news.push(["", ""]);
+    if (news.length) news.push([{ color: C.text }, ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
     const perCol = Math.ceil(HELP.length / columns);
@@ -2571,7 +2577,10 @@ export class App {
     s += at(top, left) + panel + BOLD + fg(C.accent) + fit(" termium keys", boxW) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
-    for (let r = 0; r < newsRows; r++) s += at(top + 2 + r, left) + panel + news[r]![0] + fit(news[r]![1], boxW) + RESET;
+    for (let r = 0; r < newsRows; r++) {
+      const [ink, text] = news[r]!;
+      s += at(top + 2 + r, left) + panel + inked(ink) + clip(text, boxW, ink.color, C.background, true) + RESET;
+    }
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
@@ -2925,22 +2934,22 @@ export class App {
     const nv = displayVersion(box.tag);
     const boxW = Math.min(area.cols, 96);
     const inner = Math.max(1, boxW - 2);
-    type Seg = [style: string, text: string];
+    type Seg = [ink: Ink, text: string];
     const lines: Seg[][] = [];
-    const txt = fg(C.text);
-    const key = fg(C.accent) + BOLD;
-    const ok = fg(C.green) + BOLD;
-    const dim = fg(C.dim);
+    const txt = { color: C.text };
+    const key = { color: C.accent, bold: true };
+    const ok = { color: C.green, bold: true };
+    const dim = { color: C.dim };
     const add = (...segs: Seg[]) => lines.push(segs);
     const blank = () => lines.push([]);
-    const wrapped = (style: string, text: string) => {
-      for (const l of wrapWords(text, inner - 1)) add([style, ` ${l}`]);
+    const wrapped = (ink: Ink, text: string) => {
+      for (const l of wrapWords(text, inner - 1)) add([ink, ` ${l}`]);
     };
     const choice = (k: string, what: string) => add([key, ` ${k.padEnd(5)}`], [txt, what]);
     const headline = () => add([ok, ` termium ${nv}`], [txt, ` is available (you have ${cur})`]);
     const byHand = () => {
       add([dim, " update by hand:"]);
-      wrapped(fg(C.link), UPGRADE_CMD);
+      wrapped({ color: C.link }, UPGRADE_CMD);
     };
     let title = "";
     let footer = "";
@@ -2968,7 +2977,7 @@ export class App {
         title = "updating";
         headline();
         blank();
-        add([fg(C.yellow), ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
+        add([{ color: C.yellow }, ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
         footer = "Esc puts this away (the update carries on)";
         break;
       case "done":
@@ -2989,7 +2998,7 @@ export class App {
         break;
       case "failed":
         title = "update failed";
-        add([fg(C.red) + BOLD, ` ✗ update to ${nv} failed`]);
+        add([{ color: C.red, bold: true }, ` ✗ update to ${nv} failed`]);
         wrapped(txt, box.error ?? "");
         blank();
         byHand();
@@ -3002,22 +3011,22 @@ export class App {
     const panel = bg(C.background) + fg(C.text);
     let s = this.placeholders ? "" : this.deleteOwnImages();
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
-    s += at(top, left) + panel + BOLD + fg(C.accent) + fit(` ${title}`, boxW) + RESET;
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(` ${title}`, boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const shown = Math.max(0, boxH - 4);
     for (let i = 0; i < shown; i++) {
       let line = "";
       let used = 0;
-      for (const [style, text] of lines[i] ?? []) {
-        const t = truncate(text, Math.max(0, boxW - used));
+      for (const [ink, text] of lines[i] ?? []) {
+        const t = clip(text, Math.max(0, boxW - used), ink.color, C.background);
         if (!t) break;
-        line += panel + style + t + RESET;
+        line += panel + inked(ink) + t + RESET;
         used += width(t);
       }
       s += at(top + 2 + i, left) + line + panel + " ".repeat(Math.max(0, boxW - used)) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
-    s += at(top + boxH - 1, left) + panel + fg(C.dim) + fit(`  ${footer}`, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(`  ${footer}`, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 

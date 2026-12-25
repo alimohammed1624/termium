@@ -55,6 +55,12 @@ describe("fade", () => {
     expect(fade("abc", 2, "ffffff", "000000")).toBe(`a${sgr(128, 128, 128)}b${sgr(255, 255, 255)}`);
     expect(fade("abc", 0, "ffffff", "000000")).toBe("");
   });
+  test("a cut that leaves nothing to fade keeps the ellipsis", () => {
+    expect(fade("all day 🔥🔥🔥🔥", 11, "ffffff", "000000")).toBe("all day 🔥…");
+    expect(fade("I ❤️❤️❤️", 5, "ffffff", "000000")).toBe("I ❤️…");
+    expect(fade("日本語", 1, "ffffff", "000000")).toBe("…");
+    expect(fade("🔥🔥 all day long", 7, "ffffff", "000000")).not.toContain("…");
+  });
   test("controls are blanked and fadeFit pads to the width", () => {
     expect(fade("a\x1bb", 5, "ffffff", "000000")).toBe("a b");
     const out = fadeFit("hello world", 6, "ffffff", "000000");
