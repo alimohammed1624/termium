@@ -470,6 +470,13 @@ try:
     t.shot(f"{OUT}/07-help.png")
     t.key("escape"); time.sleep(0.5)
     check("help closes", "termium keys" not in t.text())
+    # ...in a narrow terminal (a multiplexer split) every description still shows whole, and the sidebar comes back
+    t.key("ctrl+b"); t.key("?"); time.sleep(0.5); t.resize(55, 45)
+    check("help in a narrow terminal cuts no description", t.wait_for(lambda: "focus pane left/down/up/right" in t.text() and "this help" in t.text()
+          and not any(l.rstrip().endswith("…") for l in t.text().split("\n")[2:] if "Ctrl+B then…" not in l), 5), t.text())
+    t.key("escape")
+    check("closing it brings the sidebar back", t.wait_for(lambda: "+ new space" in t.text() and "termium keys" not in t.text(), 5), t.text())
+    t.resize(160, 45); time.sleep(1.5)
 
     # 12a. paste while the help overlay is up doesn't reach the page
     click_el("inp"); time.sleep(0.2)

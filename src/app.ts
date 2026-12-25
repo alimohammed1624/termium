@@ -2447,12 +2447,17 @@ export class App {
     return s;
   }
 
-  /** The key reference, drawn over the (blanked) pane area; two columns if it's short. */
+  /**
+   * The key reference, drawn over the (blanked) pane area; two columns if
+   * it's short. Too narrow a pane area takes the sidebar's columns as well,
+   * and descriptions that still don't fit wrap if there are rows for them.
+   */
   private helpOverlay(): string {
-    const area = this.paneArea();
+    let area = this.paneArea();
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
+    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
     const news: [style: string, text: string][] = [];
     const cur = this.opts.version;
@@ -2473,8 +2478,9 @@ export class App {
     if (news.length) news.push(["", ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
-    const perCol = Math.ceil(HELP.length / columns);
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
+    const help = columns === 1 ? helpLines(HELP, boxW, area.rows - news.length - 4) : { keyW, lines: HELP };
+    const perCol = Math.ceil(help.lines.length / columns);
     const boxH = Math.min(area.rows, perCol + news.length + 4);
     const shown = Math.max(0, Math.min(perCol, boxH - 4 - news.length)); // entry rows per column that fit
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
@@ -2483,7 +2489,7 @@ export class App {
     let s = this.placeholders ? "" : this.deleteOwnImages();
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
     const panel = bg(C.base) + fg(C.text);
-    const hidden = Math.max(0, HELP.length - shown * columns);
+    const hidden = Math.max(0, help.lines.length - shown * columns);
     s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(" termium keys", boxW) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
@@ -2491,11 +2497,11 @@ export class App {
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
-        const entry = HELP[c * perCol + r];
-        const text = entry && entry[0] ? `  ${entry[0].padEnd(keyW)}  ${entry[1]}` : "";
+        const entry = help.lines[c * perCol + r];
+        const text = entry && (entry[0] || entry[1]) ? `  ${entry[0].padEnd(help.keyW)}  ${entry[1]}` : "";
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
-      const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
+      const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
       s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.mauve) : "") + fit(line, boxW) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
@@ -4059,6 +4065,37 @@ function displayUrl(page: Page): string {
 }
 
 export { DEFAULT_SEARCH };
+
+/**
+ * The rows of a key reference `w` columns wide: "  key  description". If a
+ * description doesn't fit, keys and descriptions wrap, with the key column
+ * as wide as gives the fewest rows. Without `rows` for all of that, it's one
+ * row an entry (cut where drawn), so that no more keys than need be are left out.
+ */
+export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
+  const widest = (texts: string[]) => Math.max(...texts.map(width));
+  const words = (texts: string[]) => texts.flatMap((t) => t.split(" "));
+  // (A heading, with no description, has the whole row.)
+  const keys = entries.filter(([, d]) => d).map(([k]) => k);
+  const descs = entries.map(([, d]) => d);
+  const keyW = widest(entries.map(([k]) => k));
+  let best = { keyW, lines: entries };
+  if (keyW + widest(descs) + 4 <= w) return best;
+  let fewest = rows + 1;
+  for (let k = Math.min(keyW, w - 4 - widest(words(descs))); k >= widest(words(keys)); k--) {
+    const lines = entries.flatMap(([key, desc]): [string, string][] => {
+      if (!desc) return [[key, ""]];
+      const left = wrapWords(key, k);
+      const right = wrapWords(desc, w - 4 - k);
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
+    });
+    if (lines.length < fewest) {
+      fewest = lines.length;
+      best = { keyW: k, lines };
+    }
+  }
+  return best;
+}
 
 /** Words of `text` in lines of at most `w` columns (a longer word is cut). */
 export function wrapWords(text: string, w: number): string[] {
