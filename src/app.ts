@@ -323,6 +323,7 @@ const HELP: [string, string][] = [
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
   ["b", "toggle sidebar"],
+  ["f", "find in page"],
   ["Ctrl+B", "send Ctrl+B to the page"],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
@@ -458,11 +459,14 @@ export class App {
     cdp.on("Page.frameNavigated", (p, sid) => {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
+      if (!page || p.frame?.id !== page.targetId) return;
       // A new document in the page: what find found there is gone.
-      if (page && this.prompt?.kind === "find" && this.prompt.page === page && p.frame?.id === page.targetId) {
+      if (this.prompt?.kind === "find" && this.prompt.page === page) {
         this.prompt = null;
         this.queueChrome();
       }
+      // One come back to as it was left may still have its highlights.
+      if (p.type === "BackForwardCacheRestore") this.evalApart(page, CLEAR_FIND).catch(() => {});
     });
     cdp.on("Page.frameStoppedLoading", navigating(false));
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
@@ -490,7 +494,7 @@ export class App {
       if (!page || !sid || p.backendNodeId === undefined) return;
       page.fileChooser = { sessionId: sid, backendNodeId: p.backendNodeId, multiple: p.mode === "selectMultiple" };
       if (page === this.focused) {
-        if (this.prompt?.kind === "url" || this.prompt?.kind === "file") this.prompt = null;
+        if (this.prompt?.kind === "url" || this.prompt?.kind === "find" || this.prompt?.kind === "file") this.prompt = null;
         this.syncPrompt();
       } else {
         this.showToast("A page in another tab wants a file; it will ask when you switch to it", 4000);
@@ -2453,8 +2457,9 @@ export class App {
         prompt.kind === "rename" ? "Rename space: " :
         prompt.kind === "find" ? "Find: " :
         prompt.kind === "file" ? (prompt.multiple ? "Upload files (space-separated): " : "Upload file: ") : "";
-      // The match count, at the field's right end.
-      const count = prompt.kind === "find" && prompt.edit.text && prompt.result ? ` ${findCount(prompt.result)} ` : "";
+      // The match count, at the field's right end (if that leaves room for the text).
+      const found = prompt.kind === "find" && prompt.edit.text && prompt.result ? ` ${findCount(prompt.result)} ` : "";
+      const count = fieldW - 2 - width(label) - width(found) >= 8 ? found : "";
       const v = prompt.edit.view(fieldW - 2 - width(label) - width(count));
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
@@ -3532,7 +3537,8 @@ export class App {
     const { page } = prompt;
     const query = prompt.edit.text;
     const seq = ++prompt.seq;
-    prompt.target = mode === "goto" ? index : undefined;
+    // ("keep" doesn't answer for a match asked for and still on its way: the next step goes on from that one.)
+    if (mode !== "keep") prompt.target = mode === "goto" ? index : undefined;
     if (query !== prompt.query) {
       prompt.result = undefined;
       prompt.steps = 0;
@@ -3540,8 +3546,7 @@ export class App {
     prompt.query = query;
     if (query) this.lastFind = query;
     this.findShown = page;
-    void this.cdp
-      .send("Runtime.evaluate", { expression: findScript(query, mode, index), returnByValue: true }, page.sessionId)
+    void this.evalApart(page, findScript(query, mode, index))
       .then((r: any) => {
         const res = r?.result?.value as FindResult | undefined;
         // Only the latest answer, while its find bar is up.
@@ -3558,6 +3563,12 @@ export class App {
         this.queueChrome();
       })
       .catch(() => {});
+  }
+
+  /** Evaluates in termium's isolated world of the page: its DOM, without the page's own globals. */
+  private async evalApart(page: Page, expression: string): Promise<any> {
+    const { executionContextId: contextId } = await this.cdp.send("Page.createIsolatedWorld", { frameId: page.targetId, worldName: "termium" }, page.sessionId);
+    return this.cdp.send("Runtime.evaluate", { expression, contextId, returnByValue: true }, page.sessionId);
   }
 
   /** Enter / Shift+Enter in the find bar: the next or previous match. */
@@ -3597,7 +3608,7 @@ export class App {
     shown.scrollMarks = undefined;
     shown.scrollCurrent = undefined;
     if (this.pages.has(shown.sessionId)) {
-      this.cdp.send("Runtime.evaluate", { expression: CLEAR_FIND }, shown.sessionId).catch(() => {});
+      this.evalApart(shown, CLEAR_FIND).catch(() => {});
     }
   }
 

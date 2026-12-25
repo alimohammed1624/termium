@@ -166,9 +166,29 @@ try:
     check("hidden text: No matches", count_shown("No matches"), bar_line())
     t.key("ctrl+a"); t.key("ctrl+k"); t.type("needle"); count_shown("/6")
 
+    # when the page grows, the current match stays the same one, whatever its number now
+    def from_top():
+        page_value("(scrollTo(0, 0), document.body.scrollTo(0, 0), 1)"); time.sleep(0.3)
+        t.key("ctrl+a"); t.key("ctrl+k"); t.type("needle"); return count_shown("1/6")
+    from_top(); t.key("enter"); count_shown("2/6"); time.sleep(0.5)
+    current = ("(() => { const r = [...CSS.highlights.get('termium-find-current')][0]; return r.startContainer.parentElement.id; })()")
+    check("on row 20 before the page grows", page_value(current) == "row20", page_value(current))
+    page_value("(document.body.insertAdjacentHTML('afterbegin', '<div id=grown>needle</div>'), 1)")
+    check("the page grew above it: 3/7, still row 20", count_shown("3/7") and page_value(current) == "row20", (bar_line(), page_value(current)))
+    page_value("(document.getElementById('grown').remove(), 1)"); count_shown("2/6")
+
+    # quick Enters all count on a (slow) page that grows as it's scrolled
+    page_value("(window.grow = () => { document.body.insertAdjacentHTML('beforeend', '<div>more</div>'); const t = Date.now(); while (Date.now() - t < 60); }, addEventListener('scroll', grow), 1)")
+    from_top()
+    for _ in range(8):
+        t.key("enter"); time.sleep(0.02)
+    time.sleep(1.0)
+    check("eight quick Enters on a growing page: 3/6 (wrapped around)", count_shown("3/6"), bar_line())
+    page_value("(removeEventListener('scroll', grow), 1)")
+
     # a page that replaces its stylesheets, or has its own scrollY, doesn't throw find off
     own = expected_rows("needle")[0]
-    page_value("(document.adoptedStyleSheets = [], Object.defineProperty(window, 'scrollY', { value: 0 }), 1)")
+    page_value("(document.adoptedStyleSheets = [], Object.defineProperty(window, 'scrollY', { value: 0 }), window.Highlight = class {}, 1)")
     t.key("enter")
     check("highlights are styled again after the page replaced its stylesheets",
           t.wait_for(lambda: page_value("document.adoptedStyleSheets.some(s => s.cssRules[0].selectorText.includes('termium-find'))"), 5))
@@ -204,6 +224,27 @@ try:
     page_value("(location.reload(), 1)")
     check("a navigation closes it", t.wait_for(lambda: "Find:" not in bar_line(), 10), bar_line())
     check("...and its marks", t.wait_for(lambda: marks() == {}, 5), marks())
+
+    # a body that scrolls itself (the root has an overflow too)
+    t.wait_for(lambda: page_value("document.readyState") == "complete", 10); t.wait_idle(1.0, 10)
+    page_value("(document.head.insertAdjacentHTML('beforeend', '<style>html { overflow: hidden; height: 100% } body { overflow: auto; height: 100% }</style>'), 1)")
+    t.key("ctrl+b"); t.key("f"); t.wait_for(lambda: "Find:" in bar_line(), 5)
+    from_top(); t.key("shift+enter")
+    check("a match is scrolled into view in a scrolling body", count_shown("6/6") and t.wait_for(lambda: in_view("row78"), 5),
+          (bar_line(), page_value("document.body.scrollTop")))
+
+    # leaving with the find bar open and coming back: no highlights left over
+    page_value("(location.href = 'tall.html', 1)")
+    check("left the page", t.wait_for(lambda: page_value("document.title", "tall.html") == "tall page", 10))
+    t.key("alt+left")
+    check("back again", t.wait_for(lambda: page_value("document.title") is not None, 10))
+    check("...without highlights or a find bar", t.wait_for(lambda: page_value("CSS.highlights.size") == 0, 5) and "Find:" not in bar_line(), bar_line())
+
+    # a file chooser that comes up takes the find bar's place
+    page_value("(document.body.insertAdjacentHTML('afterbegin', '<input type=file id=up>'), addEventListener('click', () => setTimeout(() => document.getElementById('up').click(), 1200), { once: true }), 1)")
+    t.click(600, 500); t.key("ctrl+b"); t.key("f")
+    check("find bar open before the chooser", t.wait_for(lambda: "Find:" in bar_line(), 2), bar_line())
+    check("a file chooser replaces it", t.wait_for(lambda: "Upload file:" in bar_line(), 6), bar_line())
 finally:
     t.close()
     srv.terminate()

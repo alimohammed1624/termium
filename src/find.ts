@@ -28,7 +28,8 @@ export interface FindResult {
  * the current one, and returns a FindResult. The current match is:
  * - "near": the first one at or below the top of the viewport (as you type);
  * - "goto": match `index` (wrapping around), scrolled into view if it isn't;
- * - "keep": match `index` again, without scrolling (the layout changed).
+ * - "keep": the same match again (or match `index`), without scrolling (the layout changed).
+ * Meant for termium's isolated world: a page may have its own Highlight or scrollY.
  */
 export function findScript(query: string, mode: "near" | "goto" | "keep", index = 0): string {
   // Literal text, but any run of white space matches any other: a page's
@@ -36,10 +37,6 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
   const pattern = query.split(/\s+/).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
   return `(() => {
   const reg = CSS.highlights;
-  // From the element: a page can have its own scrollY or innerHeight. A page
-  // without a doctype may have none (html and body both with an overflow).
-  const root = document.scrollingElement;
-  const pageY = () => (root ? root.scrollTop : window.scrollY);
   const out = { total: 0, index: -1, ys: [] };
   const q = ${JSON.stringify(query)};
   if (!reg || !q) { reg?.delete(${JSON.stringify(ALL)}); reg?.delete(${JSON.stringify(CURRENT)}); return out; }
@@ -110,7 +107,10 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
   if (!ranges.length) { reg.delete(${JSON.stringify(ALL)}); reg.delete(${JSON.stringify(CURRENT)}); return out; }
   const mode = ${JSON.stringify(mode)};
   const n = ranges.length;
-  const i = mode === "near" ? Math.max(0, tops.findIndex((t) => t >= 0)) : ((${Math.trunc(index)} % n) + n) % n;
+  // The current match as it was, if it's still there (matches may have come or gone before it).
+  const was = mode === "keep" ? [...(reg.get(${JSON.stringify(CURRENT)}) ?? [])][0] : null;
+  const same = was ? ranges.findIndex((r) => r.startContainer === was.startContainer && r.startOffset === was.startOffset) : -1;
+  const i = same >= 0 ? same : mode === "near" ? Math.max(0, tops.findIndex((t) => t >= 0)) : ((${Math.trunc(index)} % n) + n) % n;
   reg.set(${JSON.stringify(ALL)}, new Highlight(...ranges));
   const cur = new Highlight(ranges[i]);
   cur.priority = 1;
@@ -125,7 +125,9 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
       const dx = c.left < b.left || c.right > b.right ? c.left + c.width / 2 - (b.left + b.right) / 2 : 0;
       if (dx || dy) scroll(dx, dy);
     };
-    for (let e = r.startContainer.parentElement; e && e !== root && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+    // (The body can be a scroll box of its own, when the root has an overflow too.)
+    for (let e = r.startContainer.parentElement; e && e !== document.documentElement; e = e.parentElement) {
+      if (e === document.scrollingElement) continue;
       if (e.scrollHeight <= e.clientHeight && e.scrollWidth <= e.clientWidth) continue;
       const s = getComputedStyle(e);
       if (!/auto|scroll|hidden/.test(s.overflowX + s.overflowY)) continue;
@@ -133,10 +135,10 @@ export function findScript(query: string, mode: "near" | "goto" | "keep", index 
       const inner = { top: b.top + e.clientTop, left: b.left + e.clientLeft, bottom: b.top + e.clientTop + e.clientHeight, right: b.left + e.clientLeft + e.clientWidth };
       centre(inner, (dx, dy) => e.scrollBy({ left: dx, top: dy, behavior: "instant" }));
     }
-    centre({ top: 0, left: 0, bottom: root ? root.clientHeight : window.innerHeight, right: root ? root.clientWidth : window.innerWidth }, (dx, dy) => (root || window).scrollBy({ left: dx, top: dy, behavior: "instant" }));
+    centre({ top: 0, left: 0, bottom: innerHeight, right: innerWidth }, (dx, dy) => scrollBy({ left: dx, top: dy, behavior: "instant" }));
   }
   // Document positions, measured once any box above has scrolled (that moves what's in it).
-  out.ys = ranges.map((r) => Math.round(r.getBoundingClientRect().top + pageY()));
+  out.ys = ranges.map((r) => Math.round(r.getBoundingClientRect().top + scrollY));
   out.total = n;
   out.index = i;
   return out;
