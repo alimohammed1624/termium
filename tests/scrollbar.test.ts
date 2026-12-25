@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { computeLayout, leaf, splitLeaf } from "../src/layout";
-import { barCells, offsetFor, scrolls, thumb } from "../src/scrollbar";
+import { barCells, offsetFor, scrolls, thumb, topFor } from "../src/scrollbar";
 
 describe("scrollbar", () => {
   test("no bar when the page doesn't scroll", () => {
@@ -42,6 +42,9 @@ describe("scrollbar", () => {
     // A thumb that fills the track can't move: the offset stays.
     expect(offsetFor({ y: 1, view: 1520, total: 1522 }, 38, 300)).toBe(1);
     expect(offsetFor({ y: 5, view: 100, total: 400 }, 1, 8)).toBe(5);
+    // Taking hold of the thumb moves nothing, however long the page.
+    const long = { y: 100_123, view: 760, total: 200_000 };
+    expect(offsetFor(long, 38, topFor(long, 38))).toBe(100_123);
     // Round trip.
     expect(thumb({ ...m, y: offsetFor(m, 10, 42) }, 10)!.top).toBe(42);
   });

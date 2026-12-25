@@ -21,29 +21,55 @@ const segmenter = new Intl.Segmenter();
 /** C0 and C1 control characters: page-supplied text must never reach the terminal as controls. */
 const CONTROLS = /[\x00-\x1f\x7f-\x9f]/g;
 
-/** Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes. */
-export function splitPaths(s: string): string[] {
+/**
+ * Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes.
+ * A word that is a file as typed (or with only its backslashes undone) keeps
+ * its quotes. Otherwise a quote only counts where quoting starts (at a name,
+ * or next to another quote) and ends; elsewhere, as in O'Brien.txt, it is
+ * part of the name.
+ */
+export function splitPaths(s: string, isFile: (path: string) => boolean = () => false): string[] {
   const out: string[] = [];
+  const closes = (i: number) => i + 1 >= s.length || /[\s/'"\\]/.test(s[i + 1]!);
+  const lastClose: Record<string, number> = { "'": -1, '"': -1 };
+  for (let i = 0; i < s.length; i++) if (s[i]! in lastClose && closes(i)) lastClose[s[i]!] = i;
   let cur = "";
   let quote: string | null = null;
   let any = false;
+  let mayQuote = true;
   for (let i = 0; i < s.length; i++) {
     const ch = s[i]!;
     if (quote) {
-      if (ch === quote) quote = null;
+      if (ch === quote && closes(i)) quote = null;
       else cur += ch;
-    } else if (ch === "'" || ch === '"') {
+      continue;
+    }
+    if (!cur && !any && !/\s/.test(ch)) {
+      const word = /^\S+/.exec(s.slice(i))![0];
+      const escaped = /^(?:\\.|\S)+/s.exec(s.slice(i))![0];
+      const plain = escaped.replace(/\\(.)/gs, "$1");
+      const asTyped = isFile(word);
+      if (asTyped || isFile(plain)) {
+        out.push(asTyped ? word : plain);
+        i += (asTyped ? word : escaped).length - 1;
+        continue;
+      }
+    }
+    if ((ch === "'" || ch === '"') && mayQuote && lastClose[ch]! > i) {
       quote = ch;
       any = true;
     } else if (ch === "\\" && i + 1 < s.length) {
       cur += s[++i];
       any = true;
+      mayQuote = /['"]/.test(s[i]!);
     } else if (/\s/.test(ch)) {
       if (cur || any) out.push(cur);
       cur = "";
       any = false;
+      mayQuote = true;
     } else {
       cur += ch;
+      mayQuote = ch === "/";
     }
   }
   if (cur || any) out.push(cur);
@@ -99,6 +125,24 @@ export class LineEdit {
     this.cursor += clean.length;
   }
 
+  /**
+   * Inserts pasted text. If that joins the text after it into one grapheme (a
+   * joiner between two emoji), the cursor goes after it. Not so for typed
+   * text: it comes a code point at a time, and the next may belong in between.
+   */
+  paste(s: string): void {
+    this.insert(s);
+    this.cursor = this.boundaryFrom(this.cursor);
+  }
+
+  /** The first grapheme boundary at or after `i`. */
+  private boundaryFrom(i: number): number {
+    for (const { index } of segmenter.segment(this.text)) {
+      if (index >= i) return index;
+    }
+    return this.text.length;
+  }
+
   private prevBoundary(): number {
     let prev = 0;
     for (const { index } of segmenter.segment(this.text)) {
@@ -109,10 +153,7 @@ export class LineEdit {
   }
 
   private nextBoundary(): number {
-    for (const { index, segment } of segmenter.segment(this.text)) {
-      if (index >= this.cursor) return index + segment.length;
-    }
-    return this.text.length;
+    return this.boundaryFrom(this.cursor + 1);
   }
 
   private wordLeft(): number {
@@ -186,7 +227,9 @@ export class LineEdit {
     const after = this.text.slice(this.cursor);
     let shownBefore = before;
     while (width(shownBefore) > n - 1) {
-      shownBefore = shownBefore.slice(Math.max(1, Math.ceil(shownBefore.length / 8)));
+      // Scroll by whole graphemes: a cut inside one would show half a character.
+      const cut = segmenter.segment(shownBefore).containing(Math.ceil(shownBefore.length / 8) - 1)!;
+      shownBefore = shownBefore.slice(cut.index + cut.segment.length);
     }
     const cursorCol = width(shownBefore);
     const shown = truncate(shownBefore + after, n);

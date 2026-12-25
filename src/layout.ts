@@ -78,14 +78,14 @@ function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
 }
 
+/** A one-column pane gets no scrollbar (the page keeps that column). */
+const BAR_MIN_COLS = 2;
+
 /**
  * Lays the tree out in `area`. With `headers`, every pane gets a one-row
  * title bar (it doubles as the divider between stacked panes); side-by-side
  * panes are divided by a one-column separator.
  */
-/** A one-column pane gets no scrollbar (the page keeps that column). */
-const BAR_MIN_COLS = 2;
-
 export function computeLayout<T>(
   root: Node<T>,
   area: Rect,
