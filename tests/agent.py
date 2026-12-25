@@ -155,6 +155,12 @@ try:
     check("type --append adds to the field", page_value("document.getElementById('name').value") == "Ada LovelaceGrace", r.stderr)
     ctl("click", name_id); r = ctl("key", "ctrl+a", "Backspace")
     check("key presses keys (ctrl+a, Backspace)", r.returncode == 0 and page_value("document.getElementById('name').value") == "", r.stderr)
+    ctl("eval", "window.keyLog = []; document.getElementById('name').onkeydown = e => keyLog.push([e.key, e.code, e.shiftKey])")
+    r = ctl("key", "shift+1", "shift+;", "/", "+")
+    st = page_value("[document.getElementById('name').value, window.keyLog]")
+    check("key types punctuation (shifted, and a lone +) with its key codes", r.returncode == 0
+          and st == ["!:/+", [["!", "Digit1", True], [":", "Semicolon", True], ["/", "Slash", False], ["+", "Equal", False]]], (r.returncode, r.stderr, st))
+    ctl("eval", "document.getElementById('name').onkeydown = null"); ctl("type", name_id, "")
     ctl("click", later_id)
     r = ctl("wait", "selector", "#late", "--timeout", "10")
     check("wait selector waits for an element that comes later", r.returncode == 0, (r.returncode, r.stderr))

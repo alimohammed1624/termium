@@ -12,6 +12,7 @@
 import type { AgentTab, App, Page } from "./app";
 import type { DevToolsEndpoint } from "./browser";
 import type { CDP } from "./cdp";
+import { printableKey, shiftedChar } from "./input";
 import { decodePng, encodeRegion, type Raster } from "./png";
 
 /** A failure to report to the agent as is; `code` becomes the exit status. */
@@ -1176,11 +1177,11 @@ const EDIT_COMMANDS: Record<string, string> = {
   "ctrl+y": "redo",
 };
 
-/** "Enter", "ctrl+a", "Shift+Tab", "a", "ArrowDown". */
+/** "Enter", "ctrl+a", "Shift+Tab", "a", "shift+1" (types "!"), "+", "ArrowDown". */
 export function parseKey(spec: string): Key {
   const parts = spec.split("+");
-  // "ctrl++" is Ctrl and "+".
-  if (spec.endsWith("++")) parts.splice(parts.length - 2, 2, "+");
+  // "ctrl++" is Ctrl and "+"; "+" alone is that key.
+  if (spec === "+" || spec.endsWith("++")) parts.splice(parts.length - 2, 2, "+");
   const name = parts.pop() ?? "";
   let modifiers = 0;
   const mods: string[] = [];
@@ -1196,12 +1197,8 @@ export function parseKey(spec: string): Key {
     const [key, code, vk, text] = named;
     k = { key, code, vk, text: text ?? "", modifiers };
   } else if ([...name].length === 1) {
-    const shifted = !!(modifiers & 8);
-    let ch = name;
-    if (/^[a-z]$/i.test(ch)) ch = shifted ? ch.toUpperCase() : ch;
-    const upper = ch.toUpperCase();
-    const code = /^[A-Z]$/.test(upper) ? `Key${upper}` : /^[0-9]$/.test(ch) ? `Digit${ch}` : "";
-    const vk = /^[A-Z0-9]$/.test(upper) ? upper.charCodeAt(0) : 0;
+    const ch = modifiers & 8 ? shiftedChar(name) : name;
+    const { code, vk } = printableKey(ch);
     k = { key: ch, code, vk, text: ch, modifiers };
   } else {
     throw new CtlError(`unknown key "${name}" (Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home, End, PageUp, PageDown, F1-F12, or one character)`, EXIT.usage);

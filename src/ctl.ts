@@ -34,7 +34,8 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   type ID TEXT [--append] [--submit]
                                 replace a field's text (--append adds to it; --submit
                                 presses Enter after); on a <select>, choose that option
-  key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a...
+  key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a,
+                                shift+1 (types !), +...
   scroll [ID] up|down|left|right [PX]
                                 scroll the page (or the element's scroll area) by PX
                                 (default: most of a screen)
