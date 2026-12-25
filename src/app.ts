@@ -2210,7 +2210,7 @@ export class App {
     };
     const base = bg(C.panel) + fg(C.muted);
     line(1, " termium", bg(C.panel) + fg(C.accent) + BOLD);
-    line(2, " SPACES", base + "\x1b[2m");
+    line(2, " SPACES", base + fg(C.dim));
     this.spaceHits = [];
     let row = 3;
     const fits = Math.max(1, this.rows - 4);
