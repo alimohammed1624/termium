@@ -94,6 +94,13 @@ export class Menu {
     return this.enabled(i) ? i : -1;
   }
 
+  /** A scroll mark (▲ or ▼, its whole row) at a cell: which way it goes, or 0. */
+  mark(col: number, row: number): number {
+    if (!this.contains(col, row)) return 0;
+    if (row === this.rect.row) return this.offset > 0 ? -1 : 0;
+    return row === this.rect.row + this.rect.rows - 1 && this.offset + this.visible < this.entries.length ? 1 : 0;
+  }
+
   item(i: number): MenuItem | null {
     return this.enabled(i) ? (this.entries[i] as MenuItem) : null;
   }
@@ -154,7 +161,8 @@ export class Menu {
       } else if (e === "-") {
         s += style.panel + " " + style.separator + "─".repeat(inner) + style.panel + " " + RESET;
       } else {
-        const keyText = e.key ? truncate(e.key, Math.max(0, inner - 4)) : "";
+        // (Cut to a narrow screen: the label counts more than its keys.)
+        const keyText = e.key && width(e.label) + 3 + width(e.key) <= inner ? e.key : "";
         const labelRoom = Math.max(0, inner - (keyText ? width(keyText) + 2 : 0));
         const label = fit(` ${truncate(e.label, Math.max(0, labelRoom - 1))}`, labelRoom);
         const base = i === this.active && !e.disabled ? style.active : style.panel + (e.disabled ? style.disabled : "");
@@ -185,6 +193,7 @@ export class ClickAreas {
 
   /** Runs the area under (col, row); false if there is none. The newest area wins where they overlap. */
   click(col: number, row: number, button: number): boolean {
+    if (button > 2) return false; // (back/forward buttons go back and forward, wherever they're pressed)
     for (let i = this.areas.length - 1; i >= 0; i--) {
       const a = this.areas[i]!;
       if (a.row === row && col >= a.col && col < a.col + a.cols) {
@@ -225,15 +234,24 @@ export function around(r: Rect, hole: Rect): Rect[] {
 export const CONTEXT_PROBE = String.raw`(() => {
   if (window.__termiumContext) return;
   let last = null;
-  addEventListener("contextmenu", (e) => {
-    const t = e.composedPath()[0];
-    const el = t && t.nodeType === 1 ? t : t && t.parentElement;
+  const note = (e) => {
+    // (The path goes through shadow roots, which closest() stops at.)
+    const a = e.composedPath().find((n) => n.matches && n.matches("a[href], area[href]"));
+    let link = "";
+    // An SVG link's href is an object: its address is worked out here.
+    try { link = a ? (typeof a.href === "string" ? a.href : new URL(a.href.baseVal, a.baseURI).href) : ""; } catch {}
     // Once every listener has run: whether the page took the right-click for itself.
     setTimeout(() => {
-      const a = el && el.closest ? el.closest("a[href], area[href]") : null;
-      last = { at: Date.now(), prevented: e.defaultPrevented, link: a ? a.href : "", selection: String(getSelection()).length > 0 };
+      // (Nothing is copied out of a password field.)
+      const f = document.activeElement;
+      const selection = !(f && f.type === "password") && String(getSelection()).length > 0;
+      last = { at: Date.now(), prevented: e.defaultPrevented, link, selection };
     });
-  }, true);
+  };
+  const listen = () => addEventListener("contextmenu", note, true);
+  listen();
+  // document.open() takes every listener away (adding one that's there does nothing).
+  new MutationObserver(listen).observe(document, { childList: true });
   // (Kept, not taken on read: termium picks the newest since its press, and
   // a scan for an earlier click mustn't take the answer for a later one.)
   window.__termiumContext = () => last;
