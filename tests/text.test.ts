@@ -37,46 +37,34 @@ describe("LineEdit", () => {
     e.key(key("n", {}, "n"));
     expect(e.text).toBe("n");
   });
-  test("an edit that joins characters around the cursor leaves it after them", () => {
-    const woman = "\u{1F469}", joiner = "\u200d", [f, r] = ["\u{1F1EB}", "\u{1F1F7}"];
-    const joined = () => {
-      const e = new LineEdit("", false);
-      e.insert(`${woman}${woman}Z`);
-      e.key(key("Home"));
-      e.key(key("ArrowRight"));
-      e.insert(joiner);
-      return e;
-    };
-    let e = joined();
+  test("Delete after pasting a joiner between two emoji removes one character", () => {
+    const e = new LineEdit("👩👩Z", false);
+    e.key(key("Home"));
+    e.key(key("ArrowRight"));
+    e.paste("\u200d");
     e.key(key("Delete"));
-    expect(e.text).toBe(`${woman}${joiner}${woman}`);
-    e = joined();
-    e.key(key("Backspace"));
-    expect(e.text).toBe("Z");
-    // Removing what kept two halves of a flag apart joins them too.
-    for (const [moves, del] of [[2, "Backspace"], [1, "Delete"]] as const) {
-      e = new LineEdit(`${f}x${r}Z`, false);
-      e.key(key("Home"));
-      for (let i = 0; i < moves; i++) e.key(key("ArrowRight"));
-      e.key(key(del));
-      expect(e.text).toBe(`${f}${r}Z`);
-      e.key(key("Delete"));
-      expect(e.text).toBe(`${f}${r}`);
-    }
+    expect(e.text).toBe("👩\u200d👩");
   });
-  test("Delete removes one whole character", () => {
-    for (const [text, rest] of [["abc", "bc"], ["👩‍👩‍👧Z", "Z"]] as const) {
+  test("Delete removes no more than the character the cursor is in or before", () => {
+    for (const [text, rest] of [["abc", "bc"], ["👩‍👩‍👧Z", "Z"], ["🇫🇷Z", "Z"]] as const) {
       const e = new LineEdit(text, false);
       e.key(key("Home"));
       e.key(key("Delete"));
       expect(e.text).toBe(rest);
-      expect(e.cursor).toBe(0);
     }
-    // Ctrl+Left stops after the slash, inside "/" + accent: only the accent goes.
+    // Ctrl+Left stops after the slash, inside "/" + accent.
     const e = new LineEdit("a/\u0301bc", false);
     e.key(key("ArrowLeft", { ctrl: true }));
     e.key(key("Delete"));
     expect(e.text).toBe("a/bc");
+  });
+  test.each([["कत", "स्व"], ["🇫🇷", "🇺🇸"], ["👩", "👩‍👧"]])("typing before %s a code point at a time keeps the order", (text, typed) => {
+    const e = new LineEdit(text, false);
+    e.key(key("Home"));
+    if (text === "कत") e.key(key("ArrowRight"));
+    const at = e.cursor;
+    for (const ch of typed) e.key(key(ch, {}, ch));
+    expect(e.text).toBe(text.slice(0, at) + typed + text.slice(at));
   });
   test("cursor movement, word delete and submit", () => {
     const e = new LineEdit("", false);

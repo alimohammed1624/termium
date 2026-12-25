@@ -96,14 +96,20 @@ export class LineEdit {
       this.selectAll = false;
     }
     this.text = this.text.slice(0, this.cursor) + clean + this.text.slice(this.cursor);
-    this.cursor = this.boundaryFrom(this.cursor + clean.length);
+    this.cursor += clean.length;
   }
 
   /**
-   * The first grapheme boundary at or after `i`. An edit can join the text on
-   * both sides of the cursor into one grapheme (a pasted joiner between two
-   * emoji); the cursor then goes after it, never inside.
+   * Inserts pasted text. If that joins the text after it into one grapheme (a
+   * joiner between two emoji), the cursor goes after it. Not so for typed
+   * text: it comes a code point at a time, and the next may belong in between.
    */
+  paste(s: string): void {
+    this.insert(s);
+    this.cursor = this.boundaryFrom(this.cursor);
+  }
+
+  /** The first grapheme boundary at or after `i`. */
   private boundaryFrom(i: number): number {
     for (const { index } of segmenter.segment(this.text)) {
       if (index >= i) return index;
@@ -170,11 +176,10 @@ export class LineEdit {
     } else if (k === "Backspace") {
       const to = ctrl || alt ? this.wordLeft() : this.prevBoundary();
       this.text = this.text.slice(0, to) + this.text.slice(this.cursor);
-      this.cursor = this.boundaryFrom(to);
+      this.cursor = to;
     } else if (k === "Delete" || (ctrl && k === "d")) {
       const to = this.nextBoundary();
       this.text = this.text.slice(0, this.cursor) + this.text.slice(to);
-      this.cursor = this.boundaryFrom(this.cursor);
     } else if (ctrl && k === "u") {
       this.text = this.text.slice(this.cursor);
       this.cursor = 0;
