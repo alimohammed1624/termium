@@ -131,8 +131,11 @@ export function parseCtl(argv: string[]): Parsed {
       }
       case "--xy": {
         const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec(value());
-        if (!m) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
-        xy = [Number(m[1]), Number(m[2])];
+        const [x, y] = [Number(m?.[1]), Number(m?.[2])];
+        // (Not NaN, nor so large that the browser never answers the click.)
+        const ok = (n: number) => Math.abs(n) < 2 ** 31;
+        if (!ok(x) || !ok(y)) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
+        xy = [x, y];
         break;
       }
       case "--new-tab":
@@ -216,6 +219,7 @@ export function parseCtl(argv: string[]): Parsed {
       else if (pos.length) req.ref = pos.shift();
       else fail("click needs an element ID (from snapshot) or --xy X,Y");
       maxArgs(0);
+      if (flags.has("--right") && flags.has("--middle")) fail("--right and --middle can't be used together");
       req.double = flags.has("--double");
       req.button = flags.has("--right") ? "right" : flags.has("--middle") ? "middle" : "left";
       break;
