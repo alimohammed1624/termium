@@ -58,7 +58,7 @@ it) loads a new document they're stale (exit 1): take a new snapshot.
 | `text [TAB]` | the page's readable text |
 | `click ID` / `click --xy X,Y` | click an element (or a point in CSS pixels); `--double`, `--right` |
 | `type ID TEXT [--append] [--submit]` | replace a field's text; on a `<select>`, choose that option |
-| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a` |
+| `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a`, `shift+1` (types `!`), `+` |
 | `scroll [ID] up\|down\|left\|right [PX]` | scroll the page (or the area under an element) |
 | `shot [TAB] [-o FILE] [--full]` | save a PNG; prints its path (default: a temp file) |
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
