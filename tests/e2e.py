@@ -176,6 +176,13 @@ try:
     check("file chooser prompt (again)", t.wait_text("Upload file:", 5), t.line(2))
     t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "Project Notes.txt")); t.key("enter"); time.sleep(0.6)
     check("path with spaces attaches the whole name", (state() or {}).get("file") == "Project Notes.txt", state() and state().get("file"))
+    # an apostrophe is part of the name, even when a file without it exists
+    open(os.path.join(updir, "OBrien.txt"), "w").write("wrong")
+    open(os.path.join(updir, "O'Brien.txt"), "w").write("right")
+    click_el("file")
+    check("file chooser prompt (apostrophe)", t.wait_text("Upload file:", 5), t.line(2))
+    t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "O'Brien.txt")); t.key("enter"); time.sleep(0.6)
+    check("path with an apostrophe attaches that file", (state() or {}).get("file") == "O'Brien.txt", state() and state().get("file"))
     shutil.rmtree(updir, ignore_errors=True)
 
     # 6d2a. a relative path is taken relative to where termium runs, and doesn't crash the page

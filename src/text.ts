@@ -21,7 +21,10 @@ const segmenter = new Intl.Segmenter();
 /** C0 and C1 control characters: page-supplied text must never reach the terminal as controls. */
 const CONTROLS = /[\x00-\x1f\x7f-\x9f]/g;
 
-/** Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes. */
+/**
+ * Splits "a b 'c d' e\\ f" into paths, honouring quotes and backslash escapes.
+ * A quote inside a name (O'Brien.txt) or never closed is part of the name.
+ */
 export function splitPaths(s: string): string[] {
   const out: string[] = [];
   let cur = "";
@@ -32,7 +35,7 @@ export function splitPaths(s: string): string[] {
     if (quote) {
       if (ch === quote) quote = null;
       else cur += ch;
-    } else if (ch === "'" || ch === '"') {
+    } else if ((ch === "'" || ch === '"') && (!cur || any || cur.endsWith("/")) && s.includes(ch, i + 1)) {
       quote = ch;
       any = true;
     } else if (ch === "\\" && i + 1 < s.length) {

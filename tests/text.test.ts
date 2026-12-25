@@ -59,6 +59,12 @@ describe("splitPaths", () => {
   test("quotes and escapes", () => {
     expect(splitPaths(`a.txt "my file.pdf" b\\ c.png  'd e'`)).toEqual(["a.txt", "my file.pdf", "b c.png", "d e"]);
     expect(splitPaths("   ")).toEqual([]);
+    expect(splitPaths(`~/'my file.txt' 'O'\\''Brien.txt' O\\'Brien.txt "O'Brien.txt"`)).toEqual(["~/my file.txt", "O'Brien.txt", "O'Brien.txt", "O'Brien.txt"]);
+  });
+  test("quotes that are part of a name stay", () => {
+    expect(splitPaths("/x/O'Brien.txt")).toEqual(["/x/O'Brien.txt"]);
+    expect(splitPaths("O'Brien.txt D'Arcy.txt 'my file.txt'")).toEqual(["O'Brien.txt", "D'Arcy.txt", "my file.txt"]);
+    expect(splitPaths(`/x/'Twas.txt 5".txt`)).toEqual(["/x/'Twas.txt", `5".txt`]);
   });
 });
 
