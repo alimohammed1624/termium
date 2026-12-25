@@ -1546,9 +1546,11 @@ export class App {
 
   /**
    * Lets go of the mouse buttons held on a page (the terminal or the page's
-   * tab went away: their release won't come), telling the page.
+   * tab went away: their release won't come), telling the page. With
+   * `offPage` they're let go just off it, as outside a window: a drag ends,
+   * but what was pressed isn't clicked.
    */
-  private releaseMouse(): void {
+  private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
     if (this.mouseButtons && at && this.pages.has(at.page.sessionId)) {
       this.pendingMoves.delete(at.page);
@@ -1557,7 +1559,7 @@ export class App {
         if (!(buttons & bit)) continue;
         buttons &= ~bit;
         this.cdp
-          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
+          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: offPage ? -1 : at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
           .catch(() => {});
       }
     }
@@ -1617,7 +1619,7 @@ export class App {
       this.seps = tab.zoomed ? [] : seps;
     }
     // The page a button is held on isn't shown any more, so it wouldn't get the release either.
-    if (this.mouseCapture && !this.geom.has(this.mouseCapture)) this.releaseMouse();
+    if (this.mouseCapture && !this.geom.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
