@@ -71,6 +71,12 @@ describe("LineEdit", () => {
         expect(whole.some((_, i) => shown.every((c, j) => c === whole[i + j]))).toBe(true);
         expect(Bun.stringWidth(v.text)).toBeLessThanOrEqual(n);
         expect(v.cursorCol).toBeLessThan(n);
+        // What is left of the cursor is the end of what comes before it.
+        const before = whole.slice(0, at);
+        while (Bun.stringWidth(before.join("")) > v.cursorCol) before.shift();
+        expect(Bun.stringWidth(before.join(""))).toBe(v.cursorCol);
+        expect(v.text.startsWith(before.join(""))).toBe(true);
+        if (n >= 20) expect(before.length > 0).toBe(at > 0);
       }
       e.key(key("ArrowLeft"));
     }
