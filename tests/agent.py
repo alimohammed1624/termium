@@ -61,8 +61,11 @@ def ctl_json(*args, session="watch"):
 def ext(*args):
     return run(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), *args], 60)
 
-def page_value(expr, session="watch"):
-    return ctl_json("eval", expr, session=session).get("value")
+def page_value(expr, session="watch", tab=None):
+    return ctl_json("eval", expr, *([str(tab)] if tab else []), session=session).get("value")
+
+def tab_of(part, session="watch"):
+    return next((t["id"] for t in ctl_json("tabs", session=session) if part in t["url"]), None)
 
 def server_pid(session):
     try:
@@ -511,6 +514,36 @@ try:
         if "extbusy" in t["url"]:
             ctl("close", str(t["id"]), "--force")
 
+    # --- a popup another client opens from the person's page: behind while they edit the address, in front when they're idle
+    here = next(t for t in ctl_json("tabs") if t["active"])
+    def client_popup(q):
+        ext("popup", f"http://127.0.0.1:{port}", here["url"], f"{BASE}/page.html?{q}=1")
+        wait_until(lambda: any(q in t["url"] for t in ctl_json("tabs")), 8)
+        return [(t["url"].split("?")[-1], t["active"]) for t in ctl_json("tabs") if q in t["url"]]
+    h.key("ctrl+l"); h.key("ctrl+a"); h.type("popup draft"); time.sleep(0.3)
+    popped = client_popup("popbusy")
+    check("a popup another client opens from the person's page while they edit the address: in the background, their draft intact",
+          popped == [("popbusy=1", False)] and "popup draft" in h.line(2), (popped, h.line(2)))
+    h.key("escape"); time.sleep(1.6)
+    popped = client_popup("popidle")
+    check("...and in front when they aren't", popped == [("popidle=1", True)], popped)
+    # The person's own click opens in front even with a prompt of termium's up (an upload path here), which a click leaves open.
+    ctl("select", str(here["id"])); time.sleep(0.5)
+    ctl("eval", "document.body.insertAdjacentHTML('afterbegin', '<div id=ownpop style=\"position:fixed;z-index:99;inset:0\"><input id=ownfile type=file><a id=ownlink target=_blank href=\"page.html?popown=1\">own</a></div>'); 1")
+    def click_on(id_):
+        x, y, w, ht = ctl_json("eval", f"(() => {{ const r = document.getElementById('{id_}').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2, innerWidth, innerHeight]; }})()")["value"]
+        h.click(h.cols * h.cell_w - w + int(x), h.rows * h.cell_h - ht + int(y))
+    click_on("ownfile"); asked = h.wait_text("Upload file:", 5); time.sleep(1.6)
+    click_on("ownlink"); wait_until(lambda: any("popown" in t["url"] for t in ctl_json("tabs")), 8)
+    popped = [t["active"] for t in ctl_json("tabs") if "popown" in t["url"]]
+    check("the person's own click on a link opens in front, even with an upload prompt open", asked and popped == [True], (asked, popped))
+    ctl("eval", "document.getElementById('ownpop').remove(); 1", str(here["id"]))
+    for t in ctl_json("tabs"):
+        if any(q in t["url"] for q in ("popbusy", "popidle", "popown")):
+            ctl("close", str(t["id"]), "--force")
+    check("...and the upload prompt is there again once that tab is closed", h.wait_text("Upload file:", 5), h.line(2))
+    h.key("escape"); time.sleep(1.6)
+
     # --- a background tab that was shown keeps its size after another client's override on it goes away
     hid = ctl_json("open", f"{BASE}/page.html?hid=1", "--new-tab", "--background").get("id")
     ctl("select", str(hid)); time.sleep(1.5); ctl("select", str(first)); time.sleep(1)
@@ -686,6 +719,39 @@ try:
     check("ls shows it detached", re.search(r"^bg\s+\d+\s+detached", r.stdout, re.M), r.stdout)
     time.sleep(31)
     check("it isn't ended for want of a terminal", server_pid("bg") is not None)
+    # --scale applies from the start, not once a terminal has attached; and another DevTools client leaves it as it was.
+    cli("start", "-s", "scaled", "--incognito", "--scale", "2", f"{BASE}/agent.html")
+    shape = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", session="scaled")
+    check("start --scale: pages have that pixel ratio without a terminal", shape() == [1280, 800, 2], shape())
+    ctl("open", f"{BASE}/agent.html?second", "--new-tab", session="scaled")
+    check("...new tabs too", shape() == [1280, 800, 2], shape())
+    scaled_url = json.loads(cli("devtools", "scaled", "--json").stdout or "{}").get("browserURL", "")
+    held = ext("viewport", scaled_url, "second", "800", "600", "1.5")
+    check("...and again once another DevTools client's own size is gone", held.stdout.strip() == "[800,600]"
+          and wait_until(lambda: shape() == [1280, 800, 2], 10), (held.stdout, held.stderr, shape()))
+    # (Its first size is larger than the browser's own window, then smaller; termium looks 0.15 s after a change.)
+    for first, wait in ((("800", "600"), "100"), (("640", "480"), "180")):
+        holder = subprocess.Popen(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "viewport", scaled_url, "second", *first, "3", "1280", "800", wait],
+                                  stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline(); time.sleep(0.7)
+        kept = [shape() for _ in range(5)]
+        check(f"...while a connected client keeps its own pixel ratio at that very size (from {'x'.join(first)})",
+              holder.poll() is None and all(k == [1280, 800, 1] for k in kept), (holder.poll(), kept))
+        holder.wait(20)
+        check("...until it's gone", wait_until(lambda: shape() == [1280, 800, 2], 10), shape())
+    # A page that says its pixel ratio is something else is put right once, not over and over.
+    page_value("(() => { Object.defineProperty(window, 'devicePixelRatio', { get: () => 1 }); window.resizes = 0; addEventListener('resize', () => resizes++); })()",
+               session="scaled")
+    ext("viewport", scaled_url, "second", "800", "600", "0.5"); time.sleep(3)
+    resizes = page_value("resizes", session="scaled"); time.sleep(3)
+    check("...and a page that fakes its pixel ratio isn't resized over and over", resizes and page_value("resizes", session="scaled") == resizes,
+          (resizes, page_value("resizes", session="scaled")))
+    # On a tab behind another in the browser's window, sizes take longer to land.
+    ext("create", scaled_url, f"{BASE}/agent.html?behind"); ext("create", scaled_url, f"{BASE}/agent.html?front"); time.sleep(1)
+    behind = lambda: page_value("[innerWidth, innerHeight, devicePixelRatio]", "scaled", tab_of("behind", "scaled"))
+    ext("viewport", scaled_url, "behind", "800", "600", "2.5")
+    check("...and on a tab behind another it comes back too", wait_until(lambda: behind() == [1280, 800, 2], 10), behind())
+    cli("kill", "-s", "scaled")
     # Typed and pasted text never reaches the debug log (TERMIUM_DEBUG traces DevTools traffic).
     dbg = Term(["bun", main, "-s", "dbg", "--incognito", f"{BASE}/agent.html"], cwd=ROOT, env=dict(ENV, TERMIUM_DEBUG="1"))
     dbg.wait_text("Agent fixture", 30); dbg.wait_idle(0.8, 10)

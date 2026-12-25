@@ -325,8 +325,9 @@ export class InputParser {
       }
       // String sequences are only replies to our queries (kitty graphics
       // replies are APC "ESC _ G"); otherwise a legacy Alt+_ / Alt+] / Alt+P
-      // must stay a key rather than swallow all input after it.
-      if ((n === "_" && (this.expectApc || buf[i + 2] === "G" && this.kittyActive)) || ((n === "]" || n === "P") && this.kittyActive)) {
+      // must stay a key rather than swallow all input after it. ("Gi=" is
+      // always a reply: one that took long to come isn't typed text.)
+      if ((n === "_" && (this.expectApc || buf[i + 2] === "G" && this.kittyActive || buf.startsWith("Gi=", i + 2))) || ((n === "]" || n === "P") && this.kittyActive)) {
         // String sequence terminated by ST (ESC \) or BEL.
         let end = -1;
         let termLen = 0;
