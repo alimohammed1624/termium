@@ -670,6 +670,8 @@ export class App {
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
   private lastKeyAt = 0;
+  /** The page that press or click went to; null if termium itself took it (address bar, a prompt, help). */
+  private lastInputPage: Page | null = null;
 
   /** A page address is termium's own placeholder for a blank page (not a real #termium-... fragment). */
   isPlaceholder(url: string): boolean {
@@ -940,12 +942,13 @@ export class App {
       const middle = Date.now() - this.lastMiddlePress < 1500;
       if (middle) this.lastMiddlePress = 0; // one middle click, one background tab
       // A popup from a page you aren't looking at doesn't take focus either.
-      // A page another DevTools client opens (no opener in termium) waits in the
-      // background while the person is busy (editing the address, a prompt or
-      // help, or typing a moment ago): their draft and keys stay where they are.
-      // Popups and links from pages keep opening in front, as ever (the
-      // person's own clicks and keys open those).
-      const background = middle || (!!opener && opener !== this.focused) || (!opener && this.humanBusy());
+      // A page another DevTools client opens waits in the background while the
+      // person is busy (editing the address, a prompt or help, or typing a
+      // moment ago): their draft and keys stay where they are. Popups and links
+      // from the page they're on open in front if they just clicked or typed in
+      // it (that's what opens those), or have nothing open to lose.
+      const theirs = !!opener && opener === this.lastInputPage && Date.now() - this.lastKeyAt < 1500;
+      const background = middle || (opener ? opener !== this.focused || (this.humanEditing() && !theirs) : this.humanBusy());
       placement = { kind: "tab", space, index, editUrl: false, background };
     }
 
@@ -1598,24 +1601,35 @@ export class App {
     for (const { page, ev } of this.syntheticDown.values()) {
       if (this.pages.has(page.sessionId)) this.domKey(page, { ...ev, event: "release" }, "keyup");
     }
+    this.releaseMouse();
+    this.drag = null;
+    this.hoverPage = null;
+    this.pageKeysDown.clear();
+    this.syntheticDown.clear();
+  }
+
+  /**
+   * Lets go of the mouse buttons held on a page (the terminal or the page's
+   * tab went away: their release won't come), telling the page. With
+   * `offPage` they're let go well off it, as outside a window: a drag ends,
+   * but a button or link pressed isn't clicked (unless it captures the pointer).
+   */
+  private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
     if (this.mouseButtons && at && this.pages.has(at.page.sessionId)) {
+      this.pendingMoves.delete(at.page);
       let buttons = this.mouseButtons;
       for (const [bit, name] of [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]] as const) {
         if (!(buttons & bit)) continue;
         buttons &= ~bit;
         this.cdp
-          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
+          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: offPage ? -100_000 : at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
           .catch(() => {});
       }
     }
     this.mousePressedAt = null;
     this.mouseCapture = null;
     this.mouseButtons = 0;
-    this.drag = null;
-    this.hoverPage = null;
-    this.pageKeysDown.clear();
-    this.syntheticDown.clear();
   }
 
   /** Drops input queued (before the app was ready) by a terminal that's gone. */
@@ -1671,6 +1685,8 @@ export class App {
       }
       this.seps = tab.zoomed ? [] : seps;
     }
+    // The page a button is held on isn't shown any more, so it wouldn't get the release either.
+    if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
@@ -3129,7 +3145,10 @@ export class App {
       return;
     }
     // The person's input (keys, pastes, clicks): for a moment after, agents and other clients wait (see humanBusy).
-    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) this.lastKeyAt = Date.now();
+    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) {
+      this.lastKeyAt = Date.now();
+      this.lastInputPage = null; // (until it reaches one)
+    }
     if (!this.ready || this.holds.size > 0) {
       this.early.push(ev);
       return;
@@ -3214,6 +3233,7 @@ export class App {
     const page = this.focused;
     if (!page) return;
     if (BROWSER_RESERVED.has(combo)) return;
+    this.lastInputPage = page;
     if (BROWSER_SHORTCUTS.has(combo)) {
       this.domKey(page, ev, "keydown");
       this.syntheticDown.set(ev.code || ev.key, { page, ev });
@@ -3496,7 +3516,7 @@ export class App {
   }
 
   private syntheticDown = new Map<string, { page: Page; ev: KeyEvent }>();
-  /** Where the mouse buttons now down were pressed (to release them if the terminal goes). */
+  /** The page the mouse buttons now down were pressed on, and where the pointer last was on it (see releaseMouse). */
   private mousePressedAt: { page: Page; x: number; y: number } | null = null;
 
   /**
@@ -3905,7 +3925,9 @@ export class App {
       return true;
     }
     if (ev.button === 7 || ev.button === 8) {
-      const page = this.focused;
+      // The pane under the pointer (its header too), as for clicks and the wheel.
+      const over = [...this.geom.values()].find((p) => inRect(p.rect, col, row));
+      const page = over?.item ?? this.focused;
       if (page) void this.history(page, ev.button === 7 ? -1 : 1);
       return true;
     }
@@ -4319,6 +4341,7 @@ export class App {
       return;
     }
     if (ev.action === "move") {
+      if (this.mousePressedAt?.page === page) Object.assign(this.mousePressedAt, { x, y });
       const button = this.mouseButtons & 1 ? "left" : this.mouseButtons & 2 ? "right" : this.mouseButtons & 4 ? "middle" : "none";
       this.queueMove(page, () => send({ type: "mouseMoved", x, y, button, buttons: this.mouseButtons, modifiers }));
       // Moving from one page onto another (or onto termium's own UI, below)
@@ -4329,6 +4352,8 @@ export class App {
     }
     const name = names[ev.button] ?? "none";
     if (name === "none" || !name) return;
+    // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
+    if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
     // A press or release supersedes motion still waiting to be sent.
     this.pendingMoves.delete(page);
     if (ev.action === "press") {
@@ -4352,13 +4377,13 @@ export class App {
       Object.assign(lc, { time: now, x: px, y: py, button: ev.button });
       this.mouseButtons |= bits[ev.button] ?? 0;
       this.mouseCapture = page;
+      this.lastInputPage = page;
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {
-      // A release whose press went elsewhere (it chose from a menu, or closed one) isn't the page's.
-      if (!(this.mouseButtons & (bits[ev.button] ?? 0))) return;
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
+      if (page === this.lastInputPage) this.lastKeyAt = Date.now(); // a click acts as it's let go
       const sent = send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
       if (ev.button === 2) void this.pageMenu(page, sent, Math.floor(px / this.cellW) + 1, Math.floor(py / this.cellH) + 1);
     }
