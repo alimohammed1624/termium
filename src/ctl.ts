@@ -131,7 +131,9 @@ export function parseCtl(argv: string[]): Parsed {
       case "--xy": {
         const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec(value());
         const [x, y] = [Number(m?.[1]), Number(m?.[2])];
-        if (!Number.isFinite(x) || !Number.isFinite(y)) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
+        // (Not NaN, nor so large that the browser never answers the click.)
+        const ok = (n: number) => Math.abs(n) < 2 ** 31;
+        if (!ok(x) || !ok(y)) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
         xy = [x, y];
         break;
       }

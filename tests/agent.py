@@ -612,9 +612,9 @@ try:
     ctl("eval", "window.presses = []; document.onmousedown = e => presses.push(e.button)")
     r = ctl("click", "--xy", "10,10", "--right", "--middle")
     check("click --right --middle: exit 2, naming both", r.returncode == 2 and "--right and --middle" in r.stderr, (r.returncode, r.stderr))
-    bad = {v: ctl("click", "--xy", v) for v in ("1..2,10", "10,1.2.3", ".,10", "9" * 400 + ",10", "abc,10", "10")}
+    bad = {v: ctl("click", "--xy", v) for v in ("1..2,10", "10,1.2.3", ".,10", "9" * 400 + ",10", "9" * 40 + ",10", "abc,10", "10")}
     check("click --xy with a malformed number: exit 2 with the --xy message",
-          all(r.returncode == 2 and "--xy takes X,Y" in r.stderr for r in bad.values()), [(v[:10], r.returncode, r.stderr) for v, r in bad.items()])
+          all(r.returncode == 2 and "--xy takes X,Y" in r.stderr for r in bad.values()), [(v[:10], len(v), r.returncode, r.stderr) for v, r in bad.items()])
     r = ctl("click", "--xy", "10.5,10.", "--middle")
     st = page_value("presses")
     check("...none of them reached the page; a good --xy with one button does", r.returncode == 0 and st == [1], (r.returncode, r.stderr, st))
