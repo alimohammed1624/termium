@@ -532,8 +532,7 @@ try:
     for t in ctl_json("tabs"):
         if any(q in t["url"] for q in ("popbusy", "popidle", "popown")):
             ctl("close", str(t["id"]), "--force")
-    time.sleep(1.6); ctl("select", str(here["id"])); time.sleep(0.5)
-    check("...and the upload prompt is there again when they come back", h.wait_text("Upload file:", 5), h.line(2))
+    check("...and the upload prompt is there again once that tab is closed", h.wait_text("Upload file:", 5), h.line(2))
     h.key("escape"); time.sleep(1.6)
 
     # --- a background tab that was shown keeps its size after another client's override on it goes away
