@@ -353,6 +353,7 @@ class Agent {
       await this.personFree(page, timeoutMs, "not navigated");
       this.step("not navigated");
       page = this.app.currentPage(page); // (replaced while waiting for the person: that one goes)
+      if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
       const going = await this.app.agentNavigate(page, url);
       if (!going) throw new CtlError(`tab ${page.num} crashed, and couldn't be replaced`);
       page = going;

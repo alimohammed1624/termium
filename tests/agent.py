@@ -772,16 +772,29 @@ try:
     time.sleep(max(0, t0 + 11 - time.time())); bp.key("ctrl+b"); bp.key("question")
     opener = subprocess.Popen(["bun", main, "ctl", "-s", "blank", "open", f"{BASE}/page.html?wanted", "--timeout", "45", "--json"], cwd=ROOT,
                               env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    waiting = opener.poll() is None and ctl_json("tabs", session="blank")[0]["id"] == old
     replaced = wait_until(lambda: ctl_json("tabs", session="blank")[0]["id"] != old, 30)
     time.sleep(2)
     during = (opener.poll(), [t["url"] for t in ctl_json("tabs", session="blank")])
     check("open on a hung tab that's replaced while the person reads help: goes on waiting for them",
-          replaced and during == (None, [f"{BASE}/page.html?earlier"]), (replaced, during))
+          waiting and replaced and during == (None, [f"{BASE}/page.html?earlier"]), (waiting, replaced, during))
     bp.key("escape")
     out, err = opener.communicate(timeout=60)
     new = json.loads(out or "{}")
     check("...then goes to its own address, not the earlier one", opener.returncode == 0 and new.get("id") not in (None, old)
           and new.get("url", "").endswith("?wanted") and [t["url"] for t in ctl_json("tabs", session="blank")] == [new["url"]], (old, opener.returncode, out, err))
+    # The person closes the crashed tab an open waits for: said so, and it doesn't come back.
+    ctl("open", f"{BASE}/page.html?second", "--new-tab", session="blank")
+    ext("crash", blank_url, "?second"); time.sleep(0.5)
+    bp.key("ctrl+b"); bp.key("question"); time.sleep(0.5)
+    opener = subprocess.Popen(["bun", main, "ctl", "-s", "blank", "open", f"{BASE}/page.html?reopened", "--timeout", "20"], cwd=ROOT,
+                              env=dict(os.environ, **ENV), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    time.sleep(1); bp.key("escape"); bp.key("ctrl+w")
+    out, err = opener.communicate(timeout=60)
+    left = [t["url"] for t in ctl_json("tabs", session="blank")]
+    check("open on a crashed tab the person closes meanwhile: exit 1, not reopened",
+          opener.returncode == 1 and "closed" in err and left == [new["url"]], (opener.returncode, out, err, left))
     bp.close()
     cli("kill", "blank")
     # ctl while a session is still starting (reopening a restart snapshot without a terminal): it waits, never "couldn't start".
