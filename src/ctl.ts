@@ -24,7 +24,8 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   tabs                          list tabs: id, title, address, space, tab, pane; * = focused
   open URL [--new-tab] [--background] [--no-wait]
                                 go to URL in the focused tab (or --tab N), or in a new tab;
-                                waits for it to load
+                                waits for it to load (--no-wait: returns once it's on its
+                                way, whether or not it will load)
   select TAB                    show that tab in the terminal and focus it
   close [TAB] [--force]         close a tab (--force: even if it asks "Leave this page?")
   snapshot [TAB]                the page's accessibility tree as text, with element ids

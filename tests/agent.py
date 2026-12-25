@@ -728,6 +728,15 @@ try:
     check("detached: another client's viewport, once let go, gives way to 1280x800 again",
           json.loads(r.stdout or "[]") == [500, 400] and wait_until(lambda: page_value("[innerWidth, innerHeight]", session="bg") == [1280, 800], 10),
           (r.stdout, page_value("[innerWidth, innerHeight]", session="bg")))
+    # open --no-wait asks nothing of a page: a busy one doesn't hold it up.
+    ctl("eval", "setTimeout(() => { const e = Date.now() + 6000; while (Date.now() < e); }, 0)", session="bg")
+    t0 = time.time()
+    r = ctl("open", f"{BASE}/page.html?no-wait", "--no-wait", "--json", session="bg")
+    took = time.time() - t0
+    check(f"open --no-wait while the page's script is busy: returns at once with the address ({took:.1f}s)", r.returncode == 0 and took < 3
+          and json.loads(r.stdout or "{}").get("url") == f"{BASE}/page.html?no-wait", (r.returncode, r.stdout, r.stderr))
+    r = ctl("wait", "url", "?no-wait", "--timeout", "30", session="bg")
+    check("...and the page gets there", r.returncode == 0, (r.returncode, r.stderr))
     r = cli("kill", "bg")
     check("kill ends it", r.returncode == 0 and server_pid("bg") is None, (r.returncode, r.stderr))
     # kill takes a session's restart snapshot with it (running or not).

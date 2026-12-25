@@ -362,6 +362,8 @@ class Agent {
       this.note(`tab ${page.num} shows a ${page.dialog.type} dialog`);
       return { ...t, dialog: { type: page.dialog.type, message: page.dialog.message } };
     }
+    // Not waiting: the page, which may be busy for long, isn't asked anything.
+    if (req.wait === false) return { ...t, url };
     if (/^chrome-error:/.test(await this.evalValue(page, "location.href").catch(() => ""))) {
       throw new CtlError(`tab ${page.num}: couldn't load ${url} (${t.title || "error page"})`);
     }

@@ -52,7 +52,7 @@ it) loads a new document they're stale (exit 1): take a new snapshot.
 | Command | Does |
 | --- | --- |
 | `tabs [--json]` | list tabs: id, title, url, space, tab, pane; `*` = focused |
-| `open URL [--new-tab] [--background] [--no-wait]` | navigate the focused tab (or `--tab N`), or open a new tab; waits for the load |
+| `open URL [--new-tab] [--background] [--no-wait]` | navigate the focused tab (or `--tab N`), or open a new tab; waits for the load (`--no-wait`: returns once it's on its way, whether or not it will load) |
 | `select TAB` / `close [TAB] [--force]` | show and focus a tab / close it |
 | `snapshot [TAB]` | accessibility tree as text, with element ids |
 | `text [TAB]` | the page's readable text |
