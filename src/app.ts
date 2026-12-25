@@ -3962,8 +3962,9 @@ export class App {
     if (name === "none" || !name) return;
     // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
     if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
-    // A press or release supersedes motion still waiting to be sent.
-    this.pendingMoves.delete(page);
+    // A press or release supersedes motion still waiting to be sent (but not where its scrollbar was dragged).
+    if (this.barDrag?.page === page) this.flushMove(page);
+    else this.pendingMoves.delete(page);
     if (ev.action === "press") {
       const now = Date.now();
       if (ev.button === 1 || (ev.button === 0 && ev.mods.ctrl)) {

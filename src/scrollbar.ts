@@ -97,8 +97,10 @@ export function offsetFor(m: ScrollMetrics, rows: number, top: number): number {
  * the body when the root leaves it to the body), as the wheel does nothing then.
  */
 export function scrollScript(how: "to" | "by" | "pages", n: number): string {
-  // Read from the element: a page can have its own scrollY or innerHeight.
-  const top = how === "to" ? `${n}` : how === "by" ? `e.scrollTop + ${n}` : `e.scrollTop + ${n} * e.clientHeight * 0.875`;
+  // Read from the element: a page can have its own scrollY or innerHeight. A
+  // page without a doctype may have none (html and body both with an overflow).
+  const y = "(e ? e.scrollTop : window.scrollY)";
+  const top = how === "to" ? `${n}` : how === "by" ? `${y} + ${n}` : `${y} + ${n} * (e ? e.clientHeight : window.innerHeight) * 0.875`;
   return `(() => {
   const root = document.documentElement;
   const body = document.body;
@@ -108,8 +110,8 @@ export function scrollScript(how: "to" | "by" | "pages", n: number): string {
   const contained = (e) => !!e && /layout|paint|content|strict/.test(getComputedStyle(e).contain);
   const v = of(root) === "visible" && !contained(root) && !contained(body) ? of(body) : of(root);
   if (v === "hidden" || v === "clip") return;
-  const e = document.scrollingElement || root;
-  e.scrollTo({ top: ${top}, behavior: "instant" });
+  const e = document.scrollingElement;
+  (e || window).scrollTo({ top: ${top}, behavior: "instant" });
 })()`;
 }
 

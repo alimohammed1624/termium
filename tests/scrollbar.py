@@ -191,6 +191,18 @@ try:
     page_value("(location.reload(), 1)")
     t.wait_for(lambda: page_value("document.title") == "tall page", 15); t.wait_idle(1.0, 10)
 
+    # ...or when another button is clicked on the page before the thumb is let go
+    page_value("(window.addEventListener('scroll', () => { const t = Date.now(); while (Date.now() - t < 400); }), scrollTo(0, 0), 1)"); time.sleep(1.5)
+    t.wait_for(lambda: thumb_rows()[:1] == [TOP], 3)
+    t.mouse(x, thumb_y(), 0, "press")
+    for py in range(thumb_y(), ROWS * CH, 20):
+        t.mouse(x, py, 0, "drag"); time.sleep(0.01)
+    t.mouse(x, ROWS * CH - 5, 0, "drag")
+    t.mouse(600, 400, 2, "press"); t.mouse(600, 400, 2, "release"); t.mouse(x, ROWS * CH - 5, 0, "release")
+    check("...also when another button is clicked during it", t.wait_for(lambda: abs((scroll_y() or 0) - max_y) <= 3, 10), (scroll_y(), max_y))
+    page_value("(location.reload(), 1)")
+    t.wait_for(lambda: page_value("document.title") == "tall page", 15); t.wait_idle(1.0, 10)
+
     # another button used on the page while the thumb is held is the page's
     page_value("(scrollTo(0, 0), window.ups = [], addEventListener('mouseup', (e) => ups.push(e.button)), 1)"); time.sleep(0.5)
     t.mouse(x, thumb_y(), 0, "press")
@@ -233,6 +245,21 @@ try:
     t.click(x, (BOTTOM - 1) * CH + 10)
     check("a contained body's overflow doesn't lock the bar", t.wait_for(lambda: (scroll_y() or 0) > 300, 5), scroll_y())
     page_value("(document.body.style.overflow = '', document.body.style.contain = '', 1)")
+
+    # a page without a doctype whose html and body both have an overflow (no document.scrollingElement)
+    t.key("ctrl+l"); t.type(f"{BASE}/quirks.html"); t.key("enter")
+    qy = lambda: page_value("scrollY", "quirks.html") or 0
+    check("quirks page loads", t.wait_for(lambda: page_value("document.title + document.scrollingElement", "quirks.html") == "quirks pagenull", 15))
+    t.wait_for(lambda: thumb_rows()[:1] == [TOP], 5)
+    t.click(x, (BOTTOM - 1) * CH + 10)
+    check("track clicks work without a scrolling element", t.wait_for(lambda: abs(qy() - step) <= 3, 5), (qy(), step))
+    t.scroll(x, 300, down=True, n=2)
+    check("...the wheel over the bar too", t.wait_for(lambda: abs(qy() - step - 120) <= 3, 5), (qy(), step + 120))
+    t.wait_idle(0.5, 5)
+    t.mouse(x, thumb_y(), 0, "press"); t.mouse(x, ROWS * CH - 5, 0, "drag"); t.mouse(x, ROWS * CH - 5, 0, "release")
+    check("...and drags", t.wait_for(lambda: qy() > 4000, 5), qy())
+    t.key("ctrl+l"); t.type(f"{BASE}/tall.html"); t.key("enter")
+    t.wait_for(lambda: page_value("document.title") == "tall page", 15); t.wait_idle(1.0, 10)
 
     # the page stops scrolling (its content shrinks): the thumb goes away
     page_value("(document.body.innerHTML = '<p>short</p>', 1)")
