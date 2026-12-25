@@ -519,7 +519,7 @@ try:
     t.key("ctrl+b"); t.key("minus")
     check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
     t.key("escape"); time.sleep(0.3); t.key("ctrl+l")
-    check("the address bar is open", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 5))
+    check("the address bar is open", t.wait_for(lambda: "Go to an address" in t.text(), 5))
     t.key("ctrl+w"); time.sleep(1.0)
     left = [p["url"] for p in pages("1")]
     check("ctrl+w in the address bar closes only the focused pane of a split", len(left) == 4 and "⊞3" in t.line(1)

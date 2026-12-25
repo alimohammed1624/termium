@@ -1574,6 +1574,8 @@ export class App {
       if (this.pages.has(page.sessionId)) this.domKey(page, { ...ev, event: "release" }, "keyup");
     }
     this.releaseMouse();
+    this.paletteHeld.clear();
+    this.enterHeld = false;
     this.drag = null;
     this.hoverPage = null;
     this.pageKeysDown.clear();
@@ -1600,8 +1602,6 @@ export class App {
       }
     }
     this.mousePressedAt = null;
-    this.paletteHeld.clear();
-    this.enterHeld = false;
     this.mouseCapture = null;
     this.mouseButtons = 0;
   }
