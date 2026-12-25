@@ -726,12 +726,21 @@ export async function runClient(o: ClientOptions): Promise<void> {
     const id = newFlowId();
     let arrived = false;
     const reply = new Promise<void>((r) => flowWaits.set(id, () => ((arrived = true), r())));
+    parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
     for (const ms of [250, 500, 1000, 2000]) {
       out(throughTmux(copy + flowQuery(id)));
       await Promise.race([reply, Bun.sleep(ms)]);
       if (arrived) break;
+      checkPane();
+      if (!paneActive) {
+        // Answers now go to another pane: no more questions, just the copy once more.
+        out(throughTmux(copy));
+        arrived = true;
+        break;
+      }
     }
     flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
     if (!arrived) failed("tmux didn't pass it on");
   };
   /** tmux answers again: send the pictures once more, and see whether files work now. */
