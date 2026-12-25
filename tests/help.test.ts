@@ -7,9 +7,12 @@ const KEYS: [string, string][] = [
   ["", ""],
   ["Ctrl+B then…", ""],
   ["h j k l", "focus pane left/down/up/right"],
+  ["v / -", "split right / down"],
   ["d", "detach (termium attach resumes)"],
 ];
 const words = (lines: [string, string][]) => lines.flat().join(" ").split(/\s+/).filter(Boolean).sort();
+/** Every character but spaces (a word longer than its column is broken). */
+const letters = (lines: [string, string][]) => [...lines.flat().join("").replaceAll(" ", "")].sort().join("");
 
 test("the key reference is one row an entry where descriptions fit", () => {
   expect(helpLines(KEYS, 56, 40)).toEqual({ keyW: 21, lines: KEYS });
@@ -28,13 +31,13 @@ test("narrower, it wraps to the width without losing a word", () => {
 });
 
 test("with too few rows for all of it, it wraps what it can and cuts no key", () => {
-  for (let w = 55; w >= 28; w--) {
+  for (let w = 55; w >= 12; w--) {
     let cut = Infinity;
-    for (let rows = KEYS.length; rows <= 12; rows++) {
+    for (let rows = KEYS.length; rows <= 30; rows++) {
       const { keyW, lines } = helpLines(KEYS, w, rows);
       expect(lines.length).toBeLessThanOrEqual(rows);
       for (const [key, desc] of lines) if (desc) expect(width(key)).toBeLessThanOrEqual(keyW);
-      expect(words(lines)).toEqual(words(KEYS));
+      expect(letters(lines)).toEqual(letters(KEYS));
       const now = lines.filter(([, desc]) => width(desc) > w - 4 - keyW).length;
       expect(now).toBeLessThanOrEqual(cut); // more rows never cut more
       cut = now;

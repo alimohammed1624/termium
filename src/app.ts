@@ -4069,9 +4069,10 @@ export { DEFAULT_SEARCH };
 /**
  * The rows of a key reference `w` columns wide: "  key  description". If a
  * description doesn't fit, keys and descriptions wrap, with the key column
- * as wide as leaves the fewest cut (then takes the fewest rows). `rows` is
- * how many there are: with too few to wrap everything, the descriptions
- * left over stay on one row, cut where drawn, so that no key is pushed out.
+ * as wide as leaves the fewest cut (then breaks no word, then takes the
+ * fewest rows). `rows` is how many there are: with too few to wrap
+ * everything, the descriptions left over stay on one row, cut where drawn,
+ * so that no key is pushed out.
  */
 export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
   const widest = (texts: string[]) => Math.max(...texts.map(width));
@@ -4082,32 +4083,31 @@ export function helpLines(entries: [string, string][], w: number, rows: number):
   const keyW = widest(entries.map(([k]) => k));
   let best = { keyW, lines: entries };
   if (keyW + widest(descs) + 4 <= w) return best;
-  let fewest = [Infinity, Infinity];
-  const minKey = widest(words(keys));
-  for (let k = Math.min(keyW, Math.max(minKey, w - 4 - widest(words(descs)))); k >= minKey && k + 4 < w; k--) {
+  let fewest = [Infinity, 0, 0];
+  for (let k = Math.min(keyW, w - 5); k >= widest(words(keys)); k--) {
     const wrapped = entries.map(([key, desc]): [string, string][] => {
       if (!desc) return [[key, ""]];
       const left = wrapWords(key, k);
       const right = wrapWords(desc, w - 4 - k);
       return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
     });
-    // Spare rows go to the keys that wrap (a key is never cut), then to descriptions in order.
+    // Spare rows go to the keys that wrap (a key is never cut), then to the descriptions that need the fewest.
     let spare = rows - entries.length;
     const whole = new Set<number>();
-    for (const keyWraps of [true, false]) {
-      entries.forEach(([key, desc], i) => {
-        if ((!!desc && width(key) > k) !== keyWraps) return;
-        const extra = wrapped[i]!.length - 1;
-        if (extra && extra > spare) return;
-        spare -= extra;
-        whole.add(i);
-      });
+    const keyWraps = (i: number) => !!entries[i]![1] && width(entries[i]![0]) > k;
+    const order = [...entries.keys()].sort((a, b) => Number(keyWraps(b)) - Number(keyWraps(a)) || wrapped[a]!.length - wrapped[b]!.length);
+    for (const i of order) {
+      const extra = wrapped[i]!.length - 1;
+      if (extra && extra > spare) continue;
+      spare -= extra;
+      whole.add(i);
     }
-    if (entries.some(([key, desc], i) => desc && width(key) > k && !whole.has(i))) continue;
+    if (order.some((i) => keyWraps(i) && !whole.has(i))) continue;
     const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
-    const cut = entries.length - whole.size;
-    if (cut < fewest[0]! || (cut === fewest[0] && lines.length < fewest[1]!)) {
-      fewest = [cut, lines.length];
+    const score = [entries.length - whole.size, w - 4 - k < widest(words(descs)) ? 1 : 0, lines.length];
+    const differs = score.findIndex((n, i) => n !== fewest[i]);
+    if (differs >= 0 && score[differs]! < fewest[differs]!) {
+      fewest = score;
       best = { keyW: k, lines };
     }
   }
