@@ -55,6 +55,8 @@ export interface Page {
   sizeRecheck?: ReturnType<typeof setTimeout>;
   /** The fresh page now in its place, once it crashed or hung (see recover). */
   replacedBy?: Page;
+  /** That fresh page while it's on its way (its `placement.url` is where it will go). */
+  recovering?: { placement: { url?: string }; placed: Promise<Page | null> };
   /** An agent is closing it (see agentClose): "refused" once the page said it has unsaved changes. */
   agentClosing?: "yes" | "force" | "refused";
   /** Its browser context (another DevTools client's newContext() makes others). */
@@ -1222,9 +1224,9 @@ export class App {
     }
   }
 
-  /** Crashed. (A hung renderer is found by `responsive`; a slow server is neither.) */
+  /** Crashed, or being replaced. (A hung renderer is found by `responsive`; a slow server is neither.) */
   private wedged(page: Page): boolean {
-    return page.crashed;
+    return page.crashed || !!page.recovering;
   }
 
   /** Whether the page's renderer answers at all (a hung one never does). */
@@ -1282,10 +1284,22 @@ export class App {
   /**
    * A crashed page (especially one that crashed mid-navigation) may not
    * come back from a reload, so it's replaced in place by a fresh page
-   * (null: it never came).
+   * (null: it never came). Asked again meanwhile, that page goes to the
+   * newer address.
    */
   private recover(page: Page, url: string): Promise<Page | null> {
-    return this.placePage({ kind: "replace", old: page, url: this.isPlaceholder(url) ? undefined : url });
+    const target = this.isPlaceholder(url) ? undefined : url;
+    if (page.recovering) {
+      page.recovering.placement.url = target;
+      return page.recovering.placed;
+    }
+    const placement: Placement = { kind: "replace", old: page, url: target };
+    const placed = this.placePage(placement).then((p) => {
+      if (!p) page.recovering = undefined;
+      return p;
+    });
+    page.recovering = { placement, placed };
+    return placed;
   }
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */

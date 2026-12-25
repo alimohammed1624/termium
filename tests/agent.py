@@ -763,6 +763,19 @@ try:
     new = json.loads(r.stdout or "{}")
     check("open on a hung tab: exit 0, in the tab that replaced it", r.returncode == 0 and new.get("id") not in (None, old)
           and new.get("url", "").endswith("?after-hang"), (old, r.returncode, r.stdout, r.stderr))
+    # Replaced (for an earlier address) while an open waits for the person: the open still goes where it was asked to.
+    bp = Term(["bun", main, "attach", "blank"], cwd=ROOT, env=ENV)
+    bp.wait_frames(1, 20)
+    old = new.get("id")
+    ctl("eval", "setTimeout(() => { while (true); }, 0)", session="blank"); t0 = time.time()
+    ctl("open", f"{BASE}/page.html?earlier", "--no-wait", "--timeout", "1", session="blank")
+    time.sleep(max(0, t0 + 11 - time.time())); bp.key("ctrl+l"); bp.key("ctrl+a"); bp.type("draft")
+    r = ctl("open", f"{BASE}/page.html?wanted", "--timeout", "45", "--json", session="blank")
+    new = json.loads(r.stdout or "{}")
+    check("open on a hung tab that's replaced while the person is busy: goes to its own address, not the earlier one",
+          r.returncode == 0 and new.get("id") not in (None, old) and new.get("url", "").endswith("?wanted")
+          and [t["url"] for t in ctl_json("tabs", session="blank")] == [new["url"]], (old, r.returncode, r.stdout, r.stderr))
+    bp.close()
     cli("kill", "blank")
     # ctl while a session is still starting (reopening a restart snapshot without a terminal): it waits, never "couldn't start".
     layout = {"spaces": [{"name": "kept", "active": 0, "tabs": [{"root": {"url": f"{BASE}/agent.html?r={i}"}, "focus": 0, "zoomed": False} for i in range(6)]}],
