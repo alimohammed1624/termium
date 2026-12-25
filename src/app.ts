@@ -3807,6 +3807,7 @@ export class App {
     } else {
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
+      if (page === this.lastInputPage) this.lastKeyAt = Date.now(); // a click acts as it's let go
       void send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
     }
   }
