@@ -37,8 +37,7 @@ function checkReadable(p: Palette, derived = true) {
     ["text/hover", p.text, p.hover, base * 0.7],
     ["muted/background", p.muted, p.background, Math.min(4, base * 0.9)],
     ["dim/background", p.dim, p.background, 2.8],
-    // (Catppuccin's own dim on its hover color is fainter: it's kept as it is.)
-    ["dim/hover", p.dim, p.hover, derived ? Math.min(2.8, base * 0.85) : 1],
+    ["muted/hover", p.muted, p.hover, derived ? Math.min(2.8, base * 0.72) : 2.7],
     ["accent/background", p.accent, p.background, 2.8],
     ["onAccent/accent", p.onAccent, p.accent, Math.min(4.4, base * 0.85)],
     ["onYellow/yellow", p.onYellow, p.yellow, 2.8],
@@ -116,6 +115,13 @@ describe("palettes", () => {
     expect(luminance(p.backdrop)).toBeLessThan(luminance(p.background));
     checkReadable(p);
   });
+  test("inactive items recede: dim is fainter than muted", () => {
+    for (const t of [GRUVBOX_DARK, BLACK, XTERM_LIGHT, SOLARIZED_LIGHT, { fg: "d8dee9", bg: "2e3440" }, { fg: "dcdccc", bg: "3f3f3f" }]) {
+      const p = fromTerminal(t)!;
+      expect(contrast(p.dim, p.background)).toBeLessThanOrEqual(contrast(p.muted, p.background));
+    }
+    expect(contrast(fromTerminal(GRUVBOX_DARK)!.dim, "282828") * 1.3).toBeLessThan(contrast(fromTerminal(GRUVBOX_DARK)!.muted, "282828"));
+  });
   test("a black background still sets the chrome apart", () => {
     const p = fromTerminal(BLACK)!;
     expect(contrast(p.background, p.backdrop)).toBeGreaterThan(1.1);
@@ -146,7 +152,7 @@ describe("input parser (legacy keys: ESC ] is also Alt+])", () => {
   const parser = (expectApc = false) => {
     const evs: any[] = [];
     const p = new InputParser((e) => evs.push(e));
-    p.expectApc = expectApc;
+    p.expectApc = p.expectColors = expectApc;
     return { p, evs };
   };
   const stall = () => Bun.sleep(80);

@@ -431,6 +431,10 @@ export class App {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
     });
+    // A page from the back/forward cache missed any change of colors since.
+    cdp.on("Page.frameNavigated", (p, sid) => {
+      if (p.type === "BackForwardCacheRestore" && sid && this.themeScripts.has(sid)) void this.themeDocument(sid, true);
+    });
     cdp.on("Page.frameStoppedLoading", navigating(false));
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
@@ -818,16 +822,17 @@ export class App {
 
   /**
    * Gives a document session's <select> popups the chrome's colors (in its
-   * documents now and those it loads later), replacing what it had.
+   * documents now and those it loads later), replacing what it had. `again`:
+   * even if it has the current ones.
    */
-  private themeDocument(sid: string): Promise<void> {
+  private themeDocument(sid: string, again = false): Promise<void> {
     let doc = this.themeScripts.get(sid);
     if (!doc) this.themeScripts.set(sid, (doc = { id: null, palette: null, queue: Promise.resolve() }));
     const d = doc;
     d.queue = d.queue
       .then(async () => {
         // Already in these colors, or the session is gone.
-        if (d.palette === C || this.themeScripts.get(sid) !== d) return;
+        if ((d.palette === C && !again) || this.themeScripts.get(sid) !== d) return;
         const palette = C;
         if (d.id) await this.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: d.id }, sid).catch(() => {});
         d.id = null;
@@ -2382,7 +2387,7 @@ export class App {
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
         : v.text;
-      s += bg(C.hover) + fg(C.text) + " " + fg(C.dim) + label + fg(C.text) + text +
+      s += bg(C.hover) + fg(C.text) + " " + fg(C.muted) + label + fg(C.text) + text +
         " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text))) + RESET;
       this.promptCursor = prompt.edit.selectAll ? null : { row: 2, col: urlStart + 1 + width(label) + v.cursorCol };
     } else {

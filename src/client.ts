@@ -534,6 +534,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const pane0 = inTmux ? tmuxPane() : { active: true, visible: true, rgb: false };
   let paneActive = pane0.active;
   let paneVisible = pane0.visible;
+  parser.expectColors = o.theme === "auto";
   queryCapabilities(paneActive, o.theme === "auto");
 
   const graphicsReply = new Promise<void>((r) => (onGraphics = r));
@@ -568,8 +569,9 @@ export async function runClient(o: ClientOptions): Promise<void> {
     fileProbe = unanswered || !paneActive ? "unknown" : await probeFiles();
     fileTransport = fileProbe === "yes";
   }
-  // From here on ESC _ is a legacy Alt+_ keypress, not a reply we're waiting for.
+  // From here on ESC _ and ESC ] are legacy Alt+_ and Alt+] keypresses, not replies we're waiting for.
   parser.expectApc = false;
+  parser.expectColors = false;
 
   /** Stops a server this client started but won't attach to. */
   const stopOwnServer = async () => {

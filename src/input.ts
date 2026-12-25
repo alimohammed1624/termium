@@ -266,9 +266,9 @@ export class InputParser {
       this.drain();
       this.watchStall();
       // A color reply already past its number (ESC ] 11;), or any start of one
-      // while replies are awaited, is no keypress: it may wait longer for the
+      // while color replies are awaited, is no keypress: it may wait longer for the
       // rest (a slow link splitting it).
-    }, stalled[1] === "]" && (this.expectApc || /^(?:1[01]|4;\d{1,3});/.test(stalled.slice(2))) ? 1000 : 40);
+    }, stalled[1] === "]" && (this.expectColors || /^(?:1[01]|4;\d{1,3});/.test(stalled.slice(2))) ? 1000 : 40);
   }
 
   private drain(): void {
@@ -493,6 +493,8 @@ export class InputParser {
   kittyActive = false;
   /** True while capability replies (APC) may still arrive. */
   expectApc = true;
+  /** True while the replies to our color queries (OSC 10, 11, 4) may still arrive. */
+  expectColors = false;
 
   private mouse(body: string, final: string): void {
     const [bRaw, xRaw, yRaw] = body.split(";").map(Number);

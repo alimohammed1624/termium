@@ -159,9 +159,9 @@ export function fromTerminal(t: TermColors): Palette | null {
     hover,
     line: mix(background, fgc, dark ? 0.2 : 0.35),
     text: fgc,
-    muted: read(mix(background, fgc, 0.75), 4.5, [background, panel, backdrop]),
-    // Labels in fields (the address bar's "upload:" prompt) are dim on hover.
-    dim: read(mix(background, fgc, 0.45), 3, [background, backdrop, hover]),
+    // (Labels in fields, like the address bar's "upload:" prompt, are muted on hover.)
+    muted: read(read(mix(background, fgc, 0.75), 4.5, [background, panel, backdrop]), 3, [hover]),
+    dim: read(mix(background, fgc, 0.45), 3, [background, panel, backdrop, surface]),
     accent,
     onAccent: ink(accent),
     link: read(ansi(4, 12) ?? accent),
