@@ -178,6 +178,38 @@ try:
     max_y = page_value("document.documentElement.scrollHeight - innerHeight")
     check("a click after a drag on a slow page scrolls from where the drag left it",
           t.wait_for(lambda: abs((scroll_y() or 0) - (max_y - step)) <= 3, 10), (scroll_y(), max_y - step))
+    # ...and before a move onto the page right after it
+    page_value("(scrollTo(0, 0), 1)"); time.sleep(1.5)
+    t.wait_for(lambda: thumb_rows()[:1] == [TOP], 3)
+    t.mouse(x, thumb_y(), 0, "press")
+    for py in range(thumb_y(), ROWS * CH, 20):
+        t.mouse(x, py, 0, "drag"); time.sleep(0.01)
+    t.mouse(x, ROWS * CH - 5, 0, "release")
+    t.mouse(600, 400, 0, "move"); t.click(600, 400)
+    check("a drag on a slow page ends where it was let go, whatever the pointer does next",
+          t.wait_for(lambda: abs((scroll_y() or 0) - max_y) <= 3, 10), (scroll_y(), max_y))
+    page_value("(location.reload(), 1)")
+    t.wait_for(lambda: page_value("document.title") == "tall page", 15); t.wait_idle(1.0, 10)
+
+    # another button used on the page while the thumb is held is the page's
+    page_value("(scrollTo(0, 0), window.ups = [], addEventListener('mouseup', (e) => ups.push(e.button)), 1)"); time.sleep(0.5)
+    t.mouse(x, thumb_y(), 0, "press")
+    t.mouse(600, 400, 2, "press"); time.sleep(0.1); t.mouse(600, 400, 2, "release"); time.sleep(0.3)
+    t.mouse(x, ROWS * CH - 5, 0, "drag"); time.sleep(0.6)
+    check("another button let go during a drag reaches the page", page_value("ups") == [2], page_value("ups"))
+    check("...and the drag goes on", abs((scroll_y() or 0) - max_y) <= 3, (scroll_y(), max_y))
+    t.mouse(x, ROWS * CH - 5, 0, "release"); time.sleep(0.3)
+
+    # a page with a scrollY of its own; one that replaces the document's stylesheets
+    page_value("(scrollTo(0, 0), Object.defineProperty(window, 'scrollY', { value: 0 }), Object.defineProperty(window, 'innerHeight', { value: 1 }), 1)"); time.sleep(0.5)
+    top = lambda: page_value("document.documentElement.scrollTop") or 0
+    for _ in range(2):
+        t.click(x, (BOTTOM - 1) * CH + 10); time.sleep(0.4)
+    check("track clicks work on a page with its own scrollY", t.wait_for(lambda: abs(top() - 2 * step) <= 3, 5), (top(), 2 * step))
+    page_value("(document.adoptedStyleSheets = [new CSSStyleSheet()], 1)")
+    check("the browser's bar stays hidden when the page replaces its stylesheets",
+          t.wait_for(lambda: page_value("document.adoptedStyleSheets.length") == 2, 5), page_value("document.adoptedStyleSheets.length"))
+    check("...taking no width", page_value("innerWidth - document.documentElement.clientWidth") == 0)
     page_value("(location.reload(), 1)")
     t.wait_for(lambda: page_value("document.title") == "tall page", 15); t.wait_idle(1.0, 10)
 

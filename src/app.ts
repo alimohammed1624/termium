@@ -38,7 +38,7 @@ import {
 } from "./terminal";
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP } from "./select-popup";
-import { HIDE_PAGE_SCROLLBAR, barCells, offsetFor, scrollScript, thumb, type ScrollMetrics } from "./scrollbar";
+import { HIDE_PAGE_SCROLLBAR, barCells, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -395,7 +395,7 @@ export class App {
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
   private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
-  /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its top. */
+  /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
   private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
   private chromeQueued = false;
@@ -3726,8 +3726,9 @@ export class App {
       const p = this.barDrag.page;
       const inert = this.covered() || !!p.dialog || p === this.panelPage;
       if (ev.action === "move" && ev.button === 0 && !inert) return this.dragBar(py);
-      if (ev.action === "release" || ev.action === "move") this.endBarDrag();
-      if (ev.action === "release") return;
+      // Other buttons' presses and releases go where they always do.
+      if (ev.action === "move" || (ev.action !== "wheel" && ev.button === 0)) this.endBarDrag();
+      if (ev.action === "release" && ev.button === 0) return;
     }
 
     if (this.mode === "help") {
@@ -3880,7 +3881,7 @@ export class App {
     if (e < t.top) this.scrollPage(page, scrollScript("pages", -1));
     else if (e >= t.top + t.len) this.scrollPage(page, scrollScript("pages", 1));
     else {
-      this.barDrag = { page, grab: e - t.top };
+      this.barDrag = { page, grab: e - topFor(m, bar.rows) };
       this.redrawScrollbar(page);
     }
   }
@@ -3888,6 +3889,7 @@ export class App {
   private endBarDrag(): void {
     const page = this.barDrag!.page;
     this.barDrag = null;
+    this.flushMove(page); // where it was let go, before other input replaces it
     this.redrawScrollbar(page);
     this.trackScroll(page);
   }
@@ -3899,7 +3901,7 @@ export class App {
     const m = page.scroll;
     if (!bar || !m) return;
     const y = offsetFor(m, bar.rows, ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8 - grab);
-    if (y === (d.sent ?? m.y)) return;
+    if (y === (d.sent ?? Math.round(m.y))) return;
     d.sent = y;
     // The thumb moves when the page has (see trackScroll): a page that
     // locked scrolling keeps it where it is.
@@ -3911,10 +3913,15 @@ export class App {
   /** Runs a relative scroll (scrollScript) in the page; each one counts, so none is coalesced. */
   private scrollPage(page: Page, expression: string): void {
     // A drag position still waiting goes first: it came first.
+    this.flushMove(page);
+    this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {});
+  }
+
+  /** Sends the page's waiting motion (see queueMove) now. */
+  private flushMove(page: Page): void {
     const waiting = this.pendingMoves.get(page);
     this.pendingMoves.delete(page);
-    if (waiting) void waiting();
-    this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {});
+    if (waiting && this.pages.has(page.sessionId)) void waiting();
   }
 
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {

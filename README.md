@@ -410,7 +410,8 @@ divider between panes.
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the
 browser's own scrollbar of the page (scroll boxes inside the page keep
-theirs); `TERMIUM_NATIVE_SCROLLBAR=1` keeps the browser's as well.
+theirs), the sideways one included: Shift+wheel and the arrow keys still
+scroll a wide page. `TERMIUM_NATIVE_SCROLLBAR=1` keeps the browser's as well.
 
 ### Updates
 

@@ -34,14 +34,22 @@ export interface BarCell {
  * browser's own scrollbar of the top document, which would sit next to
  * termium's. Only the viewport's: scroll boxes inside the page and frames
  * keep theirs. A constructed stylesheet, which a page's Content-Security-
- * Policy can't block and which adds nothing to the page's DOM.
+ * Policy can't block and which adds no element to the page. A page that
+ * replaces document.adoptedStyleSheets drops it: the bar coming back narrows
+ * the root element, and the sheet is added again.
  */
 export const HIDE_PAGE_SCROLLBAR = `(() => {
   if (window !== window.top) return;
   try {
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(":root { scrollbar-width: none !important; }");
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    const hide = () => {
+      if (!document.adoptedStyleSheets.includes(sheet)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    };
+    const watch = () => new ResizeObserver(hide).observe(document.documentElement);
+    hide();
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", watch);
+    else watch();
   } catch {}
 })();`;
 
@@ -64,6 +72,14 @@ export function thumb(m: ScrollMetrics | null | undefined, rows: number): Thumb 
   return { top, len };
 }
 
+/** The thumb's top for the page's offset, unrounded (the inverse of offsetFor). */
+export function topFor(m: ScrollMetrics, rows: number): number {
+  const t = thumb(m, rows);
+  if (!t) return 0;
+  const max = m.total - m.view;
+  return ((rows * 8 - t.len) * Math.max(0, Math.min(max, m.y))) / max;
+}
+
 /** The scroll offset that puts the thumb's top at `top` (eighths); unchanged if the thumb can't move. */
 export function offsetFor(m: ScrollMetrics, rows: number, top: number): number {
   const t = thumb(m, rows);
@@ -81,7 +97,8 @@ export function offsetFor(m: ScrollMetrics, rows: number, top: number): number {
  * the body when the root leaves it to the body), as the wheel does nothing then.
  */
 export function scrollScript(how: "to" | "by" | "pages", n: number): string {
-  const top = how === "to" ? `${n}` : how === "by" ? `scrollY + ${n}` : `scrollY + ${n} * innerHeight * 0.875`;
+  // Read from the element: a page can have its own scrollY or innerHeight.
+  const top = how === "to" ? `${n}` : how === "by" ? `e.scrollTop + ${n}` : `e.scrollTop + ${n} * e.clientHeight * 0.875`;
   return `(() => {
   const root = document.documentElement;
   const body = document.body;
@@ -91,7 +108,8 @@ export function scrollScript(how: "to" | "by" | "pages", n: number): string {
   const contained = (e) => !!e && /layout|paint|content|strict/.test(getComputedStyle(e).contain);
   const v = of(root) === "visible" && !contained(root) && !contained(body) ? of(body) : of(root);
   if (v === "hidden" || v === "clip") return;
-  (document.scrollingElement || root).scrollTo({ top: ${top}, behavior: "instant" });
+  const e = document.scrollingElement || root;
+  e.scrollTo({ top: ${top}, behavior: "instant" });
 })()`;
 }
 
