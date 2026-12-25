@@ -61,7 +61,7 @@ try:
     r = row_with("› ")
     check("the address shows selected in the box", r > 0 and BASE in t.line(r), t.text())
     check("actions are listed with their shortcuts", row_with("New tab") and "Ctrl+T" in t.line(row_with("New tab")), t.text())
-    check("the list counts every action", "/31 " in t.text(), t.text())
+    check("the list counts every action", "/32 " in t.text(), t.text())
     t.shot(os.path.join(OUT, "palette-open.png"))
 
     # Typing filters; Enter on the default row searches/goes, never runs an action by surprise.
