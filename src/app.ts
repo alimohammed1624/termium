@@ -2380,7 +2380,7 @@ export class App {
 
     const prompt = this.prompt;
     if (prompt && prompt.kind === "confirm") {
-      const text = fit(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW);
+      const text = clip(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW, C.onYellow, C.yellow, true);
       this.promptCursor = null;
       this.navHits = null;
       return s + bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET + bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
@@ -2393,7 +2393,7 @@ export class App {
         d?.type === "beforeunload" ? "Leave this page? [Enter] Leave  [Esc] Stay" :
         `${d?.message ?? ""}  [Enter] OK`;
       const fieldW = w - modeW - 4;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW);
+      const text = clip(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW, C.onYellow, C.yellow, true);
       s += bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET;
       if (d?.type === "prompt") {
         const rest = w - modeW - width(text);
@@ -2445,7 +2445,8 @@ export class App {
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    if (rightW > 0) s += barBg + (notice.text ? notice.style : fg(C.orange)) + fit(right, rightW);
+    // (A notice is worded to fit; a toast may be cut.)
+    if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
     if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
     if (used < w) s += RESET + barBg + " ".repeat(w - used);
@@ -2579,11 +2580,11 @@ export class App {
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
       const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
-      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + fit(line, boxW) + RESET;
+      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + clip(line, boxW, heading ? C.accent : C.text, C.background, true) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
     const footer = hidden > 0 ? `  ${hidden} more: make the terminal taller · any key closes` : "  any key closes";
-    s += at(top + boxH - 1, left) + panel + fg(C.dim) + fit(footer, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(footer, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Chrome colors follow the terminal's (OSC 10/11/4), or a fixed --theme:
 real termium + real headless Helium in a PTY that reports a light palette.
+Cut-off text fades into those colors.
 
 Usage: python3 tests/theme.py [outdir]
 """
@@ -175,12 +176,31 @@ try:
     r = subprocess.run(MAIN + ["ls"], capture_output=True, text=True, env={**os.environ, **ENV, "TERMIUM_THEME": "bogus"})
     check("ls ignores TERMIUM_THEME", r.returncode != 2 and "TERMIUM_THEME" not in r.stderr, (r.returncode, r.stderr))
 
-    # 7. A bad theme is refused.
+    # 7. Cut-off text fades into its background; without 24-bit color it ends in "…".
+    LONG = f"{URL}?{'long' * 40}"
+    for name, env in (("truecolor", ["COLORTERM=truecolor"]), ("no truecolor", ["COLORTERM=", "TERM=xterm-256color"])):
+        t = Term(["env", *env, *MAIN, "-s", SESSION + "3", "--profile", profile + "3", LONG], cols=70, rows=30, cwd=ROOT,
+                 env=ENV, colors=LIGHT)
+        t.wait_text("termium test", 40); t.wait_frames(1, 30); t.wait_idle(1.0)
+        t.shot(f"{OUT}/fade-{name.replace(' ', '-')}.png")
+        with t.lock:
+            cells = [t.screen.buffer[1][x] for x in range(t.cols)]
+        end = max(x for x, cell in enumerate(cells) if cell.data.strip())
+        if name == "truecolor":
+            far = [sum(abs(int(cells[x].fg[i:i + 2], 16) - int(cells[x].bg[i:i + 2], 16)) for i in (0, 2, 4)) for x in range(end - 3, end + 1)]
+            check("a cut-off address fades out over its last cells", cells[end].data != "…" and far == sorted(far, reverse=True) and far[3] < far[0] / 2, (cells[end].data, far))
+        else:
+            check("without truecolor it ends in an ellipsis", cells[end].data == "…", cells[end])
+        t.key("ctrl+q")
+        t.wait_for(lambda: not t.alive, 15)
+        t.close()
+
+    # 8. A bad theme is refused.
     r = subprocess.run(MAIN + ["--theme", "nope", "ls"], capture_output=True, text=True, env={**os.environ, **ENV})
     check("unknown --theme is refused", r.returncode == 2 and "unknown theme" in r.stderr, (r.returncode, r.stderr))
 finally:
     srv.terminate()
-    for name in (SESSION, SESSION + "2"):
+    for name in (SESSION, SESSION + "2", SESSION + "3"):
         subprocess.run(MAIN + ["kill", name], env={**os.environ, **ENV}, capture_output=True)
     shutil.rmtree(root, ignore_errors=True)
 
