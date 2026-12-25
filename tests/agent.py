@@ -505,6 +505,24 @@ try:
         if "extbusy" in t["url"]:
             ctl("close", str(t["id"]), "--force")
 
+    # --- a popup another client opens from the person's page: behind while they edit the address, in front when they're idle
+    here = next(t for t in ctl_json("tabs") if t["active"])
+    def client_popup(q):
+        ext("popup", f"http://127.0.0.1:{port}", here["url"], f"{BASE}/page.html?{q}=1")
+        wait_until(lambda: any(q in t["url"] for t in ctl_json("tabs")), 8)
+        return [(t["url"].split("?")[-1], t["active"]) for t in ctl_json("tabs") if q in t["url"]]
+    h.key("ctrl+l"); h.key("ctrl+a"); h.type("popup draft"); time.sleep(0.3)
+    popped = client_popup("popbusy")
+    check("a popup another client opens from the person's page while they edit the address: in the background, their draft intact",
+          popped == [("popbusy=1", False)] and "popup draft" in h.line(2), (popped, h.line(2)))
+    h.key("escape"); time.sleep(1.6)
+    popped = client_popup("popidle")
+    check("...and in front when they aren't", popped == [("popidle=1", True)], popped)
+    for t in ctl_json("tabs"):
+        if "popbusy" in t["url"] or "popidle" in t["url"]:
+            ctl("close", str(t["id"]), "--force")
+    ctl("select", str(here["id"])); time.sleep(0.5)
+
     # --- a background tab that was shown keeps its size after another client's override on it goes away
     hid = ctl_json("open", f"{BASE}/page.html?hid=1", "--new-tab", "--background").get("id")
     ctl("select", str(hid)); time.sleep(1.5); ctl("select", str(first)); time.sleep(1)

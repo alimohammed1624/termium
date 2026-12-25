@@ -131,7 +131,9 @@ The port changes each time the session starts: ask `termium devtools`.
   `click`, `type`, `key`, `scroll`, `close` and `dialog` wait if they'd
   act on the tab they're on; past `--timeout` that's exit 4 and nothing
   was done. `open --new-tab` then opens the tab in the background and says
-  so (`background` in `--json`); so do tabs other DevTools clients open.
+  so (`background` in `--json`); so do tabs other DevTools clients open
+  (except that a `window.open` run in the page they're on opens in front
+  if they're only typing in it: it could be their own key that did it).
   Every command takes `--tab N` to act on another tab without showing it.
   `eval` isn't held back: it runs in the page as is, so don't use it to
   act on the person's tab while they're busy.
