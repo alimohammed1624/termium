@@ -33,6 +33,7 @@ import {
   out,
   placeholderCells,
   placeholderImageId,
+  placeImage,
   setClipboard,
   transmitVirtual,
 } from "./terminal";
@@ -101,6 +102,8 @@ export interface Page {
   phIds: number[];
   /** Where its image currently sits, so a stale placement can be redrawn. */
   placed: Rect | null;
+  /** The height in pixels of the picture placed. */
+  placedHeight: number;
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -903,6 +906,7 @@ export class App {
       imageIds: [],
       phIds: [],
       placed: null,
+      placedHeight: 0,
     };
 
     const markerIdx = targetInfo.url.indexOf(MARKER);
@@ -1026,6 +1030,7 @@ export class App {
     }
 
     const loc = this.locate(page);
+    const shown = this.tab;
     if (loc) {
       const { space, tab } = loc;
       const root = removeLeaf(tab.root, page);
@@ -1059,6 +1064,7 @@ export class App {
       this.activeSpace = this.spaces.indexOf(space);
       void this.createPage({ kind: "tab", space, index: 0, editUrl: true });
     }
+    if (this.tab !== shown) this.sayTab();
     this.relayout();
     this.fullRedraw();
   }
@@ -1503,6 +1509,7 @@ export class App {
     if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "confirm")) this.prompt = null;
     this.terminalGen++;
     this.attached = true;
+    this.newsSaid = "";
     this.pixelMouse = t.pixelMouse;
     this.placeholders = t.placeholders;
     const shown = new Set(this.tab ? leaves(this.tab.root) : []);
@@ -1659,15 +1666,20 @@ export class App {
     return this.chromeless ? 1 : 2;
   }
 
-  /** Turns chromeless mode on or off (null: the other way round); says so in a toast. */
-  setChromeless(on: boolean | null = null): boolean {
+  /**
+   * Turns chromeless mode on or off (null: the other way round); says so in
+   * a toast. Without `redraw`, a terminal about to attach draws it.
+   */
+  setChromeless(on: boolean | null = null, redraw = true): boolean {
     const next = on ?? !this.chromeless;
     if (next !== this.chromeless) {
       this.chromeless = next;
+      // (The bars showed any update news so far.)
+      if (redraw) this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
       if (next) this.navToast(CHROMELESS_HINT, 2500);
       else if (this.toast?.text === CHROMELESS_HINT) this.toast = null;
-      this.relayoutAndRedraw();
+      if (redraw) this.relayoutAndRedraw();
     }
     return this.chromeless;
   }
@@ -1677,7 +1689,39 @@ export class App {
     const p = this.prompt;
     // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
     const spaces = this.mode === "spaces" && this.mainCol() === 1;
-    return (!!this.toast && this.toast.until > Date.now()) || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces;
+    // (A crashed page's picture looks alive: the line, with its ✖, stays.)
+    return this.toastShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
+  }
+
+  private toastShows(): boolean {
+    return !!this.toast && this.toast.until > Date.now();
+  }
+
+  /** The chromeless line shows only for a toast: it came by itself, so it has nothing to click (see chromeClick). */
+  private stripIsToast(): boolean {
+    const p = this.prompt;
+    return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && !this.focused?.crashed;
+  }
+
+  /** Chromeless: a toast, with the whole top row to itself. */
+  private toastLine(col: number, w: number): string {
+    return at(1, col) + bg(C.base) + fg(C.peach) + fit(` ${this.toast?.text ?? ""} `, w) + RESET;
+  }
+
+  /** The update news (and what it was about) the chromeless line last showed. */
+  private newsSaid = "";
+
+  private newsKey(): string {
+    return this.updateBox && this.updatesShown ? `${this.updateBox.state} ${this.updateBox.tag}` : "";
+  }
+
+  /** Chromeless, update news has no bar to stay in: a toast says it once (then it's in the Ctrl+B line). */
+  private sayNews(): void {
+    const key = this.newsKey();
+    if (!this.chromeless || key === this.newsSaid || (key && (this.toastShows() || this.mode !== "normal" || this.prompt))) return;
+    this.newsSaid = key;
+    const text = this.notice(this.cols - this.mainCol() - 1).text.trim();
+    if (text) this.showToast(text, 6000);
   }
 
   /** Recomputes pane geometry and fixes every page's viewport and screencast. */
@@ -2178,7 +2222,39 @@ export class App {
     out(this.sync(img + this.takeStale() + this.cursorSeq()), done);
     page.imageIds = [id];
     page.placed = { ...r };
+    page.placedHeight = pngHeight(page.lastFrame);
     return true;
+  }
+
+  /**
+   * The chromeless address line came or went (see strip): the pictures under
+   * it are placed again around it, from the copies the terminal has (sending
+   * them anew at every Ctrl+B would be megabytes). Text for this update.
+   */
+  private replaceUnderStrip(): string {
+    if (this.covered()) return "";
+    const area = this.paneArea();
+    let s = this.placeholders ? "" : `${RESET}${at(1, area.col)}${" ".repeat(area.cols)}`;
+    for (const [page, { content: r }] of this.geom) {
+      if (r.row !== 1 || page === this.panelPage) continue;
+      const skip = this.strip ? 1 : 0;
+      const id = page.imageIds[0];
+      if (!page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
+        this.paint(page);
+      } else if (!this.placeholders) {
+        const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
+        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY);
+      } else if (!skip) {
+        // (The line was written over the top row's cells: those again, each tile's as it was cut.)
+        const nx = page.imageIds.length > 1 ? Math.ceil(r.cols / PLACEHOLDER_MAX) : 1;
+        for (let x = 0; x < nx; x++) {
+          const c0 = Math.floor((x * r.cols) / nx);
+          const c1 = Math.floor(((x + 1) * r.cols) / nx);
+          s += placeholderCells(this.phHigh, this.phColour(page.phIds[x]!), this.phRgb, 1, r.col + c0, c1 - c0, 1);
+        }
+      }
+    }
+    return s;
   }
 
   /** The cell shows that pane's page (not the chromeless address line over its top row). */
@@ -2309,11 +2385,12 @@ export class App {
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
     if (mainCol > 1) s += this.drawSidebar();
+    this.sayNews();
     const strip = this.chromeless && this.stripWanted();
     if (strip !== this.strip) {
-      // The address line comes or goes over the top row: the pictures there are drawn again around it.
       this.strip = strip;
-      if (!this.redrawing) return this.fullRedraw();
+      // (Coming back from the popup, everything is drawn again below.)
+      if (!this.redrawing && !(this.paletteShown && !this.palette())) s += this.replaceUnderStrip();
     }
     if (!this.chromeless) {
       s += this.drawTabBar(mainCol, mainW);
@@ -2328,7 +2405,7 @@ export class App {
       this.promptCursor = null;
     }
     // (Drawn last, over pane headers and a dialog's panel on that row.)
-    const stripLine = strip ? this.drawUrlBar(mainCol, mainW, 1) : "";
+    const stripLine = !strip ? "" : this.stripIsToast() ? this.toastLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     s += stripLine;
     const palette = this.palette();
     if (!palette) this.paletteHits = null;
@@ -2346,7 +2423,10 @@ export class App {
     }
     if (palette) {
       this.paletteShown = true;
-      out(this.sync(s + RESET + this.paletteOverlay(palette) + this.cursorSeq()));
+      const box = this.paletteOverlay(palette);
+      // (Over the box's surroundings, not the box, should it reach the top.)
+      const over = this.paletteHits && this.paletteHits.box.row > 1 ? stripLine : "";
+      out(this.sync(s + RESET + box + over + this.cursorSeq()));
       return;
     }
     s += this.drawPaneChrome();
@@ -3195,7 +3275,8 @@ export class App {
   /** The notice in the address line: the longest wording that fits `room` columns ("" if none). */
   private notice(room: number): { text: string; style: string } {
     const box = this.updateBox;
-    if (!box || !this.updatesShown || this.mode !== "normal" || this.prompt) return { text: "", style: "" };
+    const quiet = this.mode === "normal" || (this.chromeless && this.mode === "prefix");
+    if (!box || !this.updatesShown || !quiet || this.prompt) return { text: "", style: "" };
     const nv = displayVersion(box.tag);
     const cur = this.opts.version;
     const [style, options] =
@@ -3573,6 +3654,7 @@ export class App {
         return;
       case "b":
         this.sidebar = !this.sidebar;
+        if (this.chromeless) return this.showToast(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (Ctrl+B F)`);
         return this.relayoutAndRedraw();
       case "shift+f":
         this.setChromeless();
@@ -4208,6 +4290,12 @@ export class App {
       } else if (this.newTabHit && col >= this.newTabHit.start && col < this.newTabHit.end && ev.button === 0) {
         this.newTab();
       }
+      return true;
+    }
+    if (row === 1 && this.strip && this.stripIsToast()) {
+      // It may have come up just under the pointer: a click only puts it away.
+      this.toast = null;
+      this.queueChrome();
       return true;
     }
     if (row === this.barRow() && (!this.chromeless || this.strip)) {

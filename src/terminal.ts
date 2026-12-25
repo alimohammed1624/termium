@@ -274,6 +274,11 @@ export function transmitVirtual(base64Png: string, id: number, cols: number, row
   return parts.join("");
 }
 
+/** Places image `id`, which the terminal already has, where drawImage would (in place of where it was). */
+export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0): string {
+  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+}
+
 /**
  * Placeholder text showing image placeholderImageId(high, index) in the
  * cols x rows cells at (row, col); the first `skip` rows are left as they are.

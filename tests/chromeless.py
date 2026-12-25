@@ -199,6 +199,52 @@ try:
     bad = subprocess.run(["bun", os.path.join(ROOT, "src/main.ts"), "ctl", "-s", SESSION, "chromeless", "maybe"], env=ENV, capture_output=True, text=True)
     check("ctl chromeless maybe: a usage error", bad.returncode == 2 and "on, off or toggle" in bad.stderr, bad.stderr)
 
+    # ---------------------------------------------------- the line over the top: its cost, clicks on it, what it says
+    def sent(do):
+        """Bytes the terminal gets while `do` happens (and until the page has it all again)."""
+        n = len(t.raw); do(); time.sleep(0.6); return len(t.raw) - n
+    ev("document.body.style.background = 'url(data:image/svg+xml,' + encodeURIComponent('<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1600\" height=\"900\"><filter id=\"n\"><feTurbulence baseFrequency=\".8\"/></filter><rect width=\"100%\" height=\"100%\" filter=\"url(#n)\"/></svg>') + ')'; 0")
+    time.sleep(1.5); t.wait_idle(0.8, 8)
+    picture = max(len(d) for d in t.images.values())
+    n = sent(lambda: (t.key("ctrl+b"), t.wait_for(lambda: placed(t) == [(2, 1, COLS, ROWS - 1)], 4)))
+    check("Ctrl+B moves the picture without sending it again", placed(t) == [(2, 1, COLS, ROWS - 1)] and picture > 50_000 and n < 10_000, (n, picture, placed(t)))
+    n = sent(lambda: (t.key("escape"), wait_placed(t, FULL, 4)))
+    check("...and back", placed(t) == FULL and n < 10_000, (n, placed(t)))
+    ev("document.body.style.background = ''; window.__md = 0; addEventListener('mousedown', () => __md++, true); 0"); time.sleep(0.5)
+    before = ctl("tabs")
+    t.key("alt+equal"); t.wait_for(lambda: "Zoom 110%" in t.line(1), 4)
+    t.click_cell(2, 1); time.sleep(0.8)
+    check("a click on a toast only puts it away (no hidden Back button)", wait_placed(t, FULL, 2) and ev("__md") == 0 and [x["url"] for x in ctl("tabs")] == [x["url"] for x in before], (t.line(1), ctl("tabs")))
+    t.click_cell(2, 1); time.sleep(0.4)
+    check("...the next click there is the page's", ev("__md") == 1, ev("__md"))
+    t.key("alt+0"); time.sleep(1.8)
+    t.key("ctrl+l"); time.sleep(0.4); t.key("ctrl+b")
+    check("with the Ctrl+L box open, the prefix shows over the top too", t.wait_for(lambda: "^B" in t.line(1) and "Go to an address" in t.text(), 4), t.line(1))
+    t.key("escape"); time.sleep(0.3); t.key("alt+equal"); t.wait_for(lambda: "Zoom 110%" in t.line(1), 4)
+    check("...and a toast", "Zoom 110%" in t.line(1) and "Go to an address" in t.text(), t.line(1))
+    t.click_cell(COLS // 2, 1)
+    check("...and a click there closes the box", t.wait_for(lambda: "Go to an address" not in t.text(), 3), t.text()[:300])
+    t.key("alt+0"); time.sleep(1.8)
+    t.key("ctrl+b"); t.key("b")
+    check("Ctrl+B b says what it did, for when the bars are back", t.wait_for(lambda: "sidebar will be hidden" in t.line(1), 4), t.line(1))
+    t.key("ctrl+b"); t.key("b"); t.wait_for(lambda: "sidebar will be shown" in t.line(1), 4)
+    t.key("ctrl+b"); t.key("c"); t.wait_for(lambda: "Go to an address" in t.text(), 6); t.key("escape"); time.sleep(3.2)
+    t.key("ctrl+w")
+    check("closing a tab says which one shows now", t.wait_for(lambda: re.search(r"Tab \d of \d", t.line(1)), 5), t.line(1))
+    wait_placed(t, FULL, 8)
+    t.resize(64, 20); time.sleep(0.8); ctl("chromeless", "off"); ctl("chromeless", "on")
+    check("the hint isn't cut in a small terminal", t.wait_for(lambda: "Ctrl+B F shows the bars" in t.line(1), 4), t.line(1))
+    t.resize(COLS, ROWS); wait_placed(t, FULL, 8)
+    # Taken over by another terminal of another size with --chromeless, bars showing before: one picture, no leftovers.
+    ctl("chromeless", "off"); wait_placed(t, BARS, 8)
+    b = Term(["bun", os.path.join(ROOT, "src/main.ts"), "attach", SESSION, "--chromeless"], cols=100, rows=30, cwd=ROOT, env=ENV)
+    clients.append(b)
+    b.wait_for(lambda: placed(b), 20); time.sleep(3)
+    check("attach --chromeless over an attached terminal: just the page's picture", wait_placed(b, [(1, 1, 100, 30)], 5), placed(b))
+    ctl("open", "chrome://crash", "--no-wait")
+    check("a crashed page: the line stays, with its ✖", b.wait_for(lambda: "✖" in b.line(1), 15), b.line(1))
+    ctl("open", f"{BASE}/page.html"); time.sleep(1)
+
     # ---------------------------------------------------- a restart into a newer termium keeps it
     t.key("ctrl+b"); t.key("d"); time.sleep(1.5)
     u = Term(["bun", os.path.join(newer, "src/main.ts"), "attach", SESSION], cols=COLS, rows=ROWS, cwd=ROOT, env=ENV)
@@ -232,6 +278,23 @@ try:
     check("termium --chromeless: a new session starts chromeless", fresh.wait_for(lambda: fresh.frames > 0, 40) and wait_placed(fresh, FULL, 20), placed(fresh))
     check("...the bars are never drawn (no tab bar or sidebar)", b"space 1" not in bytes(fresh.raw))
     fresh.close(); clients.remove(fresh)
+    # Update news (from a fake release): said once over the top, then in the Ctrl+B line.
+    import http.server, threading
+    class Latest(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def do_GET(self):
+            self.send_response(302); self.send_header("Content-Length", "0")
+            self.send_header("Location", "https://github.com/alimohammed1624/termium/releases/tag/v99.0.0"); self.end_headers()
+    latest = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Latest)
+    threading.Thread(target=latest.serve_forever, daemon=True).start()
+    news = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr7-news", "--incognito", "--chromeless", f"{BASE}/page.html"], cols=COLS, rows=ROWS, cwd=ROOT,
+                env=dict(ENV, CI="", TERMIUM_NO_UPDATE_CHECK="", XDG_STATE_HOME=os.path.join(tmp, "news-state"), TERMIUM_UPDATE_URL=f"http://127.0.0.1:{latest.server_port}/latest"))
+    clients.append(news)
+    check("chromeless says a newer termium is there", news.wait_for(lambda: "99.0.0 is available" in news.line(1), 40), news.line(1))
+    check("...then the page has the terminal to itself again", wait_placed(news, FULL, 12), placed(news))
+    news.key("ctrl+b")
+    check("...and the Ctrl+B line still says it", news.wait_for(lambda: "99.0.0 is available" in news.line(1) and "^B" in news.line(1), 4), news.line(1))
+    news.key("escape"); news.close(); clients.remove(news); latest.shutdown()
     bad = subprocess.run(["bun", os.path.join(ROOT, "src/main.ts"), "ls", "--chromeless"], env=ENV, capture_output=True, text=True)
     check("--chromeless with ls: a usage error", bad.returncode == 2, bad.stderr)
 finally:
@@ -242,7 +305,7 @@ finally:
                 c.close()
             except Exception:
                 pass
-    for s in (SESSION, "pr7-flag"):
+    for s in (SESSION, "pr7-flag", "pr7-news"):
         t.stop_server(s)
     t.close()
     srv.terminate()

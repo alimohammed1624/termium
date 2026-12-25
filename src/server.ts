@@ -839,8 +839,8 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
       } else {
         // Whether this terminal shows update news is settled before anything is drawn for it.
         app.setUpdatesShown(h.updateCheck === true);
-        // (Before attaching: the first thing drawn is chromeless.)
-        if (h.chromeless === true && appReady) app.setChromeless(true);
+        // (Before attaching, which draws it: the first thing drawn is chromeless.)
+        if (h.chromeless === true && appReady) app.setChromeless(true, false);
         app.attach(terminalOf(h));
         if (h.url) {
           if (appReady) app.openTab(h.url);
