@@ -361,6 +361,8 @@ class Agent {
       this.note(`going to ${url}`);
     }
     if (req.wait !== false) page = await this.waitLoad(page, this.deadline, true);
+    // A new tab is navigated a moment after it's in place: on its way only then. (A crashed one never is: it's replaced.)
+    else while (page.navSeq === 0 && !page.crashed && this.app.isOpen(page) && Date.now() < this.deadline) await Bun.sleep(10);
     const t: Record<string, unknown> = { ...this.describe(page) };
     if (held) t.background = "the person at the terminal was busy: opened in the background, not shown";
     // The page stopped on a dialog (alert in its load): said at once; the page can't be asked anything until it's answered.
@@ -368,6 +370,8 @@ class Agent {
       this.note(`tab ${page.num} shows a ${page.dialog.type} dialog`);
       return { ...t, dialog: { type: page.dialog.type, message: page.dialog.message } };
     }
+    // Not waiting: the page, which may be busy for long, isn't asked anything.
+    if (req.wait === false) return { ...t, url };
     if (/^chrome-error:/.test(await this.evalValue(page, "location.href").catch(() => ""))) {
       throw new CtlError(`tab ${page.num}: couldn't load ${url} (${t.title || "error page"})`);
     }
