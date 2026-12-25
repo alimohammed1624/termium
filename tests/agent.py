@@ -737,6 +737,11 @@ try:
           and json.loads(r.stdout or "{}").get("url") == f"{BASE}/page.html?no-wait", (r.returncode, r.stdout, r.stderr))
     r = ctl("wait", "url", "?no-wait", "--timeout", "30", session="bg")
     check("...and the page gets there", r.returncode == 0, (r.returncode, r.stderr))
+    r = ctl("open", f"{BASE}/page.html?no-wait-new", "--new-tab", "--no-wait", "--json", session="bg")
+    j = json.loads(r.stdout or "{}")
+    check("open --new-tab --no-wait: answers with the address, already loading", r.returncode == 0 and j.get("url") == f"{BASE}/page.html?no-wait-new"
+          and j.get("loading") is True, (r.returncode, r.stdout, r.stderr))
+    ctl("close", str(j.get("id")), session="bg")
     r = cli("kill", "bg")
     check("kill ends it", r.returncode == 0 and server_pid("bg") is None, (r.returncode, r.stderr))
     # kill takes a session's restart snapshot with it (running or not).
