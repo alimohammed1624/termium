@@ -4,9 +4,9 @@
 //   bun tests/support/cdp-ext.ts create <browserURL> <url>          prints the new target's id
 //   bun tests/support/cdp-ext.ts create-isolated <browserURL> <url> <seconds>   in a new browser context, kept that long
 //   bun tests/support/cdp-ext.ts close <browserURL> <targetId>
-//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds> [<w2> <h2>]
+//   bun tests/support/cdp-ext.ts viewport <browserURL> <url-part> <w> <h> <seconds> [<w2> <h2> <ms>]
 //       sets the page's viewport from this client, prints what the page reports,
-//       (changes it to w2 x h2 0.1 s later,) stays connected for <seconds>, then
+//       (changes it to w2 x h2 <ms> later,) stays connected for <seconds>, then
 //       disconnects (its override goes with it)
 import { CDP } from "../../src/cdp";
 
@@ -27,7 +27,7 @@ if (cmd === "create") {
   await cdp.send("Target.closeTarget", { targetId: rest[0] });
   console.log("closed");
 } else if (cmd === "viewport") {
-  const [part, w, h, secs, w2, h2] = rest;
+  const [part, w, h, secs, w2, h2, ms] = rest;
   const { targetInfos } = await cdp.send("Target.getTargets");
   const t = targetInfos.find((t: any) => t.type === "page" && t.url.includes(part));
   if (!t) throw new Error(`no page with ${part}`);
@@ -38,7 +38,7 @@ if (cmd === "create") {
   const r = await cdp.send("Runtime.evaluate", { expression: "[innerWidth, innerHeight]", returnByValue: true }, sessionId);
   console.log(JSON.stringify(r.result.value));
   if (w2) {
-    await Bun.sleep(100);
+    await Bun.sleep(Number(ms));
     await size(w2, h2);
   }
   await Bun.sleep(Number(secs) * 1000);

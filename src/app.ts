@@ -1768,9 +1768,9 @@ export class App {
   /**
    * Put back after another client let go, an override the browser already
    * has gives the page its size but not its pixel ratio (until it's cleared
-   * and set anew). Only a page that was at its own window's size (`was`) and
-   * took the size is one nobody holds: clearing would take a client's
-   * viewport from it.
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
    */
   private async lostPixelRatio(
     page: Page,
@@ -1782,8 +1782,10 @@ export class App {
         .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
         .then((r) => (r?.result?.value ?? []) as number[])
         .catch((): number[] => []);
-      const [w = 0, h = 0, dpr = 0, outerW = 0, outerH = 0] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
-      if (was.w > outerW || was.h > outerH) return false;
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
       if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
       await Bun.sleep(50);
     }

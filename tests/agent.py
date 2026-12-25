@@ -680,15 +680,16 @@ try:
     held = ext("viewport", scaled_url, "second", "800", "600", "1.5")
     check("...and again once another DevTools client's own size is gone", held.stdout.strip() == "[800,600]"
           and wait_until(lambda: shape() == [1280, 800, 2], 10), (held.stdout, held.stderr, shape()))
-    holder = subprocess.Popen(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "viewport", scaled_url, "second", "800", "600", "4", "1280", "800"],
-                              stdout=subprocess.PIPE, text=True)
-    holder.stdout.readline(); time.sleep(0.5)
-    kept = []
-    while holder.poll() is None and len(kept) < 8:
-        kept.append(shape()); time.sleep(0.2)
-    check("...while a connected client keeps its own pixel ratio at that very size", kept and all(k == [1280, 800, 1] for k in kept), kept)
-    holder.wait(20)
-    check("...until it's gone", wait_until(lambda: shape() == [1280, 800, 2], 10), shape())
+    # (Its first size is larger than the browser's own window, then smaller; termium looks 0.15 s after a change.)
+    for first, wait in ((("800", "600"), "100"), (("640", "480"), "180")):
+        holder = subprocess.Popen(["bun", os.path.join(ROOT, "tests/support/cdp-ext.ts"), "viewport", scaled_url, "second", *first, "3", "1280", "800", wait],
+                                  stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline(); time.sleep(0.7)
+        kept = [shape() for _ in range(5)]
+        check(f"...while a connected client keeps its own pixel ratio at that very size (from {'x'.join(first)})",
+              holder.poll() is None and all(k == [1280, 800, 1] for k in kept), (holder.poll(), kept))
+        holder.wait(20)
+        check("...until it's gone", wait_until(lambda: shape() == [1280, 800, 2], 10), shape())
     # A page that says its pixel ratio is something else is put right once, not over and over.
     page_value("(() => { Object.defineProperty(window, 'devicePixelRatio', { get: () => 1 }); window.resizes = 0; addEventListener('resize', () => resizes++); })()",
                session="scaled")
