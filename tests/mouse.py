@@ -3,7 +3,7 @@
 Helium in a Ghostty-like PTY, driven only by clicks, right-clicks, the wheel
 and drags.
 
-Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, placeholders, update (default: all)
+Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, placeholders, update (default: all)
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-mouse-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "placeholders", "update"]
+PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "placeholders", "update"]
 profile = tempfile.mkdtemp(prefix="termium-mouse-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -270,6 +270,47 @@ try:
             check("the quit question shows whole beside its buttons", "Quit anyway?" in t.line(2) and "Yes" in t.line(2) and "No" in t.line(2), t.line(2))
             click_text(" No", row=2); time.sleep(0.5)
             check("clicking No stays", "Quit anyway?" not in t.line(2) and t.alive)
+        finally:
+            t.close()
+
+    if "overlap" in PARTS:
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse-ov", "--profile", profile, f"{BASE}/menu.html"],
+                 cols=120, rows=40, cwd=ROOT)
+        try:
+            t.wait_text("menu test", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            # A dialog that comes up while a menu is open: the menu makes way for it.
+            evaluate("(() => { setTimeout(() => { window.answer = confirm('Came late?'); }, 2000); return 1; })()")
+            click_text("menu test", row=1, button=2)
+            check("the tab menu opens", t.wait_text("Duplicate", 5))
+            check("a dialog coming up closes the menu over it", t.wait_text("Came late?", 5) and find("Duplicate") is None, t.line(2))
+            t.key("enter"); time.sleep(0.6)
+            check("...and Enter answers it", evaluate("window.answer") == [True], evaluate("window.answer"))
+            # Quitting with a menu open, unsaved changes: the question is what shows and answers.
+            t.click(220 + 300, 40 + 340); t.key("a"); time.sleep(0.3)
+            evaluate("(() => { window.guard = (e) => e.preventDefault(); addEventListener('beforeunload', guard); return 1; })()")
+            click_text("menu test", row=1, button=2); time.sleep(0.6); t.key("ctrl+q"); time.sleep(1.2)
+            check("Ctrl+Q with a menu open: the question shows, not the menu", "may have unsaved" in t.line(2) and find("Duplicate") is None, t.line(2))
+            click_text("No", row=2); time.sleep(0.6)
+            check("...and one click answers it", "Quit anyway?" not in t.line(2) and t.alive, t.line(2))
+            # A button held on the page when a menu opens: the page is told it's up.
+            evaluate("(() => { removeEventListener('beforeunload', guard); window.log = []; for (const k of ['mousedown', 'mouseup']) addEventListener(k, (e) => log.push(k + e.button), true); return 1; })()")
+            t.mouse(220 + 300, 40 + 340, 0, "press"); time.sleep(0.4)
+            click_text("menu test", row=1, button=2); time.sleep(0.6)
+            t.mouse(220 + 300, 40 + 340, 0, "release"); time.sleep(0.3); t.key("escape"); time.sleep(0.5)
+            check("a button held as a menu opens is let go on the page", evaluate("log.join()") == ["mousedown0,mouseup0"], evaluate("log.join()"))
+            t.click(220 + 300, 40 + 340, button=2)
+            check("...and the page menu still opens", t.wait_text("Copy page address", 5))
+            t.key("escape"); time.sleep(0.5)
+            # A slow page: no menu once the person has gone on.
+            evaluate("(() => { addEventListener('contextmenu', () => { const end = Date.now() + 1500; while (Date.now() < end); }, { once: true }); return 1; })()")
+            t.click(220 + 300, 40 + 340, button=2); time.sleep(0.4); t.key("x"); time.sleep(3)
+            check("a slow page's menu doesn't open over what the person does next", find("Copy page address") is None)
+            # A document written anew (document.open drops every listener).
+            evaluate("(() => { document.open(); document.write('<title>written</title><a href=/page.html style=position:absolute;left:20px;top:20px>a link</a>'); document.close(); return 1; })()")
+            time.sleep(1)
+            t.click(220 + 30, 40 + 28, button=2)
+            check("a document written with document.write has the page menu", t.wait_text("Open link in new tab", 5))
         finally:
             t.close()
 

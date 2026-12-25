@@ -398,6 +398,8 @@ export class App {
   private menu: Menu | null = null;
   /** The tab shown when the menu opened. */
   private menuTab: Tab | undefined;
+  /** The prompt under the menu when it opened. */
+  private menuPrompt: Prompt | null = null;
   /** The tab under the pointer (it shows its ×), or -1. */
   private tabHover = -1;
   /** First tab shown when the tab bar was scrolled by hand (wheel, ‹ ›); null: keep the active tab in view. */
@@ -2240,6 +2242,11 @@ export class App {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    // A question that comes up under a menu (a dialog, "Quit anyway?") is what to answer now: the menu goes.
+    if (this.menu && this.prompt && this.prompt !== this.menuPrompt) {
+      this.menu = null;
+      if (!this.redrawing) return this.fullRedraw();
+    }
     let s = "\x1b[?25l";
     this.clicks.clear();
     const mainCol = this.mainCol();
@@ -4029,8 +4036,11 @@ export class App {
   private openMenu(entries: MenuEntry[], point: { col: number; row: number }, opts: { title?: string; align?: "left" | "right" } = {}): void {
     if (!this.attached || this.covered()) return;
     if (this.mode !== "normal") this.setMode("normal");
+    // A button still held on a page: the menu takes its release.
+    this.releaseMouse(true);
     this.menu = new Menu(entries, point, { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
     this.menuTab = this.tab;
+    this.menuPrompt = this.prompt;
     // Pages under it are drawn around it from now on.
     this.fullRedraw();
   }
@@ -4218,6 +4228,7 @@ export class App {
     // (Linux fires contextmenu as the button goes down: from the press on.)
     const pressed = this.lastClick.time - 20;
     const t = this.ticket();
+    const input = this.lastKeyAt;
     await released;
     // The probe notes the click once every listener has run (a timer after it).
     await Bun.sleep(40);
@@ -4243,6 +4254,7 @@ export class App {
     };
     const found = (await Promise.all(sessions.map((sid) => ask(sid).catch(() => [])))).flat();
     // Older answers (a right-click termium didn't send, an agent's) aren't about this one.
+    if (this.lastKeyAt !== input) return; // (a slow page: the person has gone on to something else)
     const info = found.filter((i) => i.at >= pressed).sort((a, b) => b.at - a.at)[0];
     if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons || this.drag || this.reorder) return;
     const live = (run: () => void) => () => {

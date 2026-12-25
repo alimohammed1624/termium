@@ -234,7 +234,7 @@ export function around(r: Rect, hole: Rect): Rect[] {
 export const CONTEXT_PROBE = String.raw`(() => {
   if (window.__termiumContext) return;
   let last = null;
-  addEventListener("contextmenu", (e) => {
+  const note = (e) => {
     // (The path goes through shadow roots, which closest() stops at.)
     const a = e.composedPath().find((n) => n.matches && n.matches("a[href], area[href]"));
     let link = "";
@@ -247,7 +247,11 @@ export const CONTEXT_PROBE = String.raw`(() => {
       const selection = !(f && f.type === "password") && String(getSelection()).length > 0;
       last = { at: Date.now(), prevented: e.defaultPrevented, link, selection };
     });
-  }, true);
+  };
+  const listen = () => addEventListener("contextmenu", note, true);
+  listen();
+  // document.open() takes every listener away (adding one that's there does nothing).
+  new MutationObserver(listen).observe(document, { childList: true });
   // (Kept, not taken on read: termium picks the newest since its press, and
   // a scan for an earlier click mustn't take the answer for a later one.)
   window.__termiumContext = () => last;
