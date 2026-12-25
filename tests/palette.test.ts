@@ -3,9 +3,9 @@ import { actionItem, itemMatches, paletteRows, type PaletteItem } from "../src/p
 
 const noop = () => {};
 const action = (label: string, keys: string, keywords?: string) => actionItem({ label, keys, keywords, run: noop });
-const tab = (text: string, url: string): PaletteItem => ({ kind: "tab", text, keywords: url, run: noop });
-const seen = (text: string, url: string): PaletteItem => ({ kind: "history", text, keywords: url, run: noop });
-const go: PaletteItem = { kind: "go", text: "Search for split", run: noop };
+const tab = (text: string, url: string): PaletteItem => ({ kind: "tab", id: url, text, keywords: url, run: noop });
+const seen = (text: string, url: string): PaletteItem => ({ kind: "history", id: url, text, keywords: url, run: noop });
+const go: PaletteItem = { kind: "go", id: "go", text: "Search for split", run: noop };
 
 describe("palette", () => {
   test("matches every word, in text, shortcut or keywords, any case", () => {

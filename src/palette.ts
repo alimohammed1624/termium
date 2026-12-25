@@ -8,6 +8,8 @@ export type PaletteKind = "go" | "action" | "tab" | "history";
 
 export interface PaletteItem {
   kind: PaletteKind;
+  /** The same entry in a later list (the highlight stays on it). */
+  id: string;
   /** What the row says. */
   text: string;
   /** Shown dimmed at the right (an action's shortcut, a tab's place...). */
@@ -26,7 +28,7 @@ export interface PaletteAction {
 }
 
 export function actionItem(a: PaletteAction): PaletteItem {
-  return { kind: "action", text: a.label, hint: a.keys, keywords: a.keywords, run: a.run };
+  return { kind: "action", id: `action ${a.label}`, text: a.label, hint: a.keys, keywords: a.keywords, run: a.run };
 }
 
 /** Every word of `query` appears in the item's text, hint or keywords (case-insensitive). */

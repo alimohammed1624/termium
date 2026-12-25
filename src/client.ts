@@ -32,7 +32,7 @@ import {
   graphicsDir,
   sweepGraphicsFiles,
 } from "./session";
-import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough } from "./terminal";
+import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, takeCopies, throughTmux } from "./terminal";
 
 export interface ClientOptions {
   name: string;
@@ -72,6 +72,21 @@ function tmuxPassthroughSetting(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Inside tmux: its options for a copy, asked at each one (they can change while termium runs); "" if it doesn't say. */
+function tmuxCopyOptions(): { setClipboard: string; passthrough: string; maxBytes: number } {
+  let out = "";
+  try {
+    const args = ["display-message", "-p"];
+    if (process.env.TMUX_PANE) args.push("-t", process.env.TMUX_PANE);
+    const r = Bun.spawnSync(["tmux", ...args, "#{set-clipboard}|#{allow-passthrough}|#{input-buffer-size}"], { stdout: "pipe", stderr: "ignore" });
+    if (r.exitCode === 0) out = r.stdout.toString().trim();
+  } catch {}
+  const [setClipboard = "", passthrough = "", max] = out.split("|");
+  // tmux drops an escape sequence that doesn't fit its buffer, which grows by
+  // doubling up to this size (fixed before tmux 3.6, at today's default).
+  return { setClipboard, passthrough, maxBytes: 2 ** Math.floor(Math.log2(Number(max) || 1024 * 1024)) };
 }
 
 /**
@@ -348,8 +363,10 @@ export async function runClient(o: ClientOptions): Promise<void> {
   };
   let onCapsDone: (() => void) | null = null;
   let onGraphics: (() => void) | null = null;
-  /** The tmux flow-control query being waited for (see pump). */
-  let flowWait: { id: number; done: () => void } | null = null;
+  /** The tmux round trips being waited for, by query id (see pump). */
+  const flowWaits = new Map<number, () => void>();
+  /** The terminal has answered a graphics query: it does, so no answer means tmux dropped it. */
+  let graphicsAnswered = false;
   let onFileProbe: ((ok: boolean) => void) | null = null;
   /** Pictures go to the terminal as temporary files (tmux, terminal on this machine). */
   let fileTransport = false;
@@ -379,13 +396,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const parser = new InputParser((ev) => {
     switch (ev.type) {
       case "kittyGraphics":
+        graphicsAnswered = true;
         if (ev.id === 31) {
           caps.graphics = ev.message === "OK";
           onGraphics?.();
         } else if (ev.id === 32) {
           onFileProbe?.(ev.message === "OK");
-        } else if (flowWait && ev.id === flowWait.id) {
-          flowWait.done();
+        } else {
+          flowWaits.get(ev.id)?.();
         }
         return;
       case "kittyKeyboard":
@@ -432,12 +450,19 @@ export async function runClient(o: ClientOptions): Promise<void> {
   }
   let serverPid = 0;
 
+  /** Resolves once the last copy sent through tmux has arrived or failed (see sendCopy). */
+  let copiesDone: Promise<void> = Promise.resolve();
+  /** Before the terminal is given back: what was sent is written, and a copy's answer in (or the shell would read it as typed). */
+  const settled = async () => {
+    await Promise.race([copiesDone, Bun.sleep(1000)]);
+    await Promise.race([drained(), Bun.sleep(500)]);
+  };
   let leaving = false;
   /** Gives the terminal back and exits, saying why (or, with `then`, runs that instead of exiting). */
   const leave = async (code: number, message?: string, then?: () => Promise<void>) => {
     if (leaving) return;
     leaving = true;
-    await Promise.race([drained(), Bun.sleep(500)]);
+    await settled();
     restoreTerminal();
     try {
       process.stdin.setRawMode(false);
@@ -545,15 +570,13 @@ export async function runClient(o: ClientOptions): Promise<void> {
   }
   /** Called when our pane becomes the active one (tmux answers us again). */
   let onPaneActive: (() => void) | null = null;
-  if (inTmux) {
-    const timer = setInterval(() => {
-      const was = paneActive;
-      const wasVisible = paneVisible;
-      ({ active: paneActive, visible: paneVisible } = tmuxPane());
-      if ((paneActive && !was) || (paneVisible && !wasVisible)) onPaneActive?.();
-    }, 1000);
-    timer.unref?.();
-  }
+  const checkPane = () => {
+    const was = paneActive;
+    const wasVisible = paneVisible;
+    ({ active: paneActive, visible: paneVisible } = tmuxPane());
+    if ((paneActive && !was) || (paneVisible && !wasVisible)) onPaneActive?.();
+  };
+  if (inTmux) setInterval(checkPane, 1000).unref?.();
   if (inTmux && placeholders && caps.graphics && process.env.TERMIUM_TMUX_FILES !== "0") {
     fileProbe = unanswered || !paneActive ? "unknown" : await probeFiles();
     fileTransport = fileProbe === "yes";
@@ -655,28 +678,73 @@ export async function runClient(o: ClientOptions): Promise<void> {
   // was delivered), and within a picture slices are spaced out in time. A
   // query must never land between the chunks of one picture: the terminal
   // would take it as the end of that transfer.
-  const outQueue: { data: string; done?: () => void }[] = [];
+  const outQueue: { data: string; done?: () => void; copy?: boolean }[] = [];
   let pumping = false;
   let sent = 0;
   let flowSeq = 0;
   /** Round trips work (they don't while tmux has the pane hidden). */
   let flowOk = true;
   const budget = () => Math.max(8192, (process.stdout.columns || 80) * (process.stdout.rows || 24) * 2);
+  const newFlowId = () => 1_000_000 + (flowSeq = (flowSeq + 1) % 1_000_000);
+  const flowQuery = (id: number) => `\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`;
   const roundTrip = async (timeoutMs: number): Promise<boolean> => {
     if (!paneActive) {
       // Its answer would go to another pane: don't ask, just wait a little.
       await Bun.sleep(Math.min(timeoutMs, 300));
       return false;
     }
-    const id = 1_000_000 + (flowSeq = (flowSeq + 1) % 1_000_000);
+    const id = newFlowId();
     let answered = false;
-    const reply = new Promise<void>((r) => (flowWait = { id, done: () => ((answered = true), r()) }));
+    const reply = new Promise<void>((r) => flowWaits.set(id, () => ((answered = true), r())));
     parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
-    out(`\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`);
+    out(flowQuery(id));
     await Promise.race([reply, Bun.sleep(timeoutMs)]);
-    if (flowWait?.id === id) flowWait = null;
-    parser.expectApc = false;
+    flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
     return answered;
+  };
+  /**
+   * Puts a copy (an OSC 52 escape) on the terminal's clipboard through tmux.
+   * tmux only takes it from a program with set-clipboard on (the default is
+   * "external"), so it goes through its passthrough, as pictures do. tmux
+   * drops that while it has a redraw pending: sent again until the query
+   * that goes along is answered (whichever time it was sent: a slow link's
+   * answers come late). The session is told if it can't get there.
+   */
+  const sendCopy = async (copy: string): Promise<void> => {
+    const tmux = tmuxCopyOptions();
+    const failed = (why: string) => send({ t: "copyFailed", why });
+    const off = tmux.passthrough === "off";
+    if (off && tmux.setClipboard !== "on") return failed("tmux has allow-passthrough off");
+    if (copy.length + 100 > tmux.maxBytes) return failed("too long for tmux");
+    if (off) return out(copy);
+    if (tmux.setClipboard === "on") {
+      // tmux would have kept it in a paste buffer too.
+      try {
+        Bun.spawnSync(["tmux", "load-buffer", "-"], { stdin: Buffer.from(copy.replace(/^.*;|\x1b\\$/g, ""), "base64"), stdout: "ignore", stderr: "ignore" });
+      } catch {}
+    }
+    checkPane();
+    if (!paneActive || !graphicsAnswered) return out(throughTmux(copy)); // no way to know
+    const id = newFlowId();
+    let arrived = false;
+    const reply = new Promise<void>((r) => flowWaits.set(id, () => ((arrived = true), r())));
+    parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
+    for (const ms of [250, 500, 1000, 2000]) {
+      out(throughTmux(copy + flowQuery(id)));
+      await Promise.race([reply, Bun.sleep(ms)]);
+      if (arrived) break;
+      checkPane();
+      if (!paneActive) {
+        // Answers now go to another pane: no more questions, just the copy once more.
+        out(throughTmux(copy));
+        arrived = true;
+        break;
+      }
+    }
+    flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
+    if (!arrived) failed("tmux didn't pass it on");
   };
   /** tmux answers again: send the pictures once more, and see whether files work now. */
   let probing = false;
@@ -729,7 +797,12 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (pumping) return;
     pumping = true;
     while (outQueue.length) {
-      const { data, done } = outQueue.shift()!;
+      const { data, done, copy } = outQueue.shift()!;
+      if (copy) {
+        await sendCopy(data);
+        done?.();
+        continue;
+      }
       // The pictures go first, then the text; the pictures' order among
       // themselves (deletes before a reused id is sent again) is kept.
       const apcs = data.match(/\x1b_G[^\x1b]*\x1b\\/g) ?? [];
@@ -820,6 +893,13 @@ export async function runClient(o: ClientOptions): Promise<void> {
 
   /** Terminal output from the session. */
   const emit = (data: string, done?: () => void) => {
+    if (inTmux && data.includes("\x1b]52;")) {
+      // Through the queue: the query that goes along mustn't land between the chunks of a picture.
+      const taken = takeCopies(data);
+      data = taken.data;
+      for (const copy of taken.copies) copiesDone = new Promise((done) => outQueue.push({ data: copy, copy: true, done }));
+      void pump();
+    }
     if (!inTmux || !placeholders) return out(data, done);
     if (!paneVisible && data.includes("\x1b_G")) {
       // Not shown: tmux would drop the pictures anyway (and files would
@@ -858,7 +938,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     } else if (m?.t === "quitting") {
       // The session is ending: the terminal is ours again while it stops the browser.
       quitting = true;
-      void Promise.race([drained(), Bun.sleep(500)]).then(() => {
+      void settled().then(() => {
         restoreTerminal();
         try {
           process.stdin.setRawMode(false);
