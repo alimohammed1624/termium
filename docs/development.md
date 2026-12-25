@@ -21,6 +21,7 @@ python3 tests/e2e.py /tmp/termium-e2e    # screenshots land there
 python3 tests/lifecycle.py               # second instances, kill -9 recovery, bad terminals
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
+python3 tests/agent-indicator.py         # the mark on a tab and space an agent drives
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
 ```

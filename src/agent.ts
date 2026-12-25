@@ -103,6 +103,7 @@ export async function runCtl(app: App, cdp: CDP, req: CtlRequest, ctx: Ctx): Pro
     return await Promise.race([agent.run(req, timeoutMs), timeout]);
   } finally {
     clearTimeout(timer);
+    void agent.release(agent.underWay());
   }
 }
 
@@ -118,7 +119,7 @@ class Agent {
   private pending = new Set<Promise<unknown>>();
   /** What input has gone to the page so far (for an accurate account of a timeout). */
   private dispatched: string | null = null;
-  /** The pages this (acting) command acts on: marked as agent-driven in termium's UI meanwhile. */
+  /** The pages this command acts on: marked as agent-driven in termium's UI meanwhile. */
   private driven = new Set<Page>();
 
   constructor(
@@ -317,9 +318,13 @@ class Agent {
     return page;
   }
 
-  /** Marks a page an acting command acts on as agent-driven, until a moment after it ends (see release). */
-  private drive(page: Page): Page {
-    if (this.acting && !this.driven.has(page)) {
+  /**
+   * Marks a page an acting command acts on as agent-driven, until a moment
+   * after it ends (see release). `acts`: this one does, though it isn't queued
+   * with the ACTING ones (answering a dialog).
+   */
+  private drive(page: Page, acts = this.acting): Page {
+    if (acts && !this.driven.has(page)) {
       this.driven.add(page);
       this.app.agentDriving(page, true);
     }
@@ -457,6 +462,7 @@ class Agent {
     await this.personFree(page, Number(req.timeoutMs) || DEFAULT_TIMEOUT, "not answered", page);
     const d = page.dialog;
     if (!d) return { tab: page.num, answered: "already (by the person)" };
+    this.drive(page, true);
     this.app.agentDialog(page, !!req.accept, req.text ?? d.defaultPrompt);
     this.note(`${req.accept ? "accepted" : "dismissed"} a ${d.type} dialog`);
     return { tab: page.num, type: d.type, message: d.message, accepted: !!req.accept };

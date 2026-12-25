@@ -83,6 +83,8 @@ try:
     check("then only the dialog", h.wait_for(lambda: re.search(r" 2 ! ", tab_bar()) and not space_dot(1), 6), tab_bar())
     r = ctl("dialog", "dismiss")
     check("the agent dismisses it", r.returncode == 0 and h.wait_for(lambda: not re.search(r" 2 !", tab_bar()), 5), (r.stdout, r.stderr, tab_bar()))
+    check("answering it marks the tab and its space", h.wait_for(lambda: tab_dot(2) and space_dot(1), 2), (tab_bar(), space_row(1)))
+    check("and that mark clears", h.wait_for(lambda: not tab_dot(2) and not space_dot(1), 6), (tab_bar(), space_row(1)))
 
     # --- a tab in a space the person isn't on
     h.key("ctrl+b"); h.key("shift+n"); time.sleep(0.8); h.key("escape"); time.sleep(0.5)
