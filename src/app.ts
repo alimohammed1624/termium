@@ -2185,6 +2185,8 @@ export class App {
   private paletteShown = false;
   /** Mouse buttons pressed on the popup address bar (or just after it closed) and still down: their moves and releases go nowhere. */
   private paletteHeld = new Set<number>();
+  /** The last click that ran a row of it. */
+  private rowClick = { time: 0, col: 0, row: 0 };
 
   private drawChrome(): void {
     if (!this.started || this.closingAll || !this.attached) return;
@@ -3245,7 +3247,11 @@ export class App {
   private onKey(ev: KeyEvent): void {
     const release = ev.event === "release";
     if (this.enterHeld && ev.key === "Enter") {
-      if (ev.event === "repeat") return;
+      const now = Date.now();
+      if (ev.event === "repeat" || (ev.legacy && now < this.enterRepeats)) {
+        this.enterRepeats = now + 150;
+        return;
+      }
       this.enterHeld = false;
     }
     if (release) {
@@ -3573,8 +3579,7 @@ export class App {
   /** Keys the popup address bar's list takes (the rest edit its text): true if taken. */
   private paletteKey(p: UrlPrompt, ev: KeyEvent): boolean {
     if (ev.key === "Enter") {
-      this.enterHeld = true;
-      this.runPaletteItem(p);
+      if (ev.event !== "repeat") this.runPaletteItem(p, true);
       return true;
     }
     const steps: Record<string, number> = { arrowdown: 1, "ctrl+n": 1, arrowup: -1, "ctrl+p": -1, pagedown: 10, pageup: -10 };
@@ -3586,11 +3591,18 @@ export class App {
 
   /** The Enter that ran a row is still down: its repeats mustn't answer what that opened ("Leave this page?"), nor reach the page. */
   private enterHeld = false;
+  /** Until when an Enter counts as a repeat in a terminal that doesn't tell them apart (tmux): the usual delay before a key repeats, then its pace. */
+  private enterRepeats = 0;
 
   /** Closes the popup address bar and does what its highlighted row says (nothing highlighted: just closes). */
-  private runPaletteItem(p: UrlPrompt): void {
+  private runPaletteItem(p: UrlPrompt, byEnter = false): void {
     const item = this.paletteList(p)[p.sel];
     this.prompt = null;
+    if (byEnter) {
+      this.enterHeld = true;
+      // (Going to an address opens no question, and Enter on the new page may follow soon.)
+      this.enterRepeats = item?.kind === "action" ? Date.now() + 700 : 0;
+    }
     item?.run();
     this.queueChrome();
   }
@@ -3620,6 +3632,7 @@ export class App {
     // The row as drawn (the list may have changed since, with keys not yet drawn).
     const hit = hits.rows.find((h) => h.row === row);
     if (hit && ev.button === 0) {
+      this.rowClick = { time: Date.now(), col, row };
       this.prompt = null;
       if (this.mode !== "normal") this.setMode("normal");
       hit.item.run();
@@ -3930,6 +3943,14 @@ export class App {
         // A button pressed on a page before the popup opened is still that page's.
         else if (!this.paletteHeld.delete(ev.button) && this.mouseCapture) this.pageMouse(this.mouseCapture, ev, px, py);
       }
+      return;
+    }
+
+    // The second click of a double-click on one of its rows is the popup's too:
+    // the row may have opened another box there, or shown the page.
+    const rc = this.rowClick;
+    if (ev.action === "press" && Date.now() - rc.time < 450 && Math.abs(col - rc.col) <= 1 && row === rc.row) {
+      this.paletteHeld.add(ev.button);
       return;
     }
 

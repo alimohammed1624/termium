@@ -201,6 +201,8 @@ try:
         u.key("ctrl+l"); u.wait_for(uopen, 5); u.type(text); u.wait_idle(0.3, 5)
     def go(q):
         box(f"{BASE}/{q}"); u.key("enter"); u.wait_for(lambda: q in u.line(2) and not uopen(), 10); time.sleep(1)
+    def row_of(s):
+        return next(i for i in range(1, u.rows + 1) if s in u.line(i))
     def rows(icon):
         return [l for l in u.screen.display if f" {icon} " in l]
     check("second session loads", u.wait_text("termium test page", 40)); u.wait_idle(0.8, 10)
@@ -280,8 +282,24 @@ try:
     u.click(220 + int(inp[0] * 1.1), 40 + int(inp[1] * 1.1)); time.sleep(0.3); u.type("draft"); time.sleep(0.5)
     box(">close pane"); held()
     check("Enter held on 'Close pane' leaves \"Leave this page?\" to be answered", "Leave this page?" in u.line(2) and " 2 " in u.line(1), (u.line(1), u.line(2)))
-    u.key("enter")
+    u.key("escape"); time.sleep(0.5)
+    # (tmux and older terminals send a held key as so many presses.)
+    box(">close pane"); u.write("\r"); time.sleep(0.5)
+    for _ in range(8): u.write("\r"); time.sleep(0.04)
+    time.sleep(0.5)
+    check("...nor in a terminal that doesn't tell repeats apart", "Leave this page?" in u.line(2) and " 2 " in u.line(1), (u.line(1), u.line(2)))
+    u.write("\r")
     check("...and a new Enter answers it", u.wait_for(lambda: " 2 " not in u.line(1), 6), u.line(1))
+    # An Enter held since before the box came back doesn't submit its draft.
+    box("a draft"); u.key("ctrl+b"); u.key("r"); time.sleep(0.4)
+    u.write("\x1b[13;1:1u"); time.sleep(0.6); u.write("\x1b[13;1:2u\x1b[13;1:2u\x1b[13;1:3u"); time.sleep(0.5)
+    check("Enter held to end resizing keeps the box and its draft", uopen() and "a draft" in u.text(), u.text())
+    u.key("escape"); time.sleep(0.3)
+    # A double-click runs one row, though the first click opens another box in its place.
+    box(">split"); r = row_of("Split right"); c = u.line(r).find("Split right") + 3; tabs = len(uctl("tabs"))
+    u.click_cell(c, r); time.sleep(0.12); u.click_cell(c, r); time.sleep(1.5)
+    check("a double-click on 'Split right' splits once and does nothing else", len(uctl("tabs")) == tabs + 1 and uopen(), (len(uctl("tabs")), tabs, u.text()))
+    u.key("escape"); time.sleep(0.3)
     # No room for the box at all: the address line takes the text.
     u.resize(60, 2); time.sleep(0.6); box("tiny")
     check("two rows: the address line shows the text", "tiny" in u.line(2) and "›" not in u.text(), u.text())
