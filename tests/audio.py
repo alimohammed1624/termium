@@ -13,7 +13,7 @@ too: a muted tab still plays (not paused or suspended), it is just silent.
 Needs pipewire, wireplumber, pipewire-pulse, pactl and parec; skipped
 without them. Usage: python3 tests/audio.py
 """
-import array, json, math, os, shutil, signal, socket, subprocess, sys, tempfile, time
+import array, json, math, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -167,7 +167,7 @@ try:
     time.sleep(0.5)
     st2 = ctl_json("eval", "state()", "--tab", str(ids["media"])).get("value") or {}
     check("media: the page still plays, unaware (not paused, not el.muted, time runs)",
-          st.get("paused") is False and st.get("muted") is False and (st2.get("time") or 0) > (st.get("time") or 0), f"{st} {st2}")
+          st.get("paused") is False and st.get("muted") is False and st2.get("time") not in (None, st.get("time")), f"{st} {st2}")  # (it loops: the time can start over)
     check("media: clicking the icon didn't switch tabs", tab(ids["frame"]).get("active") is True, json.dumps(ctl_json("tabs")))
     # Survives switching to it and away.
     for n in ("1", "3"):
@@ -268,6 +268,17 @@ try:
     q = rms()
     check("worker: sound again", q > 1000, f"rms {q:.0f}")
     ctl("unmute", str(ids["media"]))
+
+    # The tab's right-click menu mutes it, and unmutes it.
+    for label, want in (("Mute", True), ("Unmute", False)):
+        t.click_cell(t.line(1).find(" 1 ") + 2, 1, 2)
+        at = lambda: next((r for r in range(1, t.rows + 1) if re.search(rf"\b{label}\b +\^B m", t.line(r))), 0)
+        t.wait_for(at, 5)
+        row = at()
+        if row:
+            t.click_cell(t.line(row).find(label) + 1, row)
+        check(f"tab menu: {label}", row > 0 and t.wait_for(lambda: tab(ids["media"]).get("muted") is want, 5), t.text()[:1500])
+    prefix("2")
 
     # 6. A tab bar too narrow for the icon: clicking what's left of the tab never mutes.
     prefix("b")  # no sidebar
