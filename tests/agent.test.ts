@@ -18,7 +18,31 @@ describe("parseKey", () => {
     expect(parseKey("ctrl++")).toMatchObject({ key: "+", modifiers: 2 });
     expect(parseKey("7")).toMatchObject({ code: "Digit7", vk: 55, text: "7" });
   });
+  test("punctuation: shifted as on a US keyboard, with the key's code", () => {
+    expect(parseKey("shift+1")).toMatchObject({ key: "!", code: "Digit1", vk: 49, text: "!", modifiers: 8 });
+    expect(parseKey("shift+;")).toMatchObject({ key: ":", code: "Semicolon", vk: 186, text: ":", modifiers: 8 });
+    expect(parseKey("/")).toMatchObject({ key: "/", code: "Slash", vk: 191, text: "/", modifiers: 0 });
+    expect(parseKey("?")).toMatchObject({ key: "?", code: "Slash", text: "?", modifiers: 0 });
+    expect(parseKey("shift+?")).toMatchObject({ key: "?", code: "Slash", text: "?", modifiers: 8 });
+    expect(parseKey("+")).toMatchObject({ key: "+", code: "Equal", vk: 187, text: "+", modifiers: 0 });
+    expect(parseKey("shift+=")).toMatchObject({ key: "+", code: "Equal", text: "+", modifiers: 8 });
+    expect(parseKey("shift++")).toMatchObject({ key: "+", code: "Equal", text: "+", modifiers: 8 });
+    expect(parseKey("ctrl++")).toMatchObject({ key: "+", code: "Equal", text: "", modifiers: 2 });
+    expect(parseKey("é")).toMatchObject({ key: "é", code: "", vk: 0, text: "é" });
+    const plain = "`1234567890-=[]\\;',./";
+    expect([...plain].map((c) => parseKey(`shift+${c}`).key).join("")).toBe('~!@#$%^&*()_+{}|:"<>?');
+    for (const c of plain) expect(parseKey(`shift+${c}`)).toMatchObject({ code: parseKey(c).code, vk: parseKey(c).vk });
+    expect([...plain].map((c) => parseKey(c).code).join(" ")).toBe(
+      "Backquote Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal " +
+        "BracketLeft BracketRight Backslash Semicolon Quote Comma Period Slash",
+    );
+    expect([...plain].map((c) => parseKey(c).vk)).toEqual([
+      192, 49, 50, 51, 52, 53, 54, 55, 56, 57, 48, 189, 187, 219, 221, 220, 186, 222, 188, 190, 191,
+    ]);
+  });
   test("bad keys are usage errors", () => {
+    expect(() => parseKey("++")).toThrow(CtlError);
+    expect(() => parseKey("ctrl+")).toThrow(CtlError);
     expect(() => parseKey("ctrl+bogus")).toThrow(CtlError);
     expect(() => parseKey("hyper+a")).toThrow(/unknown modifier/);
   });
