@@ -44,6 +44,7 @@ import {
 } from "./session";
 import { setSink } from "./terminal";
 import { DEFAULT_LEADER, parseLeader } from "./leader";
+import { isTheme, termColors, type TermColors } from "./theme";
 import {
   MAX_AGE_MS,
   cachePath,
@@ -61,7 +62,7 @@ import {
 } from "./update";
 
 /** Environment a session runs with that a restart keeps (see restartSession). */
-const RESTART_ENV = ["XDG_DATA_HOME", "XDG_STATE_HOME", "TERMIUM_BROWSER", "TERMIUM_SEARCH", "TERMIUM_DOWNLOAD_DIR", "TMPDIR", "HOME"];
+const RESTART_ENV = ["XDG_DATA_HOME", "XDG_STATE_HOME", "TERMIUM_BROWSER", "TERMIUM_SEARCH", "TERMIUM_DOWNLOAD_DIR", "TERMIUM_NATIVE_SCROLLBAR", "TMPDIR", "HOME"];
 
 /** A queued agent command whose time ran out before its turn. */
 const SKIPPED = Symbol("skipped");
@@ -97,12 +98,18 @@ export interface Hello {
   cwd?: string;
   /** Placeholder ids may use RGB colours (the terminal under tmux shows RGB). */
   rgbIds?: boolean;
+  /** The terminal shows 24-bit color (cut-off text fades out instead of ending in "…"). */
+  truecolor?: boolean;
   /** How pictures reach the terminal (for the log): "direct", "tmux-files" or "tmux-paced". */
   via?: string;
   /** The key that starts key commands in this terminal ("ctrl+space"; Ctrl+B if not said, as older clients don't). */
   leader?: string;
   /** Open this in a new tab (attaching to a session that's already running). */
   url?: string | null;
+  /** The chrome theme this terminal asked for (--theme, $TERMIUM_THEME): "auto" follows `colors`. */
+  theme?: string;
+  /** The terminal's own colors (its replies to OSC 10, 11 and 4), as 6-digit hex. */
+  colors?: TermColors;
   /** This terminal wants update news: the session checks for a newer termium while it's attached. */
   updateCheck?: boolean;
   /** How to run this terminal's termium (its binary, or bun and the script): a restart into it runs that. */
@@ -870,6 +877,10 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
       case "repaint":
         app?.repaintVisible();
         return;
+      case "copyFailed":
+        // The terminal's termium found the copy can't reach the clipboard (see sendCopy).
+        app?.copyFailed(String(msg.why ?? ""));
+        return;
       case "ping":
         c.send({ t: "pong" });
         return;
@@ -1037,7 +1048,10 @@ function terminalOf(h: Partial<Hello>) {
     pixelMouse: !!h.pixelMouse,
     placeholders: !!h.placeholders,
     rgbIds: !!h.rgbIds,
+    truecolor: !!h.truecolor,
     cwd: typeof h.cwd === "string" && h.cwd.startsWith("/") ? h.cwd : undefined,
     leader: leaderOf(h.leader),
+    theme: isTheme(h.theme) ? h.theme : undefined,
+    colors: termColors(h.colors),
   };
 }

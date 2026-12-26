@@ -14,11 +14,11 @@ const FALLBACK_LEADERS = ["ctrl+space", "ctrl+a"];
 
 /**
  * Ctrl+letters that can't be the leader: termium's own shortcuts (copy,
- * address bar, quit, reload, new tab, close), and ones a terminal sends as
+ * find, address bar, quit, reload, new tab, close), and ones a terminal sends as
  * another key (Tab, Enter, Backspace).
  */
 const RESERVED: Record<string, string> = {
-  c: "copies", l: "edits the address", q: "quits", r: "reloads", t: "opens a tab", w: "closes the pane",
+  c: "copies", f: "finds in the page", l: "edits the address", q: "quits", r: "reloads", t: "opens a tab", w: "closes the pane",
   h: "is Backspace in most terminals", i: "is Tab in terminals", j: "is Enter in terminals", m: "is Enter in terminals",
 };
 

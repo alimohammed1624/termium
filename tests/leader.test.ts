@@ -13,7 +13,7 @@ describe("parseLeader", () => {
   test("refuses what can't be a leader", () => {
     for (const s of ["", "a", "space", "alt-a", "ctrl-1", "ctrl-ab", "M-a", "None"]) expect("error" in parseLeader(s)).toBe(true);
     // termium's own shortcuts, and keys a terminal sends as Tab/Enter/Backspace
-    for (const k of "clqrtwhijm") expect((parseLeader(`ctrl-${k}`) as { error: string }).error).toContain(`Ctrl+${k.toUpperCase()}`);
+    for (const k of "cflqrtwhijm") expect((parseLeader(`ctrl-${k}`) as { error: string }).error).toContain(`Ctrl+${k.toUpperCase()}`);
   });
 });
 

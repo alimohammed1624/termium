@@ -37,9 +37,12 @@ import {
   transmitVirtual,
 } from "./terminal";
 import { decodePng, encodeRegion, type Raster } from "./png";
-import { SELECT_POPUP } from "./select-popup";
+import { SELECT_POPUP, selectPopupColors } from "./select-popup";
+import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
+import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
+import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
-import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
+import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
 
@@ -54,6 +57,10 @@ export interface Page {
   agentIds?: { gen: number; nodes: Set<number> };
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
+  /** The fresh page now in its place, once it crashed or hung (see recover). */
+  replacedBy?: Page;
+  /** That fresh page while it's on its way (its `placement.url` is where it will go). */
+  recovering?: { placement: { url?: string }; placed: Promise<Page | null> };
   /** An agent is closing it (see agentClose): "refused" once the page said it has unsaved changes. */
   agentClosing?: "yes" | "force" | "refused";
   /** Its browser context (another DevTools client's newContext() makes others). */
@@ -123,6 +130,16 @@ export interface Page {
   foreignTries?: number;
   loadingTries?: number;
   foreignPolls?: number;
+  /** How far it's scrolled, for its scrollbar (see trackScroll). */
+  scroll?: ScrollMetrics;
+  /** Document positions (CSS px from the top) marked in its scrollbar. */
+  scrollMarks?: number[];
+  /** The selected one of those (the current find match). */
+  scrollCurrent?: number;
+  /** A scroll query is running ("again": run another after it). */
+  scrollQuery?: "busy" | "again";
+  /** What its scrollbar shows now, to skip redrawing the same. */
+  barDrawn?: string;
 }
 
 /** A page as `termium ctl tabs` lists it. */
@@ -162,13 +179,24 @@ interface Space {
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
   | { kind: "split"; tab: Tab; next: Page; dir: Dir; editUrl: boolean; url?: string }
-  | { kind: "replace"; old: Page; url: string };
+  | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
   | { kind: "url"; edit: LineEdit; page: Page }
   | { kind: "file"; edit: LineEdit; page: Page; sessionId: string; backendNodeId: number; multiple: boolean }
   | { kind: "rename"; edit: LineEdit; space: Space }
   | { kind: "dialog"; edit: LineEdit; page: Page }
+  /**
+   * Find in page: `query` is the text last searched for, `result` its latest
+   * answer. One search runs at a time (`busy`); of those asked for meanwhile
+   * only the last is run (`next`). `target` is the match asked for while its
+   * answer is on its way, `steps` the Enters (+1) and Shift+Enters (-1)
+   * pressed before a new search answered, `scrolledAt` when find last scrolled.
+   */
+  | {
+      kind: "find"; edit: LineEdit; page: Page; query: string; result?: FindResult; target?: number; steps?: number;
+      busy?: boolean; next?: { mode: FindMode; index: number }; scrolledAt?: number;
+    }
   | { kind: "confirm"; tag: "quit" | "close" | "restart"; edit: LineEdit; message: string; onYes: () => void };
 
 type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update";
@@ -218,22 +246,11 @@ export interface AppOptions {
 
 // ---------------------------------------------------------------- style
 
-const C = {
-  crust: "11111b",
-  mantle: "181825",
-  base: "1e1e2e",
-  surface0: "313244",
-  surface1: "45475a",
-  overlay: "6c7086",
-  subtext: "a6adc8",
-  text: "cdd6f4",
-  mauve: "cba6f7",
-  blue: "89b4fa",
-  green: "a6e3a1",
-  red: "f38ba8",
-  yellow: "f9e2af",
-  peach: "fab387",
-};
+/**
+ * The chrome's colors (src/theme.ts): set from the attached terminal's
+ * palette, or the theme it asked for, on every attach.
+ */
+let C: Palette = CATPPUCCIN_MOCHA;
 const rgb = (hex: string) => `${parseInt(hex.slice(0, 2), 16)};${parseInt(hex.slice(2, 4), 16)};${parseInt(hex.slice(4, 6), 16)}`;
 const fg = (hex: string) => `\x1b[38;2;${rgb(hex)}m`;
 const bg = (hex: string) => `\x1b[48;2;${rgb(hex)}m`;
@@ -241,6 +258,20 @@ const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
 
+/** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
+let TRUECOLOR = false;
+/** `s` (in `from` on `on`) cut to `n` columns, fading out or with an ellipsis; `pad` fills the rest with spaces. */
+const clip = (s: string, n: number, from: string, on: string, pad = false) =>
+  TRUECOLOR ? (pad ? fadeFit : fade)(s, n, from, on) : (pad ? fit : truncate)(s, n);
+/** How a piece of text in a box is drawn. */
+interface Ink {
+  color: string;
+  bold?: boolean;
+}
+const inked = (i: Ink) => fg(i.color) + (i.bold ? BOLD : "");
+
+/** Shortcuts that open the address bar (also from the find bar, which stays up while you read). */
+const ADDRESS_KEYS = new Set(["ctrl+l", "f6", "alt+d"]);
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
   "ctrl+t", "ctrl+w", "ctrl+r", "f5", "shift+f5", "ctrl+shift+r", "alt+arrowleft", "alt+arrowright",
@@ -271,7 +302,7 @@ const BROWSER_SHORTCUTS = new Set([
 /** While a page is blocked on a JavaScript dialog, only these make sense. */
 const DIALOG_GLOBALS = new Set(["ctrl+t", "alt+=", "alt++", "alt+-", "alt+0"]);
 
-/** The viewport of a page opened while no terminal is attached (until one is). */
+/** The viewport of a page opened while no terminal is attached (until one is), at --scale if given (see detachedViewport). */
 const DETACHED_VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, screenWidth: 1920, screenHeight: 1080 };
 
 const SIDEBAR_W = 22;
@@ -288,6 +319,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["Ctrl+R / F5", "reload"],
   ["Alt+= / Alt+- / Alt+0", "zoom in / out / reset"],
   ["Ctrl+C", "copy selection to clipboard"],
+  ["Ctrl+F", "find in page (Enter / Shift+Enter, Esc)"],
   ["Ctrl+Q", "quit"],
   ["", ""],
   [`${leader} then…`, ""],
@@ -302,6 +334,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
   ["b", "toggle sidebar"],
+  ["f", "find in page"],
   [leader, `send ${leader} to the page`],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
@@ -380,12 +413,20 @@ export class App {
   private pageKeysDown = new Map<string, { page: Page; ev: KeyEvent }>();
   /** iframe (out-of-process) and worker sessions, mapped to the page they belong to. */
   private frameOwner = new Map<string, Page>();
+  /**
+   * Document session -> its script giving <select> popups the chrome's
+   * colors, the palette in it, and the queue its updates run in (one at a
+   * time, so a replaced script is always removed).
+   */
+  private themeScripts = new Map<string, { id: string | null; palette: Palette | null; queue: Promise<void> }>();
   private downloads = new Map<string, string>(); // guid -> suggested file name
   private lastMiddlePress = 0;
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
   private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
+  private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
   private chromeQueued = false;
   private started = false;
@@ -409,6 +450,7 @@ export class App {
       // Commands still waiting on that session will never be answered.
       this.cdp.failSession(p.sessionId);
       this.frameOwner.delete(p.sessionId);
+      this.themeScripts.delete(p.sessionId);
       this.onGone(this.pages.get(p.sessionId));
     });
     cdp.on("Target.targetDestroyed", (p) => this.onGone(this.byTarget.get(p.targetId)));
@@ -434,9 +476,21 @@ export class App {
     cdp.on("Page.frameStartedNavigating", navigating(true));
     cdp.on("Page.frameNavigated", navigating(false));
     // A new document (in the page or one of its frames): element ids handed out before are void.
-    cdp.on("Page.frameNavigated", (_p, sid) => {
+    cdp.on("Page.frameNavigated", (p, sid) => {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
+      if (!page || p.frame?.id !== page.targetId) return;
+      // A new document in the page: what find found there is gone.
+      if (this.prompt?.kind === "find" && this.prompt.page === page) {
+        this.prompt = null;
+        this.queueChrome();
+      }
+      // One come back to as it was left may still have its highlights.
+      if (p.type === "BackForwardCacheRestore") this.evalApart(page, CLEAR_FIND).catch(() => {});
+    });
+    // A page from the back/forward cache missed any change of colors since.
+    cdp.on("Page.frameNavigated", (p, sid) => {
+      if (p.type === "BackForwardCacheRestore" && sid && this.themeScripts.has(sid)) void this.themeDocument(sid, true);
     });
     cdp.on("Page.frameStoppedLoading", navigating(false));
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
@@ -464,7 +518,7 @@ export class App {
       if (!page || !sid || p.backendNodeId === undefined) return;
       page.fileChooser = { sessionId: sid, backendNodeId: p.backendNodeId, multiple: p.mode === "selectMultiple" };
       if (page === this.focused) {
-        if (this.prompt?.kind === "url" || this.prompt?.kind === "file") this.prompt = null;
+        if (this.prompt?.kind === "url" || this.prompt?.kind === "find" || this.prompt?.kind === "file") this.prompt = null;
         this.syncPrompt();
       } else {
         this.showToast("A page in another tab wants a file; it will ask when you switch to it", 4000);
@@ -634,6 +688,8 @@ export class App {
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
   private lastKeyAt = 0;
+  /** The page that press or click went to; null if termium itself took it (address bar, a prompt, help). */
+  private lastInputPage: Page | null = null;
 
   /** A page address is termium's own placeholder for a blank page (not a real #termium-... fragment). */
   isPlaceholder(url: string): boolean {
@@ -816,10 +872,42 @@ export class App {
       this.cdp.send("Inspector.enable", {}, sid),
       this.ua ? this.cdp.send("Emulation.setUserAgentOverride", this.ua, sid) : null,
       this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SELECT_POPUP, worldName: "termium", runImmediately: true }, sid),
+      this.themeDocument(sid),
+      // termium draws the page's scrollbar itself (TERMIUM_NATIVE_SCROLLBAR=1 keeps the browser's too).
+      process.env.TERMIUM_NATIVE_SCROLLBAR === "1" ? null :
+        this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: HIDE_PAGE_SCROLLBAR, worldName: "termium", runImmediately: true }, sid),
       this.cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }, sid),
       // Cross-site iframes and dedicated workers are separate targets.
       this.cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
+  }
+
+  /**
+   * Gives a document session's <select> popups the chrome's colors (in its
+   * documents now and those it loads later), replacing what it had. `again`:
+   * even if it has the current ones.
+   */
+  private themeDocument(sid: string, again = false): Promise<void> {
+    let doc = this.themeScripts.get(sid);
+    if (!doc) this.themeScripts.set(sid, (doc = { id: null, palette: null, queue: Promise.resolve() }));
+    const d = doc;
+    d.queue = d.queue
+      .then(async () => {
+        // Already in these colors, or the session is gone.
+        if ((d.palette === C && !again) || this.themeScripts.get(sid) !== d) return;
+        const palette = C;
+        if (d.id) await this.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: d.id }, sid).catch(() => {});
+        d.id = null;
+        const { identifier } = await this.cdp.send(
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: selectPopupColors(palette), worldName: "termium", runImmediately: true },
+          sid,
+        );
+        d.id = identifier;
+        d.palette = palette;
+      })
+      .catch((e) => this.opts.log(`theme ${sid}: ${e}`));
+    return d.queue;
   }
 
   private async onAttached(p: any, parent?: string): Promise<void> {
@@ -903,12 +991,13 @@ export class App {
       const middle = Date.now() - this.lastMiddlePress < 1500;
       if (middle) this.lastMiddlePress = 0; // one middle click, one background tab
       // A popup from a page you aren't looking at doesn't take focus either.
-      // A page another DevTools client opens (no opener in termium) waits in the
-      // background while the person is busy (editing the address, a prompt or
-      // help, or typing a moment ago): their draft and keys stay where they are.
-      // Popups and links from pages keep opening in front, as ever (the
-      // person's own clicks and keys open those).
-      const background = middle || (!!opener && opener !== this.focused) || (!opener && this.humanBusy());
+      // A page another DevTools client opens waits in the background while the
+      // person is busy (editing the address, a prompt or help, or typing a
+      // moment ago): their draft and keys stay where they are. Popups and links
+      // from the page they're on open in front if they just clicked or typed in
+      // it (that's what opens those), or have nothing open to lose.
+      const theirs = !!opener && opener === this.lastInputPage && Date.now() - this.lastKeyAt < 1500;
+      const background = middle || (opener ? opener !== this.focused || (this.humanEditing() && !theirs) : this.humanBusy());
       placement = { kind: "tab", space, index, editUrl: false, background };
     }
 
@@ -926,7 +1015,7 @@ export class App {
       this.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid),
       // No terminal to size it to (a session an agent started): a desktop-sized
       // page rather than the small headless window. A terminal attaching resizes it.
-      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", DETACHED_VIEWPORT, sid),
+      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", this.detachedViewport, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
 
     // Put it into the model before applying metrics so it gets the right size.
@@ -935,6 +1024,7 @@ export class App {
       const old = placement.old;
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
+      old.replacedBy = page;
       this.pages.delete(old.sessionId);
       this.byTarget.delete(old.targetId);
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
@@ -973,11 +1063,10 @@ export class App {
     placed?.(page);
     await run();
     await setup;
-    const target = placement.kind === "replace" ? (placement.url === "about:blank" ? undefined : placement.url) : placement.url;
     // A new page stays on about:blank#termium-N (shown as an empty address)
     // until something navigates it; navigating it away here would race the
-    // user's first navigation.
-    if (target) this.navigate(page, target);
+    // user's first navigation. (One that came during the setup is newer: it stands.)
+    if (placement.url && page.navSeq === 0) this.navigate(page, placement.url);
     if (placement.kind !== "replace" && placement.editUrl && this.focused === page) this.openUrlPrompt(page, "");
     this.fullRedraw();
     this.onFirstPage?.();
@@ -1147,6 +1236,12 @@ export class App {
       return;
     }
     page.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt ?? "", sessionId: sid };
+    // A dialog ends a drag of its page's scrollbar, and drops the scroll it
+    // had waiting (it would only run once the dialog is answered).
+    if (this.barDrag?.page === page) {
+      this.barDrag = null;
+      this.pendingMoves.delete(page);
+    }
     const loc = this.locate(page);
     // A page termium is closing asks "leave?": show it. Otherwise a dialog in
     // a page you're not looking at waits (marked "!") instead of grabbing focus.
@@ -1224,9 +1319,9 @@ export class App {
     }
   }
 
-  /** Crashed. (A hung renderer is found by `responsive`; a slow server is neither.) */
+  /** Crashed, or being replaced. (A hung renderer is found by `responsive`; a slow server is neither.) */
   private wedged(page: Page): boolean {
-    return page.crashed;
+    return page.crashed || !!page.recovering;
   }
 
   /** Whether the page's renderer answers at all (a hung one never does). */
@@ -1239,13 +1334,13 @@ export class App {
 
   /** Navigates; a crashed page, or one whose renderer is hung, is replaced by a fresh one. */
   private go(page: Page, url: string): void {
-    if (this.wedged(page)) return this.recover(page, url);
+    if (this.wedged(page)) return void this.recover(page, url);
     this.navigate(page, url);
     this.watchHang(page, page.navSeq, url);
   }
 
   private reload(page: Page, ignoreCache = false): void {
-    if (this.wedged(page)) return this.recover(page, page.url);
+    if (this.wedged(page)) return void this.recover(page, page.url);
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -1274,20 +1369,32 @@ export class App {
       await Bun.sleep(2000);
       if (page.navSeq !== seq || page.dialog || !this.pages.has(page.sessionId)) return;
       if (await this.responsive(page, 3000)) return;
-      if (page.navSeq === seq && !page.dialog && this.pages.has(page.sessionId)) {
+      if (page.navSeq === seq && !page.dialog && !page.recovering && this.pages.has(page.sessionId)) {
         this.showToast("The page stopped responding; opened it again");
-        this.recover(page, url);
+        void this.recover(page, url);
       }
     }, 8000);
   }
 
   /**
    * A crashed page (especially one that crashed mid-navigation) may not
-   * come back from a reload, so it's replaced in place by a fresh page.
+   * come back from a reload, so it's replaced in place by a fresh page
+   * (null: it never came). Asked again meanwhile, that page goes to the
+   * newer address.
    */
-  private recover(page: Page, url: string): void {
-    const target = url && !url.includes(MARKER) ? url : "about:blank";
-    void this.createPage({ kind: "replace", old: page, url: target });
+  private recover(page: Page, url: string): Promise<Page | null> {
+    const target = this.isPlaceholder(url) ? undefined : url;
+    if (page.recovering) {
+      page.recovering.placement.url = target;
+      return page.recovering.placed;
+    }
+    const placement: Placement = { kind: "replace", old: page, url: target };
+    const placed = this.placePage(placement).then((p) => {
+      if (!p) page.recovering = undefined;
+      return p;
+    });
+    page.recovering = { placement, placed };
+    return placed;
   }
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */
@@ -1448,8 +1555,10 @@ export class App {
    * A terminal attached: draw everything for it from scratch, at its size.
    * Image ids and positions from an earlier terminal mean nothing to it.
    */
-  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; leader?: string }): void {
+  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean; leader?: string }): void {
     if (t.cwd) this.cwd = t.cwd;
+    TRUECOLOR = !!t.truecolor;
+    this.setPalette(resolvePalette(t.theme, t.colors));
     this.leader = t.leader ?? DEFAULT_LEADER;
     // Nothing half-typed on the previous terminal carries over (a pending
     // leader key would turn this one's first key into a command), nor
@@ -1458,7 +1567,7 @@ export class App {
     // page. (A page's own dialog or file chooser stays: the page waits on it.)
     this.resetInput();
     if (this.mode === "update" || this.mode === "help") this.mode = "normal";
-    if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "confirm")) this.prompt = null;
+    if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "find" || this.prompt.kind === "confirm")) this.prompt = null;
     this.terminalGen++;
     this.attached = true;
     this.pixelMouse = t.pixelMouse;
@@ -1521,11 +1630,20 @@ export class App {
     for (const page of this.geom.keys()) if (page.imageIds.length) this.paint(page);
   }
 
+  /** Draws the chrome (and <select> popups) in `p` from now on. */
+  private setPalette(p: Palette): void {
+    if (JSON.stringify(p) === JSON.stringify(C)) return;
+    C = p;
+    for (const sid of this.themeScripts.keys()) void this.themeDocument(sid);
+  }
+
   /** The terminal went away: stop drawing and stop the screencasts until one attaches again. */
   detach(): void {
     this.terminalGen++;
     this.attached = false;
     this.resetInput();
+    if (this.prompt?.kind === "find") this.prompt = null;
+    this.syncFind();
     if (this.started) this.relayout();
   }
 
@@ -1542,24 +1660,36 @@ export class App {
     for (const { page, ev } of this.syntheticDown.values()) {
       if (this.pages.has(page.sessionId)) this.domKey(page, { ...ev, event: "release" }, "keyup");
     }
+    this.releaseMouse();
+    this.drag = null;
+    this.barDrag = null;
+    this.hoverPage = null;
+    this.pageKeysDown.clear();
+    this.syntheticDown.clear();
+  }
+
+  /**
+   * Lets go of the mouse buttons held on a page (the terminal or the page's
+   * tab went away: their release won't come), telling the page. With
+   * `offPage` they're let go well off it, as outside a window: a drag ends,
+   * but a button or link pressed isn't clicked (unless it captures the pointer).
+   */
+  private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
     if (this.mouseButtons && at && this.pages.has(at.page.sessionId)) {
+      this.pendingMoves.delete(at.page);
       let buttons = this.mouseButtons;
       for (const [bit, name] of [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]] as const) {
         if (!(buttons & bit)) continue;
         buttons &= ~bit;
         this.cdp
-          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
+          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: offPage ? -100_000 : at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
           .catch(() => {});
       }
     }
     this.mousePressedAt = null;
     this.mouseCapture = null;
     this.mouseButtons = 0;
-    this.drag = null;
-    this.hoverPage = null;
-    this.pageKeysDown.clear();
-    this.syntheticDown.clear();
   }
 
   /** Drops input queued (before the app was ready) by a terminal that's gone. */
@@ -1585,6 +1715,10 @@ export class App {
     return Math.round(base * this.zoom * 100) / 100;
   }
 
+  private get detachedViewport() {
+    return { ...DETACHED_VIEWPORT, deviceScaleFactor: this.opts.scale ?? DETACHED_VIEWPORT.deviceScaleFactor };
+  }
+
   private mainCol(): number {
     return (this.sidebar || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
   }
@@ -1605,13 +1739,15 @@ export class App {
     if (tab && this.attached) {
       const multi = leaves(tab.root).length > 1;
       const root = tab.zoomed ? leaf(tab.focused) : tab.root;
-      const { panes, seps } = computeLayout(root, this.paneArea(), multi);
+      const { panes, seps } = computeLayout(root, this.paneArea(), multi, true);
       for (const p of panes) {
         this.geom.set(p.item, p);
         if (p.content.cols > 0 && p.content.rows > 0) visible.add(p.item);
       }
       this.seps = tab.zoomed ? [] : seps;
     }
+    // The page a button is held on isn't shown any more, so it wouldn't get the release either.
+    if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
@@ -1749,7 +1885,7 @@ export class App {
     const css = page.css;
     // (A background tab never shown yet has no size of its own: it gets one when shown.)
     if (!css && this.attached) return;
-    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : DETACHED_VIEWPORT;
+    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
     if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
@@ -1758,9 +1894,40 @@ export class App {
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */
@@ -1969,6 +2136,9 @@ export class App {
   private onFrame(p: any, sid: string | undefined): void {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page) return;
+    // Any frame may mean it scrolled, even one that isn't painted (at HiDPI,
+    // one with the same picture as the last).
+    if (this.geom.get(page)?.bar) this.trackScroll(page);
     const m = p.metadata;
     // Just after a resize or a restarted screencast (until a frame of the new
     // shape comes, for 2 s at most), a frame of the viewport as it was can
@@ -2150,6 +2320,7 @@ export class App {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    this.syncFind();
     let s = "\x1b[?25l";
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
@@ -2175,9 +2346,9 @@ export class App {
     const line = (row: number, text: string, style: string) => {
       s += at(row, 1) + style + fit(text, w) + RESET;
     };
-    const base = bg(C.mantle) + fg(C.subtext);
-    line(1, " termium", bg(C.mantle) + fg(C.mauve) + BOLD);
-    line(2, " SPACES", base + "\x1b[2m");
+    const base = bg(C.panel) + fg(C.muted);
+    line(1, " termium", bg(C.panel) + fg(C.accent) + BOLD);
+    line(2, " SPACES", base + fg(C.dim));
     this.spaceHits = [];
     let row = 3;
     const fits = Math.max(1, this.rows - 4);
@@ -2189,22 +2360,21 @@ export class App {
       const cursor = this.mode === "spaces" && i === this.spaceCursor;
       const marker = cursor ? "▸" : active ? "●" : " ";
       const count = `${space.tabs.length}`;
-      const name = truncate(`${marker} ${i + 1} ${space.name}`, w - count.length - 2);
+      const on = cursor ? C.hover : active ? C.surface : C.panel;
+      const ink = cursor || active ? C.text : C.muted;
+      // " name count ": a blank before, between and after.
+      const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
       const text = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
-      const style = cursor
-        ? bg(C.surface1) + fg(C.text) + BOLD
-        : active
-          ? bg(C.surface0) + fg(C.text) + BOLD
-          : base;
-      line(row, text, style);
+      // Exactly w columns already (fit would strip a fade's colors).
+      s += at(row, 1) + bg(on) + fg(ink) + (cursor || active ? BOLD : "") + text + RESET;
       this.spaceHits.push({ row, index: i });
       row++;
     });
     this.newSpaceRow = row <= this.rows - 1 ? row : -1;
-    if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.overlay));
+    if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.dim));
     for (; row < this.rows; row++) line(row, "", base);
     const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
-    line(this.rows, hint, base + fg(C.overlay));
+    line(this.rows, hint, base + fg(C.dim));
     return s;
   }
 
@@ -2216,27 +2386,31 @@ export class App {
     this.badgeHit = badge && bw ? [col + w, col + full] : null;
     const space = this.space;
     const tabs = space?.tabs ?? [];
-    const items = tabs.map((tab, i) => {
+    const active = space?.active ?? 0;
+    // A tab's label, its title cut to `max` columns.
+    const item = (i: number, max: number) => {
+      const tab = tabs[i]!;
       const pages = leaves(tab.root);
       const title = pageTitle(tab.focused);
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       const dot = pages.some((p) => p.dialog) ? "! " : pages.some((p) => p.loading) ? "◌ " : "";
-      return ` ${i + 1} ${dot}${truncate(title, 22)}${extra} `;
-    });
+      const cut = i === active ? clip(title, max, C.text, C.background) : clip(title, max, C.dim, C.backdrop);
+      return ` ${i + 1} ${dot}${cut}${extra} `;
+    };
+    const items = tabs.map((_, i) => item(i, 22));
     const plus = " + ";
     // Scroll so the active tab is visible.
     let first = 0;
-    const active = space?.active ?? 0;
     const total = (from: number, to: number) => items.slice(from, to + 1).reduce((a, t) => a + width(t) + 1, 0);
     const markers = (from: number) => (from > 0 ? 1 : 0) + (active < items.length - 1 ? 1 : 0);
     while (first < active && total(first, active) + width(plus) + markers(first) > w) first++;
 
-    let s = at(1, col) + bg(C.crust);
+    let s = at(1, col) + bg(C.backdrop);
     let used = 0;
     this.tabHits = [];
     if (first > 0) {
       // Tabs scrolled off to the left.
-      s += fg(C.peach) + "‹";
+      s += fg(C.orange) + "‹";
       used += 1;
     }
     let last = first - 1;
@@ -2244,34 +2418,36 @@ export class App {
       const text = items[i]!;
       const tw = width(text);
       const more = i < items.length - 1 ? 1 : 0; // room for a "›" if tabs follow
-      if (used + tw + width(plus) + more > w) break;
+      if (used + tw + 1 + width(plus) + more > w) break; // the tab, its "│", "+" and maybe "›"
       last = i;
-      const style = i === active ? bg(C.base) + fg(C.text) + BOLD : bg(C.crust) + fg(C.overlay);
-      s += style + text + RESET + bg(C.crust) + fg(C.surface1) + "│";
+      const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
+      s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
       used += tw + 1;
     }
     if (last < first && items.length > 0) {
       // Not even the active tab fits whole: show it cut to the space there is.
       const room = Math.max(1, w - used - width(plus) - (active < items.length - 1 ? 1 : 0));
-      const text = truncate(items[active]!, room);
-      s += bg(C.base) + fg(C.text) + BOLD + text + RESET + bg(C.crust);
+      // The title gives way first; the whole label is cut only if its number and pane count don't fit.
+      const frame = width(item(active, 0));
+      const text = room >= frame ? item(active, Math.min(22, room - frame)) : clip(item(active, Infinity), room, C.text, C.background);
+      s += bg(C.background) + fg(C.text) + BOLD + text + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: active });
       used += width(text);
       last = active;
     }
     if (last < items.length - 1) {
       // Tabs that don't fit on the right.
-      s += bg(C.crust) + fg(C.peach) + "›";
+      s += bg(C.backdrop) + fg(C.orange) + "›";
       used += 1;
     }
     this.newTabHit = { start: col + used, end: col + used + width(plus) };
-    s += bg(C.crust) + fg(C.subtext) + plus;
+    s += bg(C.backdrop) + fg(C.muted) + plus;
     used += width(plus);
     const label = this.space ? ` ${this.space.name} ` : "";
     const pad = w - used;
     if (pad > 0) {
-      s += bg(C.crust) + fg(C.overlay) + (pad > width(label) + 1 ? " ".repeat(pad - width(label)) + label : " ".repeat(pad));
+      s += bg(C.backdrop) + fg(C.dim) + (pad > width(label) + 1 ? " ".repeat(pad - width(label)) + label : " ".repeat(pad));
     }
     if (badge && bw) s += RESET + at(1, col + w) + badge.style + truncate(badge.text, bw);
     return s + RESET;
@@ -2299,7 +2475,7 @@ export class App {
 
   private drawUrlBar(col: number, w: number): string {
     const page = this.focused;
-    const barBg = bg(C.base);
+    const barBg = bg(C.background);
     let s = at(2, col) + barBg;
     const mode = this.modeLabel();
     const zoom = this.zoom !== 1 ? ` ${Math.round(this.zoom * 100)}% ` : "";
@@ -2312,10 +2488,10 @@ export class App {
 
     const prompt = this.prompt;
     if (prompt && prompt.kind === "confirm") {
-      const text = fit(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW);
+      const text = clip(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW, C.onYellow, C.yellow, true);
       this.promptCursor = null;
       this.navHits = null;
-      return s + bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
+      return s + bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET + bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
     }
     if (prompt && prompt.kind === "dialog") {
       const d = prompt.page.dialog;
@@ -2325,18 +2501,18 @@ export class App {
         d?.type === "beforeunload" ? "Leave this page? [Enter] Leave  [Esc] Stay" :
         `${d?.message ?? ""}  [Enter] OK`;
       const fieldW = w - modeW - 4;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW);
-      s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+      const text = clip(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW, C.onYellow, C.yellow, true);
+      s += bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET;
       if (d?.type === "prompt") {
         const rest = w - modeW - width(text);
         const v = prompt.edit.view(rest - 2);
         this.promptCursor = { row: 2, col: col + width(text) + 1 + v.cursorCol };
-        s += bg(C.surface0) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
+        s += bg(C.surface) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
       } else {
         this.promptCursor = null;
         s += barBg + " ".repeat(Math.max(0, w - modeW - width(text)));
       }
-      s += bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
+      s += bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
       this.navHits = null;
       return s;
     }
@@ -2344,7 +2520,7 @@ export class App {
     const back = " ← ";
     const fwd = " → ";
     const reload = page?.loading ? " ✕ " : " ⟳ ";
-    const btnStyle = barBg + fg(C.subtext);
+    const btnStyle = barBg + fg(C.muted);
     s += btnStyle + back + fwd + reload + " ";
     const urlStart = col + width(back + fwd + reload) + 1;
     const fieldW = Math.max(4, w - (urlStart - col) - rightW - modeW - 1);
@@ -2355,30 +2531,36 @@ export class App {
       url: [urlStart, urlStart + fieldW],
     };
 
-    if (prompt && (prompt.kind === "url" || prompt.kind === "rename" || prompt.kind === "file")) {
+    if (prompt && (prompt.kind === "url" || prompt.kind === "rename" || prompt.kind === "file" || prompt.kind === "find")) {
       const label =
         prompt.kind === "rename" ? "Rename space: " :
+        prompt.kind === "find" ? "Find: " :
         prompt.kind === "file" ? (prompt.multiple ? "Upload files (space-separated): " : "Upload file: ") : "";
-      const v = prompt.edit.view(fieldW - 2 - width(label));
+      // The match count, at the field's right end (if that leaves room for the text).
+      const found = prompt.kind === "find" && prompt.edit.text && prompt.result ? ` ${findCount(prompt.result)} ` : "";
+      const count = fieldW - 2 - width(label) - width(found) >= 8 ? found : "";
+      const v = prompt.edit.view(fieldW - 2 - width(label) - width(count));
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
         : v.text;
-      s += bg(C.surface1) + fg(C.text) + " " + fg(C.overlay) + label + fg(C.text) + text +
-        " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text))) + RESET;
+      s += bg(C.hover) + fg(C.text) + " " + fg(C.muted) + label + fg(C.text) + text +
+        " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text) - width(count))) +
+        fg(prompt.kind === "find" && prompt.result?.total === 0 ? C.red : C.muted) + count + RESET;
       this.promptCursor = prompt.edit.selectAll ? null : { row: 2, col: urlStart + 1 + width(label) + v.cursorCol };
     } else {
       this.promptCursor = null;
       const url = page ? displayUrl(page) : "";
       const secure = url.startsWith("https://");
       const shown = url.replace(/^https:\/\//, "");
-      const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.overlay) + "  ";
-      s += bg(C.surface0) + " " + icon + fg(C.text) + fit(shown, fieldW - 1 - 2) + RESET;
+      const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.dim) + "  ";
+      s += bg(C.surface) + " " + icon + fg(C.text) + clip(shown, fieldW - 1 - 2, C.text, C.surface, true) + RESET;
     }
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    if (rightW > 0) s += barBg + (notice.text ? notice.style : fg(C.peach)) + fit(right, rightW);
-    if (modeW) s += bg(C.mauve) + fg(C.crust) + BOLD + mode;
+    // (A notice is worded to fit; a toast may be cut.)
+    if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
+    if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
     if (used < w) s += RESET + barBg + " ".repeat(w - used);
     return s + RESET;
@@ -2399,18 +2581,81 @@ export class App {
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
       const focused = tab?.focused === page;
-      const style = focused ? bg(C.surface1) + fg(C.text) + BOLD : bg(C.mantle) + fg(C.overlay);
+      const [ink, on] = focused ? [C.text, C.hover] : [C.dim, C.panel];
+      const style = bg(on) + fg(ink) + (focused ? BOLD : "");
       const host = page.url.includes(MARKER) ? "" : hostOf(page.url);
       const title = pageTitle(page) === page.url.replace(/^https?:\/\//, "") ? "" : pageTitle(page);
       const flag = page.dialog ? "! " : page.loading ? "◌ " : "";
       const text = ` ${flag}${title}${title && host ? " — " : ""}${host}`;
-      s += at(g.header.row, g.header.col) + style + fit(text, g.header.cols) + RESET;
+      s += at(g.header.row, g.header.col) + style + clip(text, g.header.cols, ink, on, true) + RESET;
     }
+    for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
     for (const sep of this.seps) {
       if (sep.split.dir !== "h") continue;
       for (let r = 0; r < sep.rect.rows; r++) {
-        s += at(sep.rect.row + r, sep.rect.col) + bg(C.crust) + fg(C.surface1) + "│";
+        s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.line) + "│";
       }
+    }
+    return s + RESET;
+  }
+
+  /**
+   * Reads how far the page is scrolled and redraws its scrollbar if that
+   * changed. Runs as frames are painted (scrolling repaints the page), at
+   * most one query at a time per page.
+   */
+  private trackScroll(page: Page): void {
+    if (page.scrollQuery) {
+      page.scrollQuery = "again";
+      return;
+    }
+    page.scrollQuery = "busy";
+    const sid = page.sessionId;
+    // A busy page answers late: its answer still counts, but the next query doesn't wait for it.
+    const answer = this.cdp.send("Page.getLayoutMetrics", {}, sid)
+      .then((m: any) => {
+        const v = m?.cssLayoutViewport;
+        const total = m?.cssContentSize?.height;
+        if (!v || typeof total !== "number") return;
+        const relaid = !!page.scroll && page.scroll.total !== total;
+        page.scroll = { y: v.pageY, view: v.clientHeight, total };
+        this.redrawScrollbar(page);
+        // The document's height changed: the matches may have moved. (Just after a
+        // step, that's often what the step brought into view being laid out.)
+        const p = this.prompt;
+        if (relaid && p?.kind === "find" && p.page === page && p.query) {
+          this.runFind(p, Date.now() - (p.scrolledAt ?? 0) < 1000 ? "settle" : "keep", p.target ?? p.result?.index ?? 0);
+        }
+      })
+      .catch(() => {});
+    void Promise.race([answer, Bun.sleep(1000)])
+      .finally(() => {
+        const again = page.scrollQuery === "again";
+        page.scrollQuery = undefined;
+        if (again && this.pages.has(sid) && this.geom.get(page)?.bar) this.trackScroll(page);
+      });
+  }
+
+  /** Draws the page's scrollbar now, unless it already shows the same. */
+  private redrawScrollbar(page: Page): void {
+    const bar = this.geom.get(page)?.bar;
+    if (!bar || !this.started || !this.attached || this.closingAll || this.covered()) return;
+    const s = this.scrollbarSeq(page, bar, false);
+    if (s) out(this.sync(s + this.cursorSeq()));
+  }
+
+  /** The page's scrollbar (an empty column when it doesn't scroll); "" if unchanged and not `always`. */
+  private scrollbarSeq(page: Page, bar: Rect, always = true): string {
+    const cells = barCells(page.scroll, bar.rows, page.scrollMarks, page.scrollCurrent);
+    const dragged = this.barDrag?.page === page;
+    const key = `${bar.row},${bar.col},${bar.rows}:${dragged}:${cells?.map((c) => c.ch + c.fg + c.bg).join() ?? ""}`;
+    if (!always && key === page.barDrawn) return "";
+    page.barDrawn = key;
+    const colour = { thumb: dragged ? C.muted : C.dim, track: C.backdrop, mark: C.yellow, current: C.orange };
+    let s = "";
+    for (let r = 0; r < bar.rows; r++) {
+      const c = cells?.[r];
+      s += at(bar.row + r, bar.col) + (c ? bg(colour[c.bg]) + fg(colour[c.fg]) + c.ch : bg(C.backdrop) + " ");
     }
     return s + RESET;
   }
@@ -2453,69 +2698,78 @@ export class App {
     const shown = lines.slice(0, Math.max(1, r.rows - 3));
     const left = r.col + Math.max(0, Math.floor((r.cols - inner - 4) / 2));
     const top = r.row + 1;
-    for (let i = 0; i < r.rows; i++) s += at(r.row + i, r.col) + bg(C.crust) + " ".repeat(r.cols);
-    s += at(top, left) + bg(C.base) + fg(C.yellow) + BOLD + fit("  ⚠ The page says:", inner + 4) + RESET;
+    for (let i = 0; i < r.rows; i++) s += at(r.row + i, r.col) + bg(C.backdrop) + " ".repeat(r.cols);
+    s += at(top, left) + bg(C.background) + fg(C.yellow) + BOLD + clip("  ⚠ The page says:", inner + 4, C.yellow, C.background, true) + RESET;
     shown.forEach((line, i) => {
-      s += at(top + 1 + i, left) + bg(C.base) + fg(C.text) + fit(`  ${line}`, inner + 4) + RESET;
+      s += at(top + 1 + i, left) + bg(C.background) + fg(C.text) + fit(`  ${line}`, inner + 4) + RESET;
     });
     return s;
   }
 
-  /** The key reference, drawn over the (blanked) pane area; two columns if it's short. */
+  /**
+   * The key reference, drawn over the (blanked) pane area; two columns if
+   * it's short. Too narrow a pane area takes the sidebar's columns as well,
+   * and descriptions that still don't fit wrap as far as there are rows.
+   */
   private helpOverlay(): string {
-    const area = this.paneArea();
+    let area = this.paneArea();
     const HELP = helpTable(this.leaderLabel());
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
+    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
-    const news: [style: string, text: string][] = [];
+    const news: [ink: Ink, text: string][] = [];
     const cur = this.opts.version;
     if (!this.updatesShown) {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
-      news.push([fg(C.yellow) + BOLD, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([fg(C.text), `  installed; this session runs the old one until it restarts: ${this.leaderLabel()} U`]);
+      news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
+      news.push([{ color: C.text }, `  installed; this session runs the old one until it restarts: ${this.leaderLabel()} U`]);
     } else if (this.updateLatest) {
-      news.push([fg(C.green) + BOLD, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([fg(C.text), `  ${this.leaderLabel()} U updates, or run:`]);
+      news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
+      news.push([{ color: C.text }, `  ${this.leaderLabel()} U updates, or run:`]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
     if (cmd) {
-      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([fg(C.blue), `  ${l}`]);
+      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([{ color: C.link }, `  ${l}`]);
     }
-    if (news.length) news.push(["", ""]);
+    if (news.length) news.push([{ color: C.text }, ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
-    const perCol = Math.ceil(HELP.length / columns);
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
+    const help = columns === 1 ? helpLines(HELP, boxW, area.rows - news.length - 4) : { keyW, lines: HELP };
+    const perCol = Math.ceil(help.lines.length / columns);
     const boxH = Math.min(area.rows, perCol + news.length + 4);
     const shown = Math.max(0, Math.min(perCol, boxH - 4 - news.length)); // entry rows per column that fit
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
     const left = area.col + Math.max(0, Math.floor((area.cols - boxW) / 2));
     // (With placeholders the overlay's text replaces the cells showing them.)
     let s = this.placeholders ? "" : this.deleteOwnImages();
-    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
-    const panel = bg(C.base) + fg(C.text);
-    const hidden = Math.max(0, HELP.length - shown * columns);
-    s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(" termium keys", boxW) + RESET;
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
+    const panel = bg(C.background) + fg(C.text);
+    const hidden = Math.max(0, help.lines.length - shown * columns);
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(" termium keys", boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
-    for (let r = 0; r < newsRows; r++) s += at(top + 2 + r, left) + panel + news[r]![0] + fit(news[r]![1], boxW) + RESET;
+    for (let r = 0; r < newsRows; r++) {
+      const [ink, text] = news[r]!;
+      s += at(top + 2 + r, left) + panel + inked(ink) + clip(text, boxW, ink.color, C.background, true) + RESET;
+    }
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
-        const entry = HELP[c * perCol + r];
-        const text = entry && entry[0] ? `  ${entry[0].padEnd(keyW)}  ${entry[1]}` : "";
+        const entry = help.lines[c * perCol + r];
+        const text = entry && (entry[0] || entry[1]) ? `  ${entry[0].padEnd(help.keyW)}  ${entry[1]}` : "";
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
-      const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
-      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.mauve) : "") + fit(line, boxW) + RESET;
+      const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
+      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + clip(line, boxW, heading ? C.accent : C.text, C.background, true) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
     const footer = hidden > 0 ? `  ${hidden} more: make the terminal taller · any key closes` : "  any key closes";
-    s += at(top + boxH - 1, left) + panel + fg(C.overlay) + fit(footer, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(footer, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 
@@ -2841,10 +3095,10 @@ export class App {
     const short = full < 50;
     if (!this.updatesShown) return null;
     if (this.updateInstalled) {
-      return { text: short ? " ↻ " : ` ↻ v${displayVersion(this.updateInstalled)} `, style: bg(C.crust) + fg(C.yellow) + BOLD };
+      return { text: short ? " ↻ " : ` ↻ v${displayVersion(this.updateInstalled)} `, style: bg(C.backdrop) + fg(C.yellow) + BOLD };
     }
     if (this.updateLatest) {
-      return { text: short ? " ↑ " : ` ↑ v${displayVersion(this.updateLatest)} `, style: bg(C.crust) + fg(C.green) + BOLD };
+      return { text: short ? " ↑ " : ` ↑ v${displayVersion(this.updateLatest)} `, style: bg(C.backdrop) + fg(C.green) + BOLD };
     }
     return null;
   }
@@ -2858,22 +3112,22 @@ export class App {
     const nv = displayVersion(box.tag);
     const boxW = Math.min(area.cols, 96);
     const inner = Math.max(1, boxW - 2);
-    type Seg = [style: string, text: string];
+    type Seg = [ink: Ink, text: string];
     const lines: Seg[][] = [];
-    const txt = fg(C.text);
-    const key = fg(C.mauve) + BOLD;
-    const ok = fg(C.green) + BOLD;
-    const dim = fg(C.overlay);
+    const txt = { color: C.text };
+    const key = { color: C.accent, bold: true };
+    const ok = { color: C.green, bold: true };
+    const dim = { color: C.dim };
     const add = (...segs: Seg[]) => lines.push(segs);
     const blank = () => lines.push([]);
-    const wrapped = (style: string, text: string) => {
-      for (const l of wrapWords(text, inner - 1)) add([style, ` ${l}`]);
+    const wrapped = (ink: Ink, text: string) => {
+      for (const l of wrapWords(text, inner - 1)) add([ink, ` ${l}`]);
     };
     const choice = (k: string, what: string) => add([key, ` ${k.padEnd(5)}`], [txt, what]);
     const headline = () => add([ok, ` termium ${nv}`], [txt, ` is available (you have ${cur})`]);
     const byHand = () => {
       add([dim, " update by hand:"]);
-      wrapped(fg(C.blue), UPGRADE_CMD);
+      wrapped({ color: C.link }, UPGRADE_CMD);
     };
     let title = "";
     let footer = "";
@@ -2901,7 +3155,7 @@ export class App {
         title = "updating";
         headline();
         blank();
-        add([fg(C.yellow), ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
+        add([{ color: C.yellow }, ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
         footer = "Esc puts this away (the update carries on)";
         break;
       case "done":
@@ -2922,7 +3176,7 @@ export class App {
         break;
       case "failed":
         title = "update failed";
-        add([fg(C.red) + BOLD, ` ✗ update to ${nv} failed`]);
+        add([{ color: C.red, bold: true }, ` ✗ update to ${nv} failed`]);
         wrapped(txt, box.error ?? "");
         blank();
         byHand();
@@ -2932,25 +3186,25 @@ export class App {
     const boxH = Math.min(area.rows, lines.length + 4);
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
     const left = area.col + Math.max(0, Math.floor((area.cols - boxW) / 2));
-    const panel = bg(C.base) + fg(C.text);
+    const panel = bg(C.background) + fg(C.text);
     let s = this.placeholders ? "" : this.deleteOwnImages();
-    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
-    s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(` ${title}`, boxW) + RESET;
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(` ${title}`, boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const shown = Math.max(0, boxH - 4);
     for (let i = 0; i < shown; i++) {
       let line = "";
       let used = 0;
-      for (const [style, text] of lines[i] ?? []) {
-        const t = truncate(text, Math.max(0, boxW - used));
+      for (const [ink, text] of lines[i] ?? []) {
+        const t = clip(text, Math.max(0, boxW - used), ink.color, C.background);
         if (!t) break;
-        line += panel + style + t + RESET;
+        line += panel + inked(ink) + t + RESET;
         used += width(t);
       }
       s += at(top + 2 + i, left) + line + panel + " ".repeat(Math.max(0, boxW - used)) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
-    s += at(top + boxH - 1, left) + panel + fg(C.overlay) + fit(`  ${footer}`, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(`  ${footer}`, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 
@@ -2969,7 +3223,10 @@ export class App {
       return;
     }
     // The person's input (keys, pastes, clicks): for a moment after, agents and other clients wait (see humanBusy).
-    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) this.lastKeyAt = Date.now();
+    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) {
+      this.lastKeyAt = Date.now();
+      this.lastInputPage = null; // (until it reaches one)
+    }
     if (!this.ready || this.holds.size > 0) {
       this.early.push(ev);
       return;
@@ -2991,7 +3248,8 @@ export class App {
         if (this.mode !== "normal") return;
         const p = this.prompt;
         if (p && p.kind !== "confirm" && (p.kind !== "dialog" || p.page.dialog?.type === "prompt")) {
-          p.edit.insert(ev.text);
+          p.edit.paste(ev.text);
+          if (p.kind === "find") this.runFind(p, "near");
           this.queueChrome();
         } else if (p) {
           // A yes/no prompt or a page blocked on alert/confirm: nowhere for text to go.
@@ -3045,15 +3303,20 @@ export class App {
     }
     if (this.prompt) {
       const allowed = this.prompt.kind === "dialog" ? DIALOG_GLOBALS : PROMPT_GLOBALS;
-      if (allowed.has(combo) && this.globalShortcut(combo)) return;
+      if ((allowed.has(combo) || (this.prompt.kind === "find" && ADDRESS_KEYS.has(combo))) && this.globalShortcut(combo)) return;
       return this.promptKey(ev);
     }
     if (this.globalShortcut(combo)) return;
     const page = this.focused;
     if (!page) return;
     if (BROWSER_RESERVED.has(combo)) return;
+    this.lastInputPage = page;
     if (BROWSER_SHORTCUTS.has(combo)) {
-      this.domKey(page, ev, "keydown");
+      // Ctrl+F opens termium's find bar, unless the page handles it itself (as in Chrome).
+      const find = combo === "ctrl+f" ? (cancelled: boolean) => {
+        if (!cancelled && this.focused === page && !this.prompt && this.mode === "normal") this.openFind(page);
+      } : undefined;
+      this.domKey(page, ev, "keydown", find);
       this.syntheticDown.set(ev.code || ev.key, { page, ev });
       return;
     }
@@ -3168,6 +3431,9 @@ export class App {
       case "b":
         this.sidebar = !this.sidebar;
         return this.relayoutAndRedraw();
+      case "f":
+        if (page) this.openFind(page);
+        return;
       case "q": void this.requestQuit(); return;
       case "d": this.opts.detach(); return;
       case "shift+u": this.openUpdate(); return;
@@ -3252,7 +3518,13 @@ export class App {
       }
       return;
     }
+    if (prompt.kind === "find" && ev.key === "Enter") return this.stepFind(prompt, ev.mods.shift ? -1 : 1);
+    if (prompt.kind === "find" && comboOf(ev) === "ctrl+f") {
+      prompt.edit.selectAll = true;
+      return this.queueChrome();
+    }
     const result = prompt.edit.key(ev);
+    if (prompt.kind === "find" && !result && prompt.edit.text !== prompt.query) this.runFind(prompt, "near");
     if (result && prompt.kind === "file") prompt.page.fileChooser = null;
     if (result === "cancel" && prompt.kind === "file") this.cancelFileInput(prompt.sessionId, prompt.backendNodeId);
     if (result === "cancel") {
@@ -3296,12 +3568,11 @@ export class App {
     const expand = (f: string) => resolvePath(this.cwd, f === "~" || f.startsWith("~/") ? home + f.slice(1) : f);
     // A path that names a file as typed is that file, spaces and all; only
     // otherwise is the text split (quotes and backslashes keep spaces).
-    const whole = expand(splitPaths(text).length === 1 ? splitPaths(text)[0]! : text.trim());
-    let files: string[];
-    if (existsSync(whole) && statSync(whole).isFile()) files = [whole];
-    else if (!prompt.multiple) files = [whole];
-    else files = splitPaths(text).map(expand);
-    const missing = files.find((f) => !existsSync(f) || !statSync(f).isFile());
+    const isFile = (f: string) => existsSync(f) && statSync(f).isFile();
+    const whole = expand(text.trim());
+    let files = splitPaths(text, (f) => isFile(expand(f))).map(expand);
+    if (isFile(whole) || (!prompt.multiple && files.length !== 1)) files = [whole];
+    const missing = files.find((f) => !isFile(f));
     if (!files.length || missing) {
       this.showToast(missing ? `No such file: ${missing}` : "No file given");
       this.prompt = { ...prompt, edit: new LineEdit(text, false) };
@@ -3336,8 +3607,117 @@ export class App {
     this.queueChrome();
   }
 
+  /** The last text searched for: the find bar opens with it (selected, so typing replaces it). */
+  private lastFind = "";
+  /** The page find has highlighted and marked (cleared by syncFind once its find bar is gone). */
+  private findShown: Page | null = null;
+
+  private openFind(page: Page): void {
+    if (page.dialog) return;
+    const prompt: Extract<Prompt, { kind: "find" }> = { kind: "find", edit: new LineEdit(this.lastFind, true), page, query: "" };
+    this.prompt = prompt;
+    this.syncFind(); // (another page's, if its find bar was up until now)
+    if (this.lastFind) this.runFind(prompt, "near");
+    this.queueChrome();
+  }
+
+  /** Searches the find bar's text in its page; the answer updates the count and the scrollbar's marks. */
+  private runFind(prompt: Extract<Prompt, { kind: "find" }>, mode: FindMode, index = 0): void {
+    const { page } = prompt;
+    const query = prompt.edit.text;
+    const again = mode === "keep" || mode === "settle";
+    // (A match asked for and still on its way stays asked for: the next step goes on from it.)
+    if (!again) {
+      prompt.target = mode === "goto" ? index : undefined;
+      prompt.scrolledAt = Date.now();
+    }
+    if (query !== prompt.query) {
+      prompt.result = undefined;
+      prompt.steps = 0;
+    }
+    prompt.query = query;
+    if (query) this.lastFind = query;
+    this.findShown = page;
+    if (prompt.busy) {
+      // (A search waiting to go to a match measures the layout anew anyway.)
+      if (!again || !prompt.next) prompt.next = { mode, index };
+      return;
+    }
+    prompt.busy = true;
+    void this.evalApart(page, findScript(query, mode, index))
+      .then((r: any) => {
+        const res = r?.result?.value as FindResult | undefined;
+        // Only while its find bar is up, for the text now in it.
+        if (!res || this.prompt !== prompt || query !== prompt.query) return;
+        prompt.result = res;
+        if (!prompt.next || prompt.next.mode === "keep" || prompt.next.mode === "settle") prompt.target = undefined;
+        // Steps taken while it was on its way go on from its match.
+        const steps = prompt.steps ?? 0;
+        prompt.steps = 0;
+        if (steps && res.total) this.runFind(prompt, "goto", (((res.index + steps) % res.total) + res.total) % res.total);
+        page.scrollMarks = res.ys;
+        page.scrollCurrent = res.index >= 0 ? res.ys[res.index] : undefined;
+        this.redrawScrollbar(page);
+        this.queueChrome();
+      })
+      .catch(() => {})
+      .finally(() => {
+        prompt.busy = false;
+        const next = prompt.next;
+        prompt.next = undefined;
+        if (next && this.prompt === prompt) this.runFind(prompt, next.mode, next.index);
+      });
+  }
+
+  /** Evaluates in termium's isolated world of the page: its DOM, without the page's own globals. */
+  private async evalApart(page: Page, expression: string): Promise<any> {
+    const { executionContextId: contextId } = await this.cdp.send("Page.createIsolatedWorld", { frameId: page.targetId, worldName: "termium" }, page.sessionId);
+    return this.cdp.send("Runtime.evaluate", { expression, contextId, returnByValue: true }, page.sessionId);
+  }
+
+  /** Enter / Shift+Enter in the find bar: the next or previous match. */
+  private stepFind(prompt: Extract<Prompt, { kind: "find" }>, dir: 1 | -1): void {
+    prompt.edit.selectAll = false;
+    const r = prompt.result;
+    // A search still on its way (or not sent yet): the step waits for its answer.
+    if (prompt.edit.text !== prompt.query || !r) {
+      if (prompt.edit.text !== prompt.query) this.runFind(prompt, "near");
+      prompt.steps = (prompt.steps ?? 0) + dir;
+    }
+    // From the match last asked for: quick presses each count.
+    else if (r.total) this.runFind(prompt, "goto", (((prompt.target ?? r.index) + dir) % r.total + r.total) % r.total);
+    this.queueChrome();
+  }
+
+  /** A click on a scrollbar mark off the thumb jumps to that match (the next one in the cell, if one there is current). */
+  private clickMark(page: Page, rows: number, row: number): boolean {
+    const p = this.prompt?.kind === "find" && this.prompt.page === page ? this.prompt : null;
+    const r = p?.result;
+    const cell = barCells(page.scroll, rows, page.scrollMarks, page.scrollCurrent)?.[row];
+    if (!p || !r?.total || !page.scroll || !cell || cell.bg !== "track" || (cell.fg !== "mark" && cell.fg !== "current")) return false;
+    const here = r.ys.flatMap((y, i) => (markRow(y, page.scroll!.total, rows) === row ? [i] : []));
+    if (!here.length) return false;
+    const at = here.indexOf(p.target ?? r.index);
+    this.runFind(p, "goto", here[at < 0 ? 0 : (at + 1) % here.length]!);
+    return true;
+  }
+
+  /** Once a page's find bar is gone, its highlights and scrollbar marks go too. */
+  private syncFind(): void {
+    const p = this.prompt;
+    const page = p?.kind === "find" ? p.page : null;
+    const shown = this.findShown;
+    if (!shown || shown === page) return;
+    this.findShown = null;
+    shown.scrollMarks = undefined;
+    shown.scrollCurrent = undefined;
+    if (this.pages.has(shown.sessionId)) {
+      this.evalApart(shown, CLEAR_FIND).catch(() => {});
+    }
+  }
+
   private syntheticDown = new Map<string, { page: Page; ev: KeyEvent }>();
-  /** Where the mouse buttons now down were pressed (to release them if the terminal goes). */
+  /** The page the mouse buttons now down were pressed on, and where the pointer last was on it (see releaseMouse). */
   private mousePressedAt: { page: Page; x: number; y: number } | null = null;
 
   /**
@@ -3365,8 +3745,11 @@ export class App {
     return page.sessionId;
   }
 
-  /** Delivers a key to the focused element as a DOM event only (see BROWSER_SHORTCUTS). */
-  private domKey(page: Page, ev: KeyEvent, type: "keydown" | "keyup"): void {
+  /**
+   * Delivers a key to the focused element as a DOM event only (see
+   * BROWSER_SHORTCUTS). `then` learns whether the page cancelled it (later input waits for it).
+   */
+  private domKey(page: Page, ev: KeyEvent, type: "keydown" | "keyup", then?: (cancelled: boolean) => void): void {
     const init = {
       key: ev.key, code: ev.code, keyCode: ev.vk, which: ev.vk, location: ev.location, repeat: ev.event === "repeat",
       ctrlKey: ev.mods.ctrl, shiftKey: ev.mods.shift, altKey: ev.mods.alt, metaKey: ev.mods.meta,
@@ -3382,13 +3765,14 @@ export class App {
         }
         break;
       }
-      (a || d.body || d.documentElement).dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, ${JSON.stringify(init)}));
+      return !(a || d.body || d.documentElement).dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, ${JSON.stringify(init)}));
     })()`;
     const hold = `domkey-${++this.pasteSeq}`;
     this.holdInput(hold);
     this.inputTail = (async () => {
       const sid = await this.focusedSession(page);
-      await this.cdp.send("Runtime.evaluate", { expression }, sid).catch(() => {});
+      const r = await this.cdp.send("Runtime.evaluate", { expression, returnByValue: !!then }, sid).catch(() => null);
+      then?.(r?.result?.value === true);
     })().finally(() => this.releaseInput(hold));
   }
 
@@ -3546,6 +3930,11 @@ export class App {
     } catch {}
   }
 
+  /** The terminal can't take what was just copied: says so, in place of "Copied". */
+  copyFailed(why: string): void {
+    this.showToast(`Not copied: ${why}`, 5000);
+  }
+
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;
@@ -3621,11 +4010,24 @@ export class App {
   // ---------------------------------------------------------- mouse
 
   private onMouse(ev: MouseEvent): void {
+    // Scrolling by hand: find doesn't bring its match back.
+    if (this.prompt?.kind === "find" && (ev.action === "wheel" || ev.action === "press")) this.prompt.scrolledAt = 0;
     // Pixel position (0-based) of the pointer within the grid.
     const px = this.pixelMouse ? ev.x - 1 : (ev.x - 0.5) * this.cellW;
     const py = this.pixelMouse ? ev.y - 1 : (ev.y - 0.5) * this.cellH;
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
+
+    // A thumb drag ends when the button is let go, wherever (a move without
+    // it held means the release went elsewhere).
+    if (this.barDrag) {
+      const p = this.barDrag.page;
+      const inert = this.covered() || !!p.dialog || p === this.panelPage;
+      if (ev.action === "move" && ev.button === 0 && !inert) return this.dragBar(py);
+      // Other buttons' presses and releases go where they always do.
+      if (ev.action === "move" || (ev.action !== "wheel" && ev.button === 0)) this.endBarDrag();
+      if (ev.action === "release" && ev.button === 0) return;
+    }
 
     if (this.mode === "help") {
       if (ev.action === "press") {
@@ -3663,15 +4065,27 @@ export class App {
 
     if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
 
-    const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
+    const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
+    const g = barPane ?? [...this.geom.values()].find((p) => inRect(p.content, col, row));
     if (!g) return;
     if (ev.action === "press") {
-      if (this.prompt?.kind === "url" || this.prompt?.kind === "rename") {
+      // (The find bar stays for a click on the scrollbar: its marks are the matches.)
+      if (this.prompt?.kind === "url" || this.prompt?.kind === "rename" || (this.prompt?.kind === "find" && !barPane)) {
         this.prompt = null;
         this.queueChrome();
       }
       if (this.mode !== "normal") this.setMode("normal");
       this.focusPage(g.item);
+    }
+    if (barPane) {
+      const page = g.item;
+      // Inert while a dialog is up (a scroll would wait for it, then jump).
+      if (page.dialog || page === this.panelPage) return;
+      // The wheel scrolls the document (whatever is under the page's right edge).
+      if (ev.action === "wheel" && (ev.wheel === "up" || ev.wheel === "down")) {
+        this.scrollPage(page, scrollScript("by", ev.wheel === "up" ? -60 : 60));
+      } else if (ev.action === "press" && ev.button === 0) this.pressBar(page, barPane.bar!, py);
+      return;
     }
     this.pageMouse(g.item, ev, px, py);
   }
@@ -3717,7 +4131,9 @@ export class App {
       return true;
     }
     if (ev.button === 7 || ev.button === 8) {
-      const page = this.focused;
+      // The pane under the pointer (its header too), as for clicks and the wheel.
+      const over = [...this.geom.values()].find((p) => inRect(p.rect, col, row));
+      const page = over?.item ?? this.focused;
       if (page) void this.history(page, ev.button === 7 ? -1 : 1);
       return true;
     }
@@ -3755,6 +4171,59 @@ export class App {
     if (same) d.sep = same;
   }
 
+  /** A click on a scrollbar: above or below the thumb scrolls a page, on it starts a drag. */
+  private pressBar(page: Page, bar: Rect, py: number): void {
+    const m = page.scroll;
+    const t = thumb(m, bar.rows);
+    if (!m || !t) return;
+    const e = ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8;
+    if (this.clickMark(page, bar.rows, Math.floor(e / 8))) return;
+    if (e < t.top) this.scrollPage(page, scrollScript("pages", -1));
+    else if (e >= t.top + t.len) this.scrollPage(page, scrollScript("pages", 1));
+    else {
+      this.barDrag = { page, grab: e - topFor(m, bar.rows) };
+      this.redrawScrollbar(page);
+    }
+  }
+
+  private endBarDrag(): void {
+    const page = this.barDrag!.page;
+    this.barDrag = null;
+    this.flushMove(page); // where it was let go, before other input replaces it
+    this.redrawScrollbar(page);
+    this.trackScroll(page);
+  }
+
+  private dragBar(py: number): void {
+    const d = this.barDrag!;
+    const { page, grab } = d;
+    const bar = this.geom.get(page)?.bar;
+    const m = page.scroll;
+    if (!bar || !m) return;
+    const y = offsetFor(m, bar.rows, ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8 - grab);
+    if (y === (d.sent ?? Math.round(m.y))) return;
+    d.sent = y;
+    // The thumb moves when the page has (see trackScroll): a page that
+    // locked scrolling keeps it where it is.
+    // Only the latest position matters: coalesced like pointer motion.
+    const expression = scrollScript("to", y);
+    this.queueMove(page, () => this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {}));
+  }
+
+  /** Runs a relative scroll (scrollScript) in the page; each one counts, so none is coalesced. */
+  private scrollPage(page: Page, expression: string): void {
+    // A drag position still waiting goes first: it came first.
+    this.flushMove(page);
+    this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {});
+  }
+
+  /** Sends the page's waiting motion (see queueMove) now. */
+  private flushMove(page: Page): void {
+    const waiting = this.pendingMoves.get(page);
+    this.pendingMoves.delete(page);
+    if (waiting && this.pages.has(page.sessionId)) void waiting();
+  }
+
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
     const g = this.geom.get(page);
     if (!g || !page.css) return;
@@ -3780,6 +4249,7 @@ export class App {
       return;
     }
     if (ev.action === "move") {
+      if (this.mousePressedAt?.page === page) Object.assign(this.mousePressedAt, { x, y });
       const button = this.mouseButtons & 1 ? "left" : this.mouseButtons & 2 ? "right" : this.mouseButtons & 4 ? "middle" : "none";
       this.queueMove(page, () => send({ type: "mouseMoved", x, y, button, buttons: this.mouseButtons, modifiers }));
       // Moving from one page onto another (or onto termium's own UI, below)
@@ -3790,8 +4260,11 @@ export class App {
     }
     const name = names[ev.button] ?? "none";
     if (name === "none" || !name) return;
-    // A press or release supersedes motion still waiting to be sent.
-    this.pendingMoves.delete(page);
+    // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
+    if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
+    // A press or release supersedes motion still waiting to be sent (but not where its scrollbar was dragged).
+    if (this.barDrag?.page === page) this.flushMove(page);
+    else this.pendingMoves.delete(page);
     if (ev.action === "press") {
       const now = Date.now();
       if (ev.button === 1 || (ev.button === 0 && ev.mods.ctrl)) {
@@ -3813,11 +4286,13 @@ export class App {
       Object.assign(lc, { time: now, x: px, y: py, button: ev.button });
       this.mouseButtons |= bits[ev.button] ?? 0;
       this.mouseCapture = page;
+      this.lastInputPage = page;
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
+      if (page === this.lastInputPage) this.lastKeyAt = Date.now(); // a click acts as it's let go
       void send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
     }
   }
@@ -3914,9 +4389,21 @@ export class App {
     return this.placePage({ kind: "tab", space, index: space.active + 1, editUrl: false, url, background, agent: true });
   }
 
-  /** Navigates a page (a crashed or hung one is replaced, as from the address bar). */
-  agentNavigate(page: Page, url: string): void {
+  /**
+   * Navigates a page, resolving to the page that loads it: a crashed one is
+   * replaced (null: that failed), as from the address bar. One found hung
+   * only later is replaced then (see currentPage).
+   */
+  agentNavigate(page: Page, url: string): Promise<Page | null> {
+    if (this.wedged(page)) return this.recover(page, url);
     this.go(page, url);
+    return Promise.resolve(page);
+  }
+
+  /** The page itself, or the one now in its place if it was replaced (crashed or hung). */
+  currentPage(page: Page): Page {
+    while (page.replacedBy) page = page.replacedBy;
+    return page;
   }
 
   /** Shows a page: its space, its tab, and focuses its pane. */
@@ -4027,16 +4514,30 @@ export function safeFileName(name: string): string {
   return clean || "download";
 }
 
+/** The longest file name the usual file systems take. */
+const MAX_NAME_BYTES = 255;
+
+/** The start of `s` that fits in `max` bytes of UTF-8, in whole characters. */
+function cutBytes(s: string, max: number): string {
+  const bytes = Buffer.from(s);
+  if (bytes.length <= max) return s;
+  while ((bytes[max]! & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
+
 /**
  * Claims `name` in `dir`, or "name (1).ext", "name (2).ext", … if taken, by
  * creating it exclusively (O_EXCL), so two downloads (even from two
- * termiums) can never pick the same file. Returns the claimed path.
+ * termiums) can never pick the same file. The stem is shortened if the
+ * result would be too long for a file name. Returns the claimed path.
  */
 export function freeName(dir: string, name: string): string {
-  const ext = extname(name);
+  // (An "extension" that would leave no room for a stem isn't one.)
+  const ext = Buffer.byteLength(extname(name)) > MAX_NAME_BYTES / 2 ? "" : extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; ; i++) {
-    const candidate = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    const tail = (i === 0 ? "" : ` (${i})`) + ext;
+    const candidate = join(dir, cutBytes(stem, MAX_NAME_BYTES - Buffer.byteLength(tail)) + tail);
     try {
       closeSync(openSync(candidate, "wx"));
       return candidate;
@@ -4078,6 +4579,54 @@ function displayUrl(page: Page): string {
 }
 
 export { DEFAULT_SEARCH };
+
+/**
+ * The rows of a key reference `w` columns wide: "  key  description". If a
+ * description doesn't fit, keys and descriptions wrap, with the key column
+ * as wide as leaves the fewest cut (then breaks no word, then takes the
+ * fewest rows). `rows` is how many there are: with too few to wrap
+ * everything, the descriptions left over stay on one row, cut where drawn,
+ * so that no key is pushed out.
+ */
+export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
+  const widest = (texts: string[]) => Math.max(...texts.map(width));
+  const words = (texts: string[]) => texts.flatMap((t) => t.split(" "));
+  // (A heading, with no description, has the whole row.)
+  const keys = entries.filter(([, d]) => d).map(([k]) => k);
+  const descs = entries.map(([, d]) => d);
+  const keyW = widest(entries.map(([k]) => k));
+  let best = { keyW, lines: entries };
+  if (keyW + widest(descs) + 4 <= w) return best;
+  let fewest = [Infinity, 0, 0];
+  for (let k = Math.min(keyW, w - 5); k >= widest(words(keys)); k--) {
+    const wrapped = entries.map(([key, desc]): [string, string][] => {
+      if (!desc) return [[key, ""]];
+      const left = wrapWords(key, k);
+      const right = wrapWords(desc, w - 4 - k);
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
+    });
+    // Spare rows go to the keys that wrap (a key is never cut), then to the descriptions that need the fewest.
+    let spare = rows - entries.length;
+    const whole = new Set<number>();
+    const keyWraps = (i: number) => !!entries[i]![1] && width(entries[i]![0]) > k;
+    const order = [...entries.keys()].sort((a, b) => Number(keyWraps(b)) - Number(keyWraps(a)) || wrapped[a]!.length - wrapped[b]!.length);
+    for (const i of order) {
+      const extra = wrapped[i]!.length - 1;
+      if (extra && extra > spare) continue;
+      spare -= extra;
+      whole.add(i);
+    }
+    if (order.some((i) => keyWraps(i) && !whole.has(i))) continue;
+    const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
+    const score = [entries.length - whole.size, w - 4 - k < widest(words(descs)) ? 1 : 0, lines.length];
+    const differs = score.findIndex((n, i) => n !== fewest[i]);
+    if (differs >= 0 && score[differs]! < fewest[differs]!) {
+      fewest = score;
+      best = { keyW: k, lines };
+    }
+  }
+  return best;
+}
 
 /** Words of `text` in lines of at most `w` columns (a longer word is cut). */
 export function wrapWords(text: string, w: number): string[] {

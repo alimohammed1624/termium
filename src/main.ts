@@ -15,6 +15,7 @@ import { DEFAULT_SESSION, readRestore, savedLaunch, validSessionName } from "./s
 import { parseLeader } from "./leader";
 import { restoreTerminal } from "./terminal";
 import { DEFAULT_SEARCH } from "./text";
+import { THEMES, isTheme, type ThemeName } from "./theme";
 import {
   UPGRADE_CMD,
   cachePath,
@@ -62,6 +63,8 @@ Options:
   --leader <key>        the key that starts termium's key commands: ctrl-space, ctrl-a...
                         (default: Ctrl+B; Ctrl+Space inside tmux or herdr when they use
                         Ctrl+B; or $TERMIUM_LEADER). It's this terminal's, not the session's
+  --theme <name>        chrome colors: auto (follow the terminal's colors; default, or
+                        $TERMIUM_THEME), catppuccin (Mocha), catppuccin-latte
   --no-update-check     don't check GitHub for a newer termium, nor offer to update
                         (also TERMIUM_NO_UPDATE_CHECK=1, or a set CI variable)
   -h, --help            show this help
@@ -85,6 +88,9 @@ interface Args extends LaunchOptions {
   leader?: string;
   /** Whether it came from --leader (a restart passes it on). */
   leaderFlag: boolean;
+  /** The chrome theme for this terminal (not a launch option: each terminal picks its own). */
+  theme: ThemeName;
+  themeFromFlag: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -94,6 +100,8 @@ function parseArgs(argv: string[]): Args {
     launchFlags: [],
     noUpdateCheck: false,
     leaderFlag: false,
+    theme: "auto",
+    themeFromFlag: false,
     url: null,
     incognito: false,
     scale: null,
@@ -148,6 +156,13 @@ function parseArgs(argv: string[]): Args {
         args.leaderFlag = true;
         break;
       }
+      case "--theme": {
+        const t = value();
+        if (!isTheme(t)) fail(`unknown theme "${t}" (${THEMES.join(", ")})`);
+        args.theme = t;
+        args.themeFromFlag = true;
+        break;
+      }
       // Older termiums (0.3.0 pre-releases) restarted with --restore; a
       // restart snapshot is reopened whenever one is waiting, so it means nothing now.
       case "--restore": break;
@@ -189,6 +204,11 @@ function parseArgs(argv: string[]): Args {
         if (args.url) fail("only one URL may be given");
         args.url = a;
     }
+  }
+  // Only a terminal's client draws the chrome: other commands (the session server, ls…) ignore the theme.
+  if (!args.themeFromFlag && process.env.TERMIUM_THEME && (args.command === "open" || args.command === "attach")) {
+    if (!isTheme(process.env.TERMIUM_THEME)) fail(`unknown TERMIUM_THEME "${process.env.TERMIUM_THEME}" (${THEMES.join(", ")})`);
+    args.theme = process.env.TERMIUM_THEME;
   }
   if (!validSessionName(args.session)) fail(`bad session name "${args.session}" (letters, digits, . _ -; up to 64)`);
   if (!searchFromFlag && !args.search.includes("%s")) fail("TERMIUM_SEARCH needs a %s placeholder");
@@ -331,6 +351,7 @@ async function main(): Promise<void> {
       if (args.noUpdateCheck) restartArgv.push("--no-update-check");
       // (A leader from TERMIUM_LEADER carries over in the environment.)
       if (args.leaderFlag && args.leader) restartArgv.push("--leader", args.leader);
+      if (args.themeFromFlag) restartArgv.push("--theme", args.theme);
       return runClient({
         name: args.session,
         mode: args.command === "attach" ? "attach" : "auto",
@@ -342,6 +363,7 @@ async function main(): Promise<void> {
         restartArgv,
         selfArgv: selfArgv(),
         leader: args.leader,
+        theme: args.theme,
       });
     }
   }

@@ -2,6 +2,7 @@
 // graphics frame placement.
 
 import { writeSync } from "node:fs";
+import { ANSI_QUERIED } from "./theme";
 
 const ESC = "\x1b";
 const ST = `${ESC}\\`;
@@ -29,7 +30,7 @@ export function setTmuxPassthrough(on: boolean): void {
  */
 export function wrapGraphics(data: string): string {
   if (!tmuxPassthrough || !data.includes(`${ESC}_G`)) return data;
-  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, (m) => `${ESC}Ptmux;${m.replaceAll(ESC, ESC + ESC)}${ST}`);
+  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, throughTmux);
 }
 
 /**
@@ -131,15 +132,21 @@ export function restoreTerminal(): void {
  * Queries whose replies the input parser understands. Device attributes go
  * last: every terminal answers it, so its reply means the others are done.
  */
-export function queryCapabilities(graphics = true): void {
+export function queryCapabilities(graphics = true, colors = true): void {
   out(
     (graphics ? `${ESC}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA${ST}` : "") + // kitty graphics support
+      (colors ? queryColors() : "") +
       `${ESC}[?u` + // kitty keyboard flags
       `${ESC}[?1016$p` + // is SGR-pixel mouse supported?
       `${ESC}[16t` + // cell size in pixels
       `${ESC}[14t` + // text area size in pixels
       `${ESC}[c`, // primary device attributes
   );
+}
+
+/** Asks for the terminal's text and background colors and the palette entries the chrome uses (OSC 10, 11, 4). */
+export function queryColors(): string {
+  return `${ESC}]10;?${ST}${ESC}]11;?${ST}` + ANSI_QUERIED.map((i) => `${ESC}]4;${i};?${ST}`).join("");
 }
 
 export function querySizes(): void {
@@ -191,6 +198,18 @@ export function deleteImage(id: number): string {
 /** OSC 52: put text on the system clipboard. */
 export function setClipboard(text: string): string {
   return `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}${ST}`;
+}
+
+/** Takes the clipboard escapes (OSC 52) out of `data`: tmux needs them sent another way (see throughTmux). */
+export function takeCopies(data: string): { data: string; copies: string[] } {
+  const copies: string[] = [];
+  data = data.replace(/\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g, (m) => (copies.push(m), ""));
+  return { data, copies };
+}
+
+/** Wraps escapes in one of tmux's passthrough sequences: all of them reach the outer terminal, or none does. */
+export function throughTmux(data: string): string {
+  return `${ESC}Ptmux;${data.replaceAll(ESC, ESC + ESC)}${ST}`;
 }
 
 // ------------------------------------------------- unicode placeholders

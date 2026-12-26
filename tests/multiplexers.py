@@ -130,7 +130,7 @@ try:
     import re as _re
     check("tmux: once its pane is active, pictures switch to temporary files",
           t.wait_for(lambda: _re.search(rb"\x1b_Ga=T[^;\x1b]*,t=t;", bytes(t.raw[mark:])) is not None, 15))
-    want = (3, l0 + 1 + 22, w0 - 22, h0 - 2)
+    want = (3, l0 + 1 + 22, w0 - 22 - 1, h0 - 2)  # less the scrollbar column
     check("tmux: the page is drawn through placeholders in its pane", t.wait_for(lambda: want in t.placeholder_images().values(), 15),
           (t.placeholder_images(), want))
     time.sleep(1)
@@ -148,6 +148,31 @@ try:
     t.write("\x0c"); time.sleep(0.4)  # Ctrl+L
     t.write(f"{BASE}/page.html\r")
     check("tmux: keyboard input reaches termium", t.wait_for(lambda: state(prof) is not None, 25))
+
+    # Ctrl+C reaches the terminal's clipboard, once, whatever tmux's set-clipboard says ("external" is its default)
+    import base64
+    def copy(text, times=1):
+        """Selects `text` (repeated) in the page and presses Ctrl+C: what reached the outer terminal's clipboard."""
+        cli("ctl", "eval", "(() => { let e = document.getElementById('inp'); "
+            "if (!e) { e = document.createElement('input'); e.id = 'inp'; document.body.prepend(e); } e.value = " + json.dumps(text) + f".repeat({times}); e.focus(); e.select(); }})()")
+        start = len(t.raw); t.write("\x03")
+        t.wait_for(lambda: f"Copied {len(text) * times} " in t.line(2) or "Not copied" in t.line(2), 10); time.sleep(0.7)
+        return [base64.b64decode(m) for m in _re.findall(rb"\x1b\]52;c?;([A-Za-z0-9+/=]*)", bytes(t.raw[start:]))]
+    for setting in ("external", "on", "off"):
+        tmux("set", "-s", "set-clipboard", setting)
+        text = f"copied with {setting}"
+        got = copy(text)
+        check(f"tmux: ctrl+c copies with set-clipboard {setting}", got == [text.encode()], got)
+    check("tmux: ...and with it on, tmux keeps the copy in a paste buffer too", tmux("show-buffer").stdout == "copied with on", tmux("list-buffers").stdout)
+    tmux("set", "-s", "set-clipboard", "external")
+    # ...and where it can't, it says so rather than "Copied"
+    got = copy("x", 1_000_000)
+    check("tmux: a copy too long for tmux says it wasn't copied", got == [] and "Not copied" in t.line(2), (len(got), t.line(2)))
+    t.wait_for(lambda: "Not copied" not in t.line(2), 10)
+    tmux("set", "-g", "allow-passthrough", "off")
+    got = copy("not this")
+    check("tmux: so does one with allow-passthrough off", got == [] and "Not copied" in t.line(2), (got, t.line(2)))
+    tmux("set", "-g", "allow-passthrough", "on")
 
     # switching tabs: the old picture is deleted only after the new one and its cells are out
     t.write("\x14"); time.sleep(1); t.write(f"{PAGE}\r")  # Ctrl+T, a second tab
@@ -188,7 +213,7 @@ try:
     # re-attach from the other pane, which is a different size
     tmux("select-pane", "-t", "main.1")
     tmux("send-keys", "-t", "main.1", f"cd {ROOT} && bun src/main.ts attach", "Enter")
-    want = (3, l1 + 1 + 22, w1 - 22, h1 - 2)
+    want = (3, l1 + 1 + 22, w1 - 22 - 1, h1 - 2)
     check("tmux: re-attach in another pane draws there at its size", t.wait_for(lambda: want in t.placeholder_images().values(), 20),
           (t.placeholder_images(), want, tmux("capture-pane", "-p", "-t", "main.1").stdout[-600:]))
     check("tmux: re-attach redraws the chrome", t.wait_text("termium test page", 10))
@@ -196,18 +221,18 @@ try:
     t.shot(f"{OUT}/tmux-reattached.png")
 
     tmux("resize-pane", "-Z", "-t", "main.1")
-    want = (3, 23, 160 - 22, 45 - 2)
+    want = (3, 23, 160 - 22 - 1, 45 - 2)
     check("tmux: zooming the pane resizes the page", t.wait_for(lambda: want in t.placeholder_images().values(), 15),
           (t.placeholder_images(), want))
-    zoomed = lambda: (state(prof) or {}).get("w") == 160 * 10 - 220 and (state(prof) or {}).get("h") == 43 * 20
+    zoomed = lambda: (state(prof) or {}).get("w") == 160 * 10 - 220 - 10 and (state(prof) or {}).get("h") == 43 * 20
     check("tmux: the viewport follows the zoomed pane", t.wait_for(zoomed, 10, 0.5), state(prof) and (state(prof)["w"], state(prof)["h"]))
     t.shot(f"{OUT}/tmux-zoomed.png")
 
     # a pane wider than placeholders can address (297 cells) is cut into tiles
     t.resize(360, 45)
     tiles = lambda: sorted(r for r in t.placeholder_images().values() if r[0] == 3)
-    want_tiles = [(3, 23, 169, 43), (3, 192, 169, 43)]
-    check("tmux: a 338-cell-wide page is drawn as two tiles", t.wait_for(lambda: tiles() == want_tiles, 20), (tiles(), want_tiles))
+    want_tiles = [(3, 23, 168, 43), (3, 191, 169, 43)]  # 337 cells: the last column is the scrollbar
+    check("tmux: a 337-cell-wide page is drawn as two tiles", t.wait_for(lambda: tiles() == want_tiles, 20), (tiles(), want_tiles))
     time.sleep(1)
     from PIL import Image as _Image
     import io as _io
@@ -215,10 +240,10 @@ try:
         shown = [i for i, r in t.placeholder_images().items() if r[0] == 3]  # (takes the lock itself)
         with t.lock:
             return sorted(_Image.open(_io.BytesIO(t.images[i])).size for i in shown if i in t.images)
-    check("tmux: ...each tile holds its half of the page at full resolution", tile_sizes() == [(1690, 860), (1690, 860)], tile_sizes())
+    check("tmux: ...each tile holds its half of the page at full resolution", tile_sizes() == [(1680, 860), (1690, 860)], tile_sizes())
     t.shot(f"{OUT}/tmux-wide.png")
     t.resize(160, 45)
-    check("tmux: back to one image when it fits again", t.wait_for(lambda: tiles() == [(3, 23, 138, 43)], 20), tiles())
+    check("tmux: back to one image when it fits again", t.wait_for(lambda: tiles() == [(3, 23, 137, 43)], 20), tiles())
 
     # large pictures (random pixels barely compress), both ways of sending them (pane still zoomed)
     t.write("\x0c"); time.sleep(0.4); t.write(f"{BASE}/noise.html\r")
@@ -275,6 +300,13 @@ try:
     big_now = lambda: any(len(t.images.get(i, b"")) > 1_000_000 for i in t.virtual) and b"\x1b_Gm=1;" in bytes(t.raw[before:])
     check("tmux: without files, a large picture arrives whole in paced chunks", t.wait_for(big_now, 40),
           {i: len(t.images.get(i, b"")) for i in t.virtual})
+    # tmux drops what passes through it while a redraw is pending, as it nearly always is with
+    # pictures streaming inline: a copy is sent again until it's known to have arrived.
+    tmux("select-pane", "-t", "main.1")
+    t.write("\x0c"); time.sleep(0.4); t.write(f"{BASE}/anim.html\r"); time.sleep(4)
+    arrived = [copy(f"streaming {i}")[-1:] == [f"streaming {i}".encode()] for i in range(4)]
+    check("tmux: copies arrive while pictures stream without files", all(arrived), (arrived, t.line(2)))
+    t.write("\x0c"); time.sleep(0.4); t.write(f"{BASE}/noise.html\r"); time.sleep(3)
     # Full redraws (sidebar on and off, a new tab and back) with large pictures, paced: each
     # synchronized update must reach tmux whole, not held open across the pacing waits.
     tmux("select-pane", "-t", "main.1")
