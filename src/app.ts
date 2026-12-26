@@ -6173,6 +6173,8 @@ export class App {
   }
   /** The button of the click that picked (or cancelled): its release is swallowed, as its press was. */
   private pickRelease: number | null = null;
+  /** Pick mode's own toast: how to pick, then what was picked. */
+  private pickToast = 0;
   /** Outlines anew what's under the pointer, a moment after the wheel turned. */
   private pickScrolled: ReturnType<typeof setTimeout> | null = null;
   /** A pick being read from the page (further clicks wait for it). */
@@ -6209,7 +6211,9 @@ export class App {
     this.pickBusy = false;
     this.pickByAgent = byAgent;
     this.setMode("pick");
-    this.showToast("Click an element, Esc cancels", 4000);
+    // (One of its own at a time: they lie over the page picked from.)
+    this.dismissToast(this.pickToast);
+    this.pickToast = this.showToast(byAgent ? "An agent asks: click an element (Esc cancels)" : "Click an element (Esc cancels)", 4000);
     return true;
   }
 
@@ -6223,6 +6227,7 @@ export class App {
     this.pickRun++;
     this.pickBusy = false;
     this.picker.stop();
+    this.dismissToast(this.pickToast);
     this.setMode("normal");
     if (say) this.showToast("Pick cancelled", 1500);
   }
@@ -6283,6 +6288,7 @@ export class App {
     }
     this.pickRun++;
     this.picker.stop();
+    this.dismissToast(this.pickToast);
     this.setMode("normal");
     if (!found || !this.pages.has(page.sessionId) || (page.docGen ?? 0) !== gen) {
       this.pickEnded = found ? "changed" : "nothing";
@@ -6313,7 +6319,7 @@ export class App {
     this.picksByRun.set(run, picked);
     for (const r of this.picksByRun.keys()) if (this.picksByRun.size > 8) this.picksByRun.delete(r);
     if (this.attached) out(setClipboard(pickedText(picked, this.opts.session)));
-    this.showToast(`Picked ${pickedLine(picked)}: copied for your agent`, 5000);
+    this.pickToast = this.showToast(`Picked ${pickedLine(picked)}: copied for your agent`, 5000);
   }
 
   // ---------------------------------------------------------- agents

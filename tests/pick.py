@@ -393,7 +393,7 @@ try:
     w = ctl_bg("pick", "--timeout", "30"); time.sleep(1.0)
     os.killpg(w.pid, 9); w.communicate(); time.sleep(0.3)
     t.key("escape"); time.sleep(2.5)
-    check("ctl pick killed while the person was busy: they aren't asked", "PICK" not in t.text() and "pick an element" not in t.text(), t.text()[:300])
+    check("ctl pick killed while the person was busy: they aren't asked", "PICK" not in t.text() and "click an element" not in t.text(), t.text()[:300])
 
     # 15k. In a narrow terminal the address line keeps to its row.
     t.resize(80, 24); time.sleep(1.0)

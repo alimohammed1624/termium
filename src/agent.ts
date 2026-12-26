@@ -471,7 +471,6 @@ class Agent {
     }
     if (!this.app.picking()) {
       if (!this.app.startPick(true)) throw new CtlError("couldn't turn pick mode on (is a page open?)");
-      this.note("pick an element (Esc cancels)");
     }
     // Answered only by a pick made in this pick mode: once it has ended
     // unanswered (Esc...), a pick in a later one isn't the answer.
