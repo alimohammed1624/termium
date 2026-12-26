@@ -89,20 +89,15 @@ export function holdsStop(l: Load | undefined, now: number): boolean {
   return !!l && now - l.start < MIN_STOP_MS;
 }
 
-/** Mixes two "rrggbb" colours: `t` = 0 gives `a`, 1 gives `b`. */
-export function mix(a: string, b: string, t: number): string {
-  const c = (hex: string, i: number) => parseInt(hex.slice(i, i + 2), 16);
-  return [0, 2, 4].map((i) => Math.round(c(a, i) + (c(b, i) - c(a, i)) * t).toString(16).padStart(2, "0")).join("");
-}
-
 const segmenter = new Intl.Segmenter();
 const CSI = /\x1b\[[0-?]*[ -/]*[@-~]/y;
 
 /**
  * Underlines the first `cells` columns of `line` (text and CSI sequences,
  * as the chrome draws a row) in colour `hex`. SGR resets in that span
- * would end the underline, so it's put back after each one. A wide
- * character the edge cuts through is underlined whole.
+ * would end the underline, so it's put back after each one; a move to
+ * another column of the row is followed. A wide character the edge cuts
+ * through is underlined whole.
  */
 export function underline(line: string, cells: number, hex: string): string {
   if (cells <= 0) return line;
@@ -111,6 +106,8 @@ export function underline(line: string, cells: number, hex: string): string {
   const off = "\x1b[24m\x1b[59m";
   let out = "";
   let col = 0;
+  /** The terminal column the row starts at (its first cursor move). */
+  let origin = 0;
   let underlined = false;
   let text = "";
   const flush = () => {
@@ -137,6 +134,11 @@ export function underline(line: string, cells: number, hex: string): string {
     flush();
     out += m[0];
     i += m[0].length;
+    const to = /;(\d+)H$/.exec(m[0]);
+    if (to) {
+      origin ||= Number(to[1]);
+      col = Number(to[1]) - origin;
+    }
     // A style change (a reset most of all) may have ended it.
     if (m[0].endsWith("m") && col < cells) {
       out += on;

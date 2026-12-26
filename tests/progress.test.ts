@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  FADE_MS, FILL_MS, HOLD_MS, LOADING_CAP, MIN_STOP_MS, bar, finished, holdsStop, mix, parsed, started, underline,
+  FADE_MS, FILL_MS, HOLD_MS, LOADING_CAP, MIN_STOP_MS, bar, finished, holdsStop, parsed, started, underline,
 } from "../src/progress";
 
 describe("loading bar", () => {
@@ -63,12 +63,6 @@ describe("loading bar", () => {
     expect(holdsStop(l, MIN_STOP_MS)).toBe(false);
     expect(holdsStop(undefined, 0)).toBe(false);
   });
-
-  test("mix", () => {
-    expect(mix("000000", "ffffff", 0)).toBe("000000");
-    expect(mix("000000", "ffffff", 1)).toBe("ffffff");
-    expect(mix("102030", "304050", 0.5)).toBe("203040");
-  });
 });
 
 describe("underline", () => {
@@ -93,6 +87,11 @@ describe("underline", () => {
 
   test("ends it when the span reaches the end of the row", () => {
     expect(underline("ab", 5, "ff0000")).toBe(`${ON}ab${OFF}`);
+  });
+
+  test("follows a move to another column of the row", () => {
+    // (In a narrow terminal the last button is drawn over the end of the row.)
+    expect(underline("\x1b[2;5Habcd\x1b[2;7Hxy", 3, "ff0000")).toBe(`\x1b[2;5H${ON}abc${OFF}d\x1b[2;7H${ON}x${OFF}y`);
   });
 
   test("counts wide characters as two columns", () => {
