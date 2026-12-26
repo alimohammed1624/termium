@@ -166,9 +166,9 @@ try:
         came = t.wait_for(lambda: "n=over" in t.line(2) and bar(t) is None and "⟳" in t.line(2), 12, 0.05); seen = w.stop()
         sizes = [b[1] if b else 0 for _, b, _, _ in seen]
         low = min(range(len(sizes)), key=lambda i: sizes[i] if seen[i][2] else full)  # (✕: still loading)
-        after = sizes[low:sizes.index(full, low)] if full in sizes[low:] else []
+        after = [n for n, (at, *_) in zip(sizes, seen) if 0 <= at - seen[low][0] < 2.5]  # (the page takes 3 s)
         check(f"{name} over a running load: its bar starts from empty", came and sizes[low] < full * 0.15, (came, sizes[low]))
-        check("...and grows in small steps, short of the end until the page is there", after == sorted(after) and len(set(after)) > 25
+        check("...and grows in small steps, still well short of the end after 2.5 s", after == sorted(after) and len(set(after)) > 25
               and after[-1] < full * 0.8, sorted(set(after)))
 
     # ---------------------------------------------------- navigations that load nothing
