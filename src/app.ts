@@ -4866,8 +4866,9 @@ export class App {
         return void this.showToast("No links or buttons in view");
       }
       h.labels = hintLabels(found.length);
-      await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
+      const drawn = await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
       if (this.hintState !== h) return void h.hints.clear();
+      if (!drawn) throw new Error("no label shows on this page");
       h.ready = true;
       for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintLetter(ev, comboOf(ev));
     } catch (e) {

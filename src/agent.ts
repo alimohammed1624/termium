@@ -1042,7 +1042,7 @@ class Agent {
                 const inner = e.shadowRoot.elementFromPoint(x, y);
                 if (inner && inner !== e) { e = inner; continue; }
               }
-              if (e.tagName === "IFRAME" || e.tagName === "FRAME") {
+              if (e.localName === "iframe" || e.localName === "frame") {
                 let d = null;
                 try { d = e.contentDocument; } catch {}
                 if (!d) break;
@@ -1090,7 +1090,12 @@ class Agent {
           "Runtime.callFunctionOn",
           {
             objectId,
-            functionDeclaration: "function (o) { for (let n = o; n; n = n.assignedSlot || n.parentNode || n.host) if (n === this) return true; return false; }",
+            // (The DOM's own parentNode: a form's field of that name hides it.)
+            functionDeclaration: `function (o) {
+              const up = Object.getOwnPropertyDescriptor(Node.prototype, "parentNode").get;
+              for (let n = o; n; n = n.assignedSlot || up.call(n) || n.host) if (n === this) return true;
+              return false;
+            }`,
             arguments: [{ objectId: object.objectId }],
             returnByValue: true,
           },

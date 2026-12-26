@@ -94,9 +94,13 @@ def labels_line_up(t, session, what, color=YELLOW, leader="ctrl+b", least=60):
     def covered(h):
         return any(o is not h and o["rect"]["x"] <= h["rect"]["x"] < o["rect"]["x"] + 40 and o["rect"]["y"] <= h["rect"]["y"] < o["rect"]["y"] + 20
                    for o in hints if hints.index(o) > hints.index(h))
+    # (One that would run over the right or bottom edge is moved to stay whole: checked below, with buttons put there.)
+    size = max(8, round(t.cell_h / sx * 0.7))
+    def at_edge(h):
+        return h["rect"]["x"] + len(h["label"]) * size * 0.62 + 8 > css[0] or h["rect"]["y"] + size + 4 > css[1]
     bad, checked = [], 0
     for h in hints:
-        if covered(h):
+        if covered(h) or at_edge(h):
             continue
         r = h["rect"]
         # Where the element's top-left is on the terminal, in pixels.
@@ -250,6 +254,39 @@ try:
     t.wait_frames(2, 10); t.wait_idle(1, 10)
     labels_line_up(t, s, "zoom121")
     t.key("escape")
+    t.key("alt+0"); t.wait_for(lambda: "121%" not in t.line(2), 10); t.wait_idle(1, 10)
+    # The page's own CSS zoom, on body and on html, isn't the labels'.
+    for where, z in (("body", 1.5), ("documentElement", 0.8)):
+        page(s, f"document.{where}.style.zoom = '{z}'; 1"); t.wait_idle(0.8, 10)
+        labels_line_up(t, s, f"css-zoom-{where}", least=30)
+        t.key("escape"); t.wait_for(lambda: overlay_count(s) == 0, 5)
+        page(s, f"document.{where}.style.zoom = ''; 1")
+    # Labels at the right and bottom edges are whole.
+    page(s, "document.body.insertAdjacentHTML('beforeend', '<div id=edges style=\"position: fixed; inset: 0; background: #fff\">' + "
+            "'<button style=\"position: absolute; right: 0; top: 200px; width: 14px; height: 30px; padding: 0\"></button>' + "
+            "'<button style=\"position: absolute; left: 600px; bottom: -24px; width: 80px; height: 30px\"></button></div>'); 1")
+    t.wait_idle(0.8, 10); hints_up(t, s); t.wait_frames(1, 10); t.wait_idle(0.8, 10)
+    edge = os.path.join(tmp, "edges.png"); t.shot(edge)
+    from PIL import Image
+    img = Image.open(edge).convert("RGB")
+    def yellow(x0, y0, x1, y1):
+        at = [(x, y) for x in range(x0, x1) for y in range(y0, y1) if near(img.getpixel((x, y)), YELLOW)]
+        return (max(x for x, _ in at) - min(x for x, _ in at) + 1, max(y for _, y in at) - min(y for _, y in at) + 1) if at else (0, 0)
+    right, bottom = yellow(img.width - 80, 200, img.width, 300), yellow(780, img.height - 60, 900, img.height)
+    check("labels at the right and bottom edges are whole", right[0] >= 10 and abs(right[0] - bottom[0]) <= 2 and abs(right[1] - bottom[1]) <= 2 and bottom[1] >= 12, (right, bottom))
+    t.key("escape")
+    # Documents of other kinds, and a form with a field called like something hints read.
+    for kind in ("hints.xhtml", "hints.svg"):
+        ctl(s, "open", URL.replace("hints.html", kind)); t.wait_idle(1, 10)
+        hints = ctl_json(s, "hints").get("hints") or []
+        want = {"hints.xhtml": ["in a form", "email", "Send it", "in a frame"], "hints.svg": ["svg link"]}[kind]
+        check(f"{kind}: its controls are listed", [h["text"] for h in hints] == want, hints)
+        if kind == "hints.xhtml":
+            r = ctl(s, "click", by_id(hints, "Send it")["label"]) if by_id(hints, "Send it") else None
+            check(f"{kind}: a label in that form clicks", r and r.returncode == 0 and page(s, "window.sent") is True, r and r.stderr)
+        up = hints_up(t, s); t.wait_frames(1, 10); t.wait_idle(0.8, 10); t.shot(edge); img = Image.open(edge).convert("RGB")
+        check(f"{kind}: its labels show", up and yellow(220, 40, 900, 500) != (0, 0), (up, t.text()[-400:]))
+        t.key("escape")
     t.close()
 
     # --- HiDPI: 2x cells (devicePixelRatio 2).

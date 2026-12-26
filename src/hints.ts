@@ -68,10 +68,14 @@ const INSTALL = String.raw`(() => {
     ['button','link','checkbox','radio','tab','menuitem','menuitemcheckbox','menuitemradio','option','switch',
      'treeitem','combobox','textbox','searchbox','slider','spinbutton'].map((r) => '[role=' + r + ']').join(',');
   const SEL = ACTS + ',label,[tabindex]:not([tabindex^="-"])';
-  // (An SVG element's tagName is in lower case.)
-  const tag = (el) => el.localName.toUpperCase();
+  // A form's fields hide its own properties of the same name (<input name=matches>): read through the DOM's getters.
+  const own = (proto, name) => { const d = Object.getOwnPropertyDescriptor(proto, name); return d.get ? (n) => d.get.call(n) : (n, ...a) => d.value.apply(n, a); };
+  const is = own(Element.prototype, 'matches'), attrOf = own(Element.prototype, 'getAttribute'), localName = own(Element.prototype, 'localName'),
+    shadowOf = own(Element.prototype, 'shadowRoot'), parentOf = own(Node.prototype, 'parentNode');
+  // (tagName is in lower case in SVG and XHTML.)
+  const tag = (el) => localName(el).toUpperCase();
   // What an element is drawn in: the slot it's put in (a web component's), its parent, or its shadow root's host.
-  const above = (n) => n.assignedSlot || n.parentNode || n.host;
+  const above = (n) => n.assignedSlot || parentOf(n) || n.host;
   const NATIVE = new Set(['A','AREA','BUTTON','INPUT','SELECT','TEXTAREA','SUMMARY','VIDEO','AUDIO']);
   // Whether a click on n is the element's: not another target's inside it (a button in a clickable card).
   const owns = (el, n, targets) => {
@@ -108,7 +112,7 @@ const INSTALL = String.raw`(() => {
         const s = e.shadowRoot.elementFromPoint(x, y);
         if (s && s !== e) { e = s; continue; }
       }
-      const d = (e.tagName === 'IFRAME' || e.tagName === 'FRAME') && inner(e);
+      const d = (tag(e) === 'IFRAME' || tag(e) === 'FRAME') && inner(e);
       if (!d) break;
       const f = frameBox(e);
       x = (x - f.dx) / f.sx;
@@ -189,12 +193,12 @@ const INSTALL = String.raw`(() => {
   const isLink = (el) => !!hrefOf(el);
   const clip = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const nameOf = (el) => {
-    const field = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
+    const field = tag(el) === 'INPUT' || tag(el) === 'TEXTAREA' || tag(el) === 'SELECT' || el.isContentEditable;
     const attr = (a) => el.getAttribute(a) || '';
     if (attr('aria-label') || attr('title')) return clip(attr('aria-label') || attr('title'));
-    if (el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type)) return clip(el.value);
+    if (tag(el) === 'INPUT' && /^(button|submit|reset)$/i.test(el.type)) return clip(el.value);
     if (field) return clip(attr('placeholder') || attr('name'));
-    if (el.tagName === 'AREA') return clip(el.alt);
+    if (tag(el) === 'AREA') return clip(el.alt);
     const img = el.querySelector && el.querySelector('img[alt]');
     return clip((el.innerText ?? el.textContent) || slotted(el).map((n) => n.textContent).join(' ') || (img && img.alt) || '');
   };
@@ -204,7 +208,7 @@ const INSTALL = String.raw`(() => {
     return !!c && /^(checkbox|radio|file)$/.test(c.type) && !c.matches(':disabled') && !place(c);
   };
   // What a click inside it is a click on: a link or a button.
-  const single = (el) => /^(A|AREA|BUTTON)$/.test(tag(el)) || /^(button|link)$/.test(el.getAttribute('role') || '');
+  const single = (el) => /^(A|AREA|BUTTON)$/.test(tag(el)) || /^(button|link)$/.test(attrOf(el, 'role') || '');
   // Each listing's elements (els), and everything clickable then (targets).
   const sets = {};
   // The labels on screen, and whose (the slot that drew them).
@@ -216,9 +220,9 @@ const INSTALL = String.raw`(() => {
       const walk = (root, depth) => {
         const tw = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
         for (let n = tw.nextNode(); n; n = tw.nextNode()) {
-          if (n.matches(SEL)) found.push(n);
-          if (n.shadowRoot) walk(n.shadowRoot, depth);
-          if ((n.tagName === 'IFRAME' || n.tagName === 'FRAME') && depth < 3) {
+          if (is(n, SEL)) found.push(n);
+          if (shadowOf(n)) walk(shadowOf(n), depth);
+          if ((tag(n) === 'IFRAME' || tag(n) === 'FRAME') && depth < 3) {
             const d = inner(n);
             if (d && d.documentElement) walk(d.documentElement, depth + 1);
           }
@@ -231,19 +235,20 @@ const INSTALL = String.raw`(() => {
         if (NATIVE.has(tag(el))) return true;
         // Something in a link or button that can only take the focus (a span with a tabindex): the outer
         // one is enough. (One that does something of its own, a card's save button, isn't that.)
-        for (let n = el.matches(ACTS) ? null : above(el); n; n = above(n)) if (cand.has(n) && single(n)) return false;
-        return el.tagName !== 'LABEL' || el.matches('[onclick],[onmousedown],[tabindex],[role]') || standsIn(el);
+        for (let n = is(el, ACTS) ? null : above(el); n; n = above(n)) if (cand.has(n) && single(n)) return false;
+        return tag(el) !== 'LABEL' || el.matches('[onclick],[onmousedown],[tabindex],[role]') || standsIn(el);
       }));
       const items = [];
       for (const el of targets) {
         if (items.length >= max) break;
-        if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') continue;
-        const p = place(el, targets);
+        if (is(el, ':disabled') || attrOf(el, 'aria-disabled') === 'true') continue;
+        let p = null;
+        try { p = place(el, targets); } catch {} // (a page's odd element doesn't take the others' labels)
         if (p) items.push({ el, p });
       }
       sets[slot] = { els: items.map((i) => i.el), targets };
       return items.map(({ el, p }) => ({ x: Math.round(p.x), y: Math.round(p.y), left: Math.round(p.left), top: Math.round(p.top),
-        width: Math.round(p.width), height: Math.round(p.height), tag: el.tagName.toLowerCase(),
+        width: Math.round(p.width), height: Math.round(p.height), tag: el.localName,
         role: el.getAttribute('role') || '', text: nameOf(el), href: hrefOf(el), link: isLink(el) }));
     },
     elements(slot) { return sets[slot] ? sets[slot].els : []; },
@@ -251,7 +256,9 @@ const INSTALL = String.raw`(() => {
       takeDown();
       const { els, targets } = sets[slot] || { els: [] };
       owner = slot;
-      host = document.createElement('termium-hints');
+      // (HTML's also in an SVG or XML document.)
+      const make = (name) => document.createElementNS('http://www.w3.org/1999/xhtml', name);
+      host = make('termium-hints');
       const css = (el, props) => { for (const k in props) el.style.setProperty(k, props[k], 'important'); };
       css(host, { all: 'initial', display: 'block', position: 'fixed', left: '0', top: '0', width: '0', height: '0',
         margin: '0', padding: '0', border: '0', overflow: 'visible', 'z-index': '2147483647', 'pointer-events': 'none' });
@@ -262,9 +269,12 @@ const INSTALL = String.raw`(() => {
         if (!p) return;
         // (Beside the label already in that corner, a card's whose first button starts there.)
         let left = p.left;
-        for (const c of corners) if (Math.abs(c.left - left) < 4 && Math.abs(c.top - p.top) < 4) left = c.right + 1;
-        corners.push({ left, top: p.top, right: left + label.length * fontPx * 0.62 + 8 });
-        const s = document.createElement('span');
+        const wide = label.length * fontPx * 0.62 + 8;
+        for (const c of corners) {
+          if (Math.abs(c.left - left) < 4 && Math.abs(c.top - p.top) < 4) left = c.right + 1 + wide > innerWidth ? c.left - wide - 1 : c.right + 1;
+        }
+        corners.push({ left, top: p.top, right: left + wide });
+        const s = make('span');
         css(s, { position: 'absolute', left: left + 'px', top: p.top + 'px', 'box-sizing': 'border-box',
           font: 'bold ' + fontPx + 'px/1 ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", monospace',
           padding: '1px 3px', background: colors.bg, color: colors.text, border: '1px solid ' + colors.text,
@@ -277,7 +287,16 @@ const INSTALL = String.raw`(() => {
       (document.body || document.documentElement).appendChild(host);
       // Above modal dialogs and popovers too (the top layer), where that's supported.
       try { host.setAttribute('popover', 'manual'); host.showPopover(); } catch {}
-      return spans.length;
+      // A CSS zoom of the page around it isn't the labels'.
+      if (host.currentCSSZoom && host.currentCSSZoom !== 1) css(host, { zoom: String(1 / host.currentCSSZoom) });
+      // Kept whole at the right and bottom edges.
+      const drawn = spans.map(({ s }) => s.getBoundingClientRect());
+      spans.forEach(({ s }, i) => {
+        const b = drawn[i];
+        if (b.right > innerWidth) css(s, { left: Math.max(0, innerWidth - b.width) + 'px' });
+        if (b.bottom > innerHeight) css(s, { top: Math.max(0, innerHeight - b.height) + 'px' });
+      });
+      return drawn.filter((b) => b.width > 0).length;
     },
     narrow(slot, typed) {
       if (owner !== slot) return;
@@ -287,7 +306,7 @@ const INSTALL = String.raw`(() => {
         if (!on) continue;
         s.textContent = '';
         if (typed) {
-          const done = document.createElement('span');
+          const done = document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
           done.style.setProperty('opacity', '0.4', 'important');
           done.textContent = typed;
           s.appendChild(done);
