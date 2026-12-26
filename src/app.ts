@@ -56,7 +56,7 @@ import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type Ter
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
-import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
+import { DEFAULT_SEARCH, LineEdit, distinctTitles, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
 
@@ -2926,11 +2926,13 @@ export class App {
       const { dot } = flags(i);
       return dot < 0 ? text : withDot(text, ` ${i + 1} `.length + dot, fg(ink) + (i === active ? BOLD : ""), agentDot);
     };
+    // Tabs with the same title get a bit of their URL to tell them apart.
+    const titles = distinctTitles(tabs.map((tab) => ({ title: pageTitle(tab.focused), url: displayUrl(tab.focused) })), 22);
     // A tab's label, its title cut to `max` columns.
     const item = (i: number, max: number, ink = i === active ? C.text : C.dim, on = i === active ? C.background : C.backdrop) => {
       const tab = tabs[i]!;
       const pages = leaves(tab.root);
-      const title = pageTitle(tab.focused);
+      const title = titles[i]!;
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       // The active tab and the one under the pointer show a close button (its room is kept on every tab, so tabs don't shift).
       const close = i === active || i === this.tabHover ? "× " : "  ";
