@@ -19,6 +19,7 @@ page state through DevTools. Needs Helium and Python 3 with `pyte` and
 ```sh
 python3 tests/e2e.py /tmp/termium-e2e    # screenshots land there
 python3 tests/palette.py                 # Ctrl+L's address box and command palette
+python3 tests/chromeless.py              # no bars: the page fills the terminal
 python3 tests/lifecycle.py               # second instances, kill -9 recovery, bad terminals
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
