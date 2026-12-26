@@ -95,7 +95,7 @@ generate-report | termium ctl show - --name report   # HTML from stdin
   reload loses whatever they typed into the page). It stops following the
   file if the pane goes elsewhere: `show` it again. A file the browser
   would download (a zip, say) isn't shown: exit 1. Relative links, images and stylesheets load next to the file;
-  piped HTML has no directory of its own, so inline them.
+  piped HTML (UTF-8) has no directory of its own, so inline them.
 - Later panes go below the first, so the person's pane keeps its width;
   once they'd get too short, in a tab behind (the reply says so). Reuse a
   name rather than piling them up. A zoomed pane is unzoomed to show the

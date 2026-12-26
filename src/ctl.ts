@@ -4,7 +4,7 @@
 // (The server side is src/agent.ts.)
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, constants, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -319,10 +319,19 @@ export function parseCtl(argv: string[]): Parsed {
 
 /** All of stdin, as text (for `show -`). */
 function readStdin(): string {
-  try {
-    return readFileSync(0, "utf8");
-  } catch (e: any) {
-    fail(`can't read stdin: ${e?.message ?? e}`);
+  const chunks: Buffer[] = [];
+  const buf = Buffer.alloc(1 << 16);
+  for (;;) {
+    try {
+      const n = readSync(0, buf);
+      if (!n) return Buffer.concat(chunks).toString("utf8");
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    } catch (e: any) {
+      // A non-blocking stdin with nothing in it yet: more may come.
+      if (e?.code === "EAGAIN") Bun.sleepSync(20);
+      else if (e?.code === "EOF") return Buffer.concat(chunks).toString("utf8");
+      else fail(`can't read stdin: ${e?.message ?? e}`);
+    }
   }
 }
 

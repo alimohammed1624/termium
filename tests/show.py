@@ -9,7 +9,7 @@ file reloads it. Also HTML piped from stdin, --new-tab, and usage errors.
 
 Usage: python3 tests/show.py [SESSION]   (SESSION defaults to "show")
 """
-import json, os, shutil, signal, subprocess, sys, tempfile, time
+import json, os, shutil, signal, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -222,12 +222,47 @@ try:
     check("piped HTML is UTF-8 without saying so", page_text(r.get("id")) == "café → ✓", page_text(r.get("id")))
     r = ctl("show", "-", "--name", "hang", stdin="")
     check("nothing on stdin: exit 1, and the pane keeps what it had", r.returncode == 1 and "nothing on stdin" in r.stderr, (r.returncode, r.stderr))
+    # --- a byte order mark of its own; a stdin that isn't ready yet
+    r = ctl_json("show", "-", "--name", "hang", stdin="\ufeff<!doctype html><p>marked</p>")
+    check("piped HTML with a byte order mark keeps its doctype", ctl_json("eval", "document.compatMode", str(r.get("id"))).get("value") == "CSS1Compat", r)
+    rd, wr = os.pipe(); os.set_blocking(rd, False)
+    p = subprocess.Popen(["bun", main, "ctl", "-s", SESSION, "show", "-", "--name", "hang"], cwd=work, env=dict(os.environ, **ENV), stdin=rd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    os.close(rd); time.sleep(1.5); os.write(wr, b"<p>late</p>"); os.close(wr); out, err = p.communicate(timeout=60)
+    check("a non-blocking stdin is waited for", p.returncode == 0 and page_text(r.get("id")) == "late", (p.returncode, out, err))
+    # --- a page that changes its own address (?query) is still the one shown
+    own = "<title>Own</title><script>history.replaceState(null, '', '?view=1')</script>"
+    r = ctl_json("show", "-", "--name", "hang", stdin=own + "<p>one</p>"); r2 = ctl_json("show", "-", "--name", "hang", stdin=own + "<p>two</p>")
+    check("a piped page that sets its own ?query keeps its pane", r2.get("id") == r.get("id") and page_text(r2.get("id")) == "two", (r, r2))
+    # --- a file in place of piped HTML: Back returns to what was piped
+    write(plan, "Plan v8"); r = ctl_json("show", plan, "--name", "hang")
+    ctl("eval", "history.back(); 1", str(r.get("id")))
+    check("a file shown in a piped pane: Back still finds the piped page", wait_until(lambda: page_text(r.get("id")) == "two", 8), page_text(r.get("id")))
+    ctl("close", str(r.get("id")))
+    # --- a file whose page never finishes loading (an image that never comes), and sets its own ?query
+    dead = socket.socket(); dead.bind(("127.0.0.1", 0)); dead.listen(8)
+    slow = os.path.join(work, "slow.html")
+    body = own + f"<img src='http://127.0.0.1:{dead.getsockname()[1]}/x.png'>"
+    with open(slow, "w") as f: f.write(body + "<p>slow one</p>")
+    ctl("show", slow, "--new-tab", "--timeout", "3")
+    slow_tab = next((x["id"] for x in ctl_json("tabs") if "slow.html" in x["url"]), None)
+    with open(slow, "w") as f: f.write(body + "<p>slow two</p>")
+    check("...is followed all the same", wait_until(lambda: page_text(slow_tab) == "slow two", 20), page_text(slow_tab))
+    ctl("close", str(slow_tab)); dead.close()
     # --- a file the browser would download
     blob = os.path.join(work, "data.bin")
     with open(blob, "wb") as f: f.write(bytes(range(256)) * 16)
     n = len(ctl_json("tabs")); t0 = time.time(); r = ctl("show", blob); took = time.time() - t0
     check("a file the browser would download: exit 1 at once, no pane left, nothing saved", r.returncode == 1 and "can't show" in r.stderr and took < 10
           and wait_until(lambda: len(ctl_json("tabs")) == n, 5) and not os.listdir(DL), (r.returncode, r.stderr, round(took, 1), os.listdir(DL)))
+    # Refused for another reason first: a later download of that file is the person's own.
+    r = ctl_json("show", al, "--name", "dz", "--new-tab")
+    refused = ctl("show", blob, "--name", "dz")
+    ctl("dialog", "accept", "--tab", str(r.get("id")))
+    ctl("open", "file://" + blob, "--new-tab", "--background", "--no-wait")
+    check("after a refused show, an ordinary download of the file is saved", refused.returncode == 1 and wait_until(lambda: os.listdir(DL) == ["data.bin"], 10), (refused.stderr, os.listdir(DL)))
+    ctl("close", str(r.get("id")))
+    for x in ctl_json("tabs"):
+        if x["url"] in ("", "about:blank") and x["id"] != person: ctl("close", str(x["id"]), "--force")
     # --- one report after another, each its own name: no slivers, the rest in tabs behind
     ctl("select", str(person))
     many = [ctl_json("show", "-", "--name", f"many{i}", stdin=f"<title>m{i}</title><p>{i}") for i in range(7)]
