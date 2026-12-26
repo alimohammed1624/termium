@@ -255,7 +255,7 @@ try:
 
     # ---------------------------------------------------- chromeless
     FULL = [(1, 1, COLS, ROWS)]
-    placed = lambda: sorted(t.frame_placements().values())
+    placed = lambda: sorted(t.placements.values())
     ctl(t, SESSION, "chromeless", "on")
     check("chromeless: the page fills the terminal", t.wait_for(lambda: placed() == FULL, 10), placed())
     w = Watch(t, 1); goto(t, f"{BASE}/?n=bare&slow=4")

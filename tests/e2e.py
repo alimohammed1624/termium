@@ -6,7 +6,7 @@ Usage: python3 tests/e2e.py [outdir]
 import json, os, shutil, subprocess, sys, tempfile, time, threading, http.server, functools, base64
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import ICON_Z, PATCH_Z, Term
+from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-e2e-")
 os.makedirs(OUT, exist_ok=True)
@@ -60,15 +60,16 @@ def blue_pixels():
     return sum(1 for (r, g, b) in img.get_flattened_data() if abs(r - 203) < 25 and abs(g - 166) < 30 and abs(b - 247) < 30)
 
 def frame_matches_pane():
-    """What the newest image shows (less the pixels cut off at a fractional scale) is exactly
-    the size of the pane it's drawn in (cells x cell size)."""
+    """The newest image is exactly the size of the pane it's drawn in (cells x cell size)."""
     with t.lock:
-        frames = {i: p for i, p in t.placements.items() if t.zindex.get(i) not in (PATCH_Z, ICON_Z)}
-        if not frames:
+        if not t.placements:
             return None
-        i = max(frames)
-        row, col, c, r = frames[i]
-        w, h = t._picture(i).size
+        i = max(t.placements)
+        row, col, c, r = t.placements[i]
+        data = t.images[i]
+    from PIL import Image
+    import io
+    w, h = Image.open(io.BytesIO(data)).size
     return (w, h) == (c * t.cell_w, r * t.cell_h), (w, h), (c * t.cell_w, r * t.cell_h)
 
 def click_el(id_, x0=220, y0=40, only=None):
@@ -607,7 +608,8 @@ try:
     t.key("ctrl+b"); t.key("x")
     check("prefix+x closes the other pane", t.wait_for(lambda: len(pages("1")) == before - 2, 5))
     time.sleep(1.2)
-    placed = list(t.frame_placements().values())
+    with t.lock:
+        placed = list(t.placements.values())
     full_w = t.cols - 22 - 1  # less the scrollbar column
     check("survivor fills the pane area after closes", len(placed) == 1 and placed[0][2] == full_w, placed)
     t.shot(f"{OUT}/09-after-close.png")

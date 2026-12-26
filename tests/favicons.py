@@ -12,7 +12,7 @@ Usage: python3 tests/favicons.py [outdir]
 import os, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import PATCH_Z, Term
+from drive import Term
 from PIL import Image, ImageDraw
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-favicons-")
@@ -232,7 +232,7 @@ try:
         check("navigating to another site: its icon", near(got, (60, 120, 230)), (got, t.line(1)))
         check("...in the sidebar too", len(side) == 1 and near(colour_of(side[0]), (60, 120, 230)), len(side))
         with t.lock:
-            n = sum(t.zindex.get(i) != PATCH_Z for i in t.placements)  # (less the patches over the page)
+            n = len(t.placements)
         check("no picture left behind", n == 3 + 1 + 1, n)  # 3 tab icons, 1 sidebar icon, 1 page
         t.shot(f"{OUT}/03-navigation.png")
 
