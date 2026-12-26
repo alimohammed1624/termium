@@ -36,7 +36,7 @@ import {
   setClipboard,
   transmitVirtual,
 } from "./terminal";
-import { Hover } from "./hover";
+import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { CATPPUCCIN_MOCHA, mix, resolvePalette, type Palette, type TermColors } from "./theme";
@@ -364,7 +364,9 @@ export class App {
   readonly hover = new Hover(
     (s) => {
       if (!this.started || this.closingAll || !this.attached) return false;
-      out(this.sync("\x1b[?25l" + s + this.cursorSeq()));
+      const draw = "\x1b[?25l" + s + this.cursorSeq();
+      // (tmux redraws the whole pane at the end of a synchronized update.)
+      out(this.placeholders ? draw : this.sync(draw));
       return true;
     },
     () => ({
@@ -396,7 +398,7 @@ export class App {
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  private drag: { sep: SepGeom<Page>; moved: boolean; zone?: Zone } | null = null;
   private hoverPage: Page | null = null;
   private chromeQueued = false;
   private started = false;
@@ -3801,9 +3803,11 @@ export class App {
     if (this.drag) {
       if (ev.action === "move") return this.dragTo(col, row);
       if (ev.action === "release") {
+        const { moved, zone } = this.drag;
         this.drag = null;
         this.relayoutAndRedraw();
         this.hover.move(col, row);
+        if (!moved) this.hover.press(zone);
       }
       return;
     }
@@ -3825,8 +3829,9 @@ export class App {
       // Looked up first: the click may redraw the chrome.
       const zone = ev.button === 0 ? this.hover.at(col, row) : undefined;
       if (this.chromeClick(ev, col, row)) {
-        // (Not a divider about to be dragged: its flash would move with it.)
-        if (!this.drag) this.hover.press(zone);
+        // (A pane title that is also a divider flashes once it's let go without a drag.)
+        // The "+" buttons move over for what they open: the flash stays under the pointer.
+        if (!this.drag) this.hover.press(zone, zone?.id === "newtab" || zone?.id === "newspace" ? { col, row } : undefined);
         return;
       }
     }
@@ -3896,7 +3901,7 @@ export class App {
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false };
+      this.drag = { sep, moved: false, zone: this.hover.at(col, row) };
       return true;
     }
     const header = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));

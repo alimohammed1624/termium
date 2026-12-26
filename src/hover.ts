@@ -69,8 +69,8 @@ export class Hover {
   private zones: Zone[] = [];
   /** Where the pointer is (cell), or null when it isn't over the chrome as far as we know. */
   private pointer: { col: number; row: number } | null = null;
-  /** The zone flashing after a click, by id, until its timer ends. */
-  private pressed: string | null = null;
+  /** The zone flashing after a click, by id or by the cell clicked, until its timer ends. */
+  private pressed: string | { col: number; row: number } | null = null;
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
   /** Spans drawn in a state other than normal right now. */
   private shown = new Map<string, { zone: Zone; state: ZoneState }>();
@@ -140,11 +140,14 @@ export class Hover {
     this.flush();
   }
 
-  /** Flashes `zone` (the one clicked) for a moment. */
-  press(zone: Zone | undefined): void {
+  /**
+   * Flashes `zone` (the one clicked) for a moment, wherever a redraw puts
+   * it; with `at`, whatever is at that cell by then.
+   */
+  press(zone: Zone | undefined, at?: { col: number; row: number }): void {
     if (!zone) return;
     if (this.pressTimer) clearTimeout(this.pressTimer);
-    this.pressed = zone.id;
+    this.pressed = at ?? zone.id;
     this.pressTimer = setTimeout(() => {
       this.pressTimer = null;
       this.pressed = null;
@@ -177,7 +180,8 @@ export class Hover {
   private update(): string {
     const want = new Map<string, { zone: Zone; state: ZoneState }>();
     const hovered = this.current;
-    const pressed = this.pressed ? this.zones.find((z) => z.id === this.pressed) : undefined;
+    const p = this.pressed;
+    const pressed = p === null ? undefined : typeof p === "string" ? this.zones.find((z) => z.id === p) : this.at(p.col, p.row);
     if (hovered) want.set(hovered.id, { zone: hovered, state: "hover" });
     if (pressed) want.set(pressed.id, { zone: pressed, state: "press" });
     const styles = this.styles();

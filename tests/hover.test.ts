@@ -86,6 +86,17 @@ describe("Hover", () => {
     h.reset();
   });
 
+  test("a flash pinned to the clicked cell stays there when the button moves", () => {
+    const { h, draw } = setup(1000);
+    draw();
+    h.press(h.at(10, 1), { col: 10, row: 1 });
+    h.begin();
+    h.add({ id: "new", row: 1, col: 9, text: " new ", style: "<tab>" });
+    h.add({ id: "tab:1", row: 1, col: 14, text: " 2 two ", style: "<tab>" });
+    expect(h.end()).toBe("\x1b[1;9H<tab><P> new \x1b[0m");
+    h.reset();
+  });
+
   test("a redraw with nothing clickable (an overlay) drops the hover", () => {
     const { h, writes, draw } = setup();
     draw();

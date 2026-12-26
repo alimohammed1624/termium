@@ -161,6 +161,38 @@ try:
     move(t, tab + 3, 1)
     check("hover works after a release under an overlay", bg(t, tab + 3, 1) == HOVER, bg(t, tab + 3, 1))
 
+    # Stacked panes: the lower title is the divider too. It flashes when clicked, not when dragged.
+    move(t, 70, 20)
+    t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); t.wait_idle(0.8)
+    lower = next((y for y in range(5, t.rows) if "New Tab" in t.line(y)), None)
+    check("lower pane title found", lower is not None)
+    if lower:
+        def flashed(act):
+            with t.lock:
+                n = len(t.raw)
+            act()
+            time.sleep(0.4)
+            with t.lock:
+                return PRESS_SGR in bytes(t.raw[n:])
+        check("a lower pane's title flashes when clicked", flashed(lambda: t.click_cell(60, lower)))
+        def drag():
+            x = 60 * t.cell_w
+            t.mouse(x, (lower - 1) * t.cell_h + 5, action="press")
+            for i in range(1, 6):
+                t.mouse(x, (lower - 1 - i) * t.cell_h + 5, action="drag"); time.sleep(0.03)
+            t.mouse(x, (lower - 6) * t.cell_h + 5, action="release")
+        check("...but not when it's dragged", not flashed(drag))
+        t.key("ctrl+w"); time.sleep(0.8)
+
+    # "+ new space" moves down for the new row: the flash stays where the click was.
+    row = next(y for y in range(3, 10) if "+ new space" in t.line(y))
+    move(t, 5, row)
+    t.click_cell(5, row)
+    check("the click on + new space flashes where it was", t.wait_for(lambda: bg(t, 5, row) == ACCENT, 1, 0.01), bg(t, 5, row))
+    time.sleep(0.4)
+    check("...and the button's new place never keeps a flash", bg(t, 5, row + 1) != ACCENT, bg(t, 5, row + 1))
+    t.key("escape"); t.key("ctrl+w"); time.sleep(1)
+
     # A second tab; closing the tab that is flashing doesn't pass the flash on.
     move(t, 70, 20)
     t.key("ctrl+t"); time.sleep(0.5); t.type(URL); t.key("enter")
