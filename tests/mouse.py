@@ -3,7 +3,7 @@
 Helium in a Ghostty-like PTY, driven only by clicks, right-clicks, the wheel
 and drags.
 
-Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, bars, chromeless, placeholders, update (default: all)
+Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, bars, chromeless, placeholders, leader, update (default: all)
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-mouse-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "bars", "chromeless", "placeholders", "update"]
+PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "bars", "chromeless", "placeholders", "leader", "update"]
 profile = tempfile.mkdtemp(prefix="termium-mouse-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -435,6 +435,31 @@ try:
             t.key("escape"); time.sleep(0.8)
             t.click_cell(159, 2); time.sleep(1)
             check("placeholders: the ≡ menu shows over the page", t.wait_text("Split right", 5) and find("Reload, bypassing the cache") is not None)
+        finally:
+            t.close()
+
+    if "leader" in PARTS:
+        # Another leader (as inside tmux): every menu names it, and its own entry sends it.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse-leader", "--profile", profile, "--leader", "ctrl-space", f"{BASE}/menu.html"],
+                 cols=160, rows=50, cwd=ROOT)
+        stale = lambda: [l.strip() for l in t.screen.display if "^B" in l or "Ctrl+B" in l]
+        def menu(name, *shown):
+            check(f"leader: {name} names Ctrl+Space, never Ctrl+B", t.wait_for(lambda: all(find(x) for x in shown), 5) and not stale(), (shown, stale(), t.text()[-1500:]))
+            t.key("escape"); time.sleep(0.4)
+        try:
+            t.wait_text("menu test", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            evaluate("window.__k = []; addEventListener('keydown', (e) => __k.push([e.ctrlKey, e.code]), true); 1")
+            t.click_cell(159, 2); menu("the ≡ menu", "^Space v", "^Space X", "Send Ctrl+Space to the page")
+            t.click_cell(159, 2); t.wait_text("Send Ctrl+Space to the page", 5); click_text("Send Ctrl+Space to the page"); time.sleep(0.8)
+            check("leader: 'Send Ctrl+Space to the page' does", evaluate("__k") == [[[True, "Space"]]], evaluate("__k"))
+            click_text("menu test", row=1, button=2); menu("a tab's menu", "^Space v", "^Space X")
+            t.click_cell(4, next(i for i in range(3, 12) if "space 1" in t.line(i)[:22]), 2); menu("a space's menu", "^Space W", "^Space D", "^Space N")
+            t.click_cell(159, 2); t.wait_text("Split right", 5); click_text("Split right"); time.sleep(1.5); t.key("escape"); time.sleep(0.5)
+            t.click_cell(30, 3, 2); menu("a pane's menu", "^Space v", "^Space -", "^Space z")
+            t.key("ctrl+w"); time.sleep(1)
+            t.click_cell(159, 2); t.wait_text("Toggle chromeless", 5); click_text("Toggle chromeless"); time.sleep(3)
+            t.click_cell(120, 40, 2); menu("the page's menu, chromeless", "Show the bars", "^Space F")
         finally:
             t.close()
 

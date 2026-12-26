@@ -70,6 +70,8 @@ interface Ctx {
    * the session holds back the next acting command until it settles (bounded).
    */
   hold?: (underWay: Promise<unknown>) => void;
+  /** Whether the agent hung up (its command was killed). */
+  gone?: () => boolean;
 }
 
 const DEFAULT_TIMEOUT = 30_000;
@@ -441,7 +443,7 @@ class Agent {
 
   /** The element the person last picked; `stale` once its page has a new document (or is gone). */
   private lastPick(p = this.app.picked): unknown {
-    if (!p) throw new CtlError("nothing picked yet: the person picks with Ctrl+B g, then a click (termium ctl pick asks them to)");
+    if (!p) throw new CtlError(`nothing picked yet: the person picks with ${this.app.leaderLabel()} g, then a click (termium ctl pick asks them to)`);
     const page = this.app.pageByNum(p.tab);
     const stale = !page || `@${page.docGen ?? 0}` !== p.ref.slice(p.ref.indexOf("@"));
     return stale ? { ...p, stale: true } : p;
@@ -478,8 +480,15 @@ class Agent {
       for (;;) {
         const p = this.app.picksByRun.get(run);
         if (p) return this.lastPick(p);
-        if (this.app.pickRun !== run) throw new CtlError("the person cancelled the pick (Esc, or a click outside the page)");
-        if (Date.now() >= this.deadline - 100) {
+        if (this.app.pickRun !== run) {
+          throw new CtlError(
+            this.app.pickEnded === "question" ? "pick mode ended: something in the person's terminal needs an answer first (a page's dialog, a file, a question of termium's). Try again after that" :
+            this.app.pickEnded === "detached" ? "pick mode ended: the terminal detached" :
+            "the person cancelled the pick (Esc, or a click outside the page)",
+          );
+        }
+        // (An agent that's gone, its command killed, waits no more either.)
+        if (this.ctx.gone?.() || Date.now() >= this.deadline - 100) {
           // The last of these to give up turns off pick mode an agent turned on (never the person's own).
           const off = this.app.pickWaiters === 1 && this.app.pickByAgent;
           if (off) this.app.cancelPick(false);

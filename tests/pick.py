@@ -292,6 +292,49 @@ try:
     check("chromeless: a click picks", q.get("selector") == "#under", q)
     ctl("chromeless", "off"); time.sleep(1.0)
 
+    # 15h. Fields in shadow roots (open or closed) stay out of a name; control characters stay out of everything.
+    since = len(t.raw)
+    c = js("(() => { const r = document.createRange(); r.selectNode(document.getElementById('shadowed').firstChild); const b = r.getBoundingClientRect(); return [b.x + 5, b.y + b.height / 2]; })()")
+    pick_on(t); t.click(*at(int(c[0]), int(c[1]))); time.sleep(0.8)
+    r = ctl("picked", "--json")
+    check("fields in shadow roots: not in the name", json.loads(r.stdout).get("selector") == "#shadowed" and "-secret" not in r.stdout
+          and "-secret" not in "\n".join(clipboards(t, since)), r.stdout)
+    since = len(t.raw)
+    pick_on(t); t.click(*center("button[data-testid^=e]")); time.sleep(0.8)
+    q = json.loads(ctl("picked", "--json").stdout)
+    check("control characters stay out of the pick", "now" in q["text"] and not re.search(r"[\x00-\x1f\x7f-\x9f]", "".join(str(v) for v in q.values()))
+          and "\x1b" not in "".join(clipboards(t, since)), q)
+    check("...and its selector still names it", js(f"document.querySelectorAll({json.dumps(q['selector'])}).length") == 1, q["selector"])
+    # In a shadow root, the selector names that element only.
+    c = js("(() => { const b = [...document.getElementById('shadow-host').shadowRoot.querySelectorAll('i')].pop().getBoundingClientRect(); return [b.x + 8, b.y + b.height / 2]; })()")
+    pick_on(t); t.click(*at(int(c[0]), int(c[1]))); time.sleep(0.8)
+    q = json.loads(ctl("picked", "--json").stdout)
+    hit = js(f"[...document.getElementById('shadow-host').shadowRoot.querySelectorAll({json.dumps(q['selector'])})].map((e) => e.textContent).join()")
+    check("shadow root: the selector matches only the element", q.get("shadow") is True and hit == "target", (q.get("selector"), hit))
+
+    # 15i. A question that comes up ends pick mode, and gets the keys; the agent is told.
+    w = ctl_bg("pick", "--timeout", "20")
+    t.wait_text("PICK", 10)
+    ctl("eval", "setTimeout(() => { window.asked = confirm('sure?') }, 300); 1")
+    check("a page's question ends pick mode", t.wait_text("sure?", 8) and t.wait_for(lambda: "PICK" not in t.text(), 3), t.text()[:300])
+    out, err = w.communicate(timeout=30)
+    check("...ctl pick says so", w.returncode == 1 and "needs an answer" in err, (w.returncode, err))
+    t.key("enter"); time.sleep(0.5)
+    check("...and Enter answers it", js("window.asked") is True, js("window.asked"))
+
+    # 15j. An agent that hangs up leaves no pick mode behind.
+    w = ctl_bg("pick", "--timeout", "30")
+    check("ctl pick started", t.wait_text("PICK", 10))
+    os.killpg(w.pid, 9); w.communicate()
+    check("ctl pick killed: pick mode ends", t.wait_for(lambda: "PICK" not in t.text(), 5), t.text()[:300])
+
+    # 15k. In a narrow terminal the address line keeps to its row.
+    t.resize(80, 24); time.sleep(1.0)
+    row3 = t.screen.display[2]
+    pick_on(t); time.sleep(0.5)
+    check("80 columns: the address line doesn't wrap", t.screen.display[2] == row3 and t.screen.display[1].rstrip().endswith("≡"), t.screen.display[1:3])
+    t.key("escape"); t.resize(160, 45); time.sleep(1.5)
+
     # 15d. ctl pick waiting for a busy person joins the pick mode they turn on.
     t.key("ctrl+l"); time.sleep(0.3)
     w = ctl_bg("pick", "--timeout", "20"); time.sleep(1.0)

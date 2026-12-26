@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseCtl } from "../src/ctl";
-import { pickedLine, pickedText, type Picked } from "../src/pick";
+import { fieldInside, pickedLine, pickedText, plain, type Picked } from "../src/pick";
 
 const picked: Picked = {
   tab: 3,
@@ -22,6 +22,7 @@ describe("ctl pick / picked", () => {
   test("parse", () => {
     expect(parseCtl(["picked"]).req).toMatchObject({ cmd: "picked", wait: false });
     expect(parseCtl(["-s", "a", "picked", "--wait", "--json"])).toMatchObject({ session: "a", json: true, req: { cmd: "picked", wait: true } });
+    expect(parseCtl(["pick", "--wait"]).req).toMatchObject({ cmd: "pick" });
     expect(parseCtl(["pick", "--timeout", "120"])).toMatchObject({ timeoutMs: 120_000, req: { cmd: "pick" } });
   });
   test("bad usage is exit 2", () => {
@@ -56,5 +57,20 @@ describe("the picked element's description", () => {
     expect(t).not.toContain("text:");
     expect(t).toContain("termium ctl -s work click 3:142@2");
     expect(t.split("\n").find((l) => l.startsWith("html: "))!.length).toBe(206);
+  });
+});
+
+describe("what a page puts in a pick", () => {
+  test("no control characters reach the terminal or the clipboard", () => {
+    expect(plain("a\x1b[201~b\x1b]0;t\x07 \x9bc\n d")).toBe("a [201~b ]0;t c d");
+  });
+
+  test("a field is found through shadow roots, but not the browser's own inside a control", () => {
+    const input = { nodeName: "INPUT" };
+    expect(fieldInside({ nodeName: "A", children: [{ nodeName: "B" }] })).toBe(false);
+    expect(fieldInside({ nodeName: "A", children: [{ nodeName: "X-F", shadowRoots: [{ shadowRootType: "closed", children: [input] }] }] })).toBe(true);
+    expect(fieldInside({ nodeName: "VIDEO", shadowRoots: [{ shadowRootType: "user-agent", children: [input] }] })).toBe(false);
+    expect(fieldInside({ nodeName: "DIV", attributes: ["id", "contenteditable"] })).toBe(false);
+    expect(fieldInside({ nodeName: "DIV", attributes: ["contenteditable", ""] })).toBe(true);
   });
 });

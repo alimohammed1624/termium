@@ -18,8 +18,13 @@ All notable changes to termium are documented here. The format follows
   click copies a description of it for an agent (the click never reaches
   the page). `termium ctl picked [--wait]` reads the last or next pick,
   `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
+- `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
+  termium's key commands.
 
 ### Changed
+- Inside tmux or herdr, when their prefix is Ctrl+B, the leader is
+  Ctrl+Space (Ctrl+A if that's taken too) and Ctrl+B is left to them;
+  no more pressing it twice. The help and hints show the key in use.
 - The chrome follows the terminal's colors (asked for with OSC 10, 11
   and 4 as a terminal attaches) instead of always being Catppuccin
   Mocha, so it is light and readable in a light terminal theme; the

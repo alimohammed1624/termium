@@ -178,6 +178,7 @@ export function parseCtl(argv: string[]): Parsed {
     wait: ["--gone"],
     shot: ["--full"],
     picked: ["--wait"],
+    pick: ["--wait"], // (it always waits)
   };
   for (const f of flags) if (!allowed[cmd]?.includes(f)) fail(`${f} doesn't apply to ${cmd}`);
   if (xy && cmd !== "click") fail(`--xy only applies to click`);

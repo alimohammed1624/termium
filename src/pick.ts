@@ -46,11 +46,12 @@ const DESCRIBE = `function () {
   const root = el.getRootNode();
   // Unique, and that one is the element itself.
   const unique = (sel, e) => { try { const all = root.querySelectorAll(sel); return all.length === 1 && all[0] === e; } catch { return false; } };
-  const esc = (s) => CSS.escape(s);
+  const hex = (c) => "\\\\" + c.charCodeAt(0).toString(16) + " ";
+  const esc = (s) => CSS.escape(s).replace(/[\\x80-\\x9f]/g, hex);
   // A CSS string (not JSON: "\\n" means "n" in CSS).
-  const str = (v) => '"' + v.replace(/[\\\\"]/g, "\\\\$&").replace(/[\\n\\r\\f]/g, (c) => "\\\\" + c.charCodeAt(0).toString(16) + " ") + '"';
+  const str = (v) => '"' + v.replace(/[\\\\"]/g, "\\\\$&").replace(/[\\x00-\\x1f\\x7f-\\x9f]/g, hex) + '"';
   const part = (e) => {
-    const tag = e.localName;
+    const tag = esc(e.localName);
     if (e.id && unique("#" + esc(e.id), e)) return { sel: "#" + esc(e.id), done: true };
     for (const a of ["data-testid", "data-test", "data-qa", "name", "aria-label"]) {
       const v = e.getAttribute(a);
@@ -62,7 +63,7 @@ const DESCRIBE = `function () {
     let s = tag;
     const p = e.parentNode;
     if (p && p.children) {
-      const same = [...p.children].filter((c) => c.localName === tag);
+      const same = [...p.children].filter((c) => c.localName === e.localName);
       if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(e) + 1) + ")";
     }
     return { sel: s, done: false };
@@ -72,6 +73,8 @@ const DESCRIBE = `function () {
     const p = part(e);
     parts.unshift(p.sel);
     if (p.done || unique(parts.join(" > "), el)) break;
+    // At the top of a shadow root (no element above): said so, or it could match elements deeper in it too.
+    if (!e.parentElement && root !== el.ownerDocument) parts[0] += ":not(* > *)";
   }
   const doc = el.ownerDocument;
   // Nothing typed into a field (its value, an editable's content) ever leaves
@@ -98,8 +101,10 @@ const DESCRIBE = `function () {
   text = String(text).replace(/\\s+/g, " ").trim();
   // Its accessible name may be made of field contents (its own, as inside an
   // editable, or of what it's labelled by): then it's left out.
+  // (In open shadow roots too; for closed ones, see fieldInside.)
+  const inside = (n) => [...n.querySelectorAll("*")].some((f) => (f !== el && f.matches(FIELDS)) || (f.shadowRoot && inside(f.shadowRoot)));
   const hasField = (n) => !!n && (n !== el || !el.matches(FIELDS)) &&
-    (n.isContentEditable || n.matches(FIELDS) || [...n.querySelectorAll(FIELDS)].some((f) => f !== el));
+    (n.isContentEditable || n.matches(FIELDS) || inside(n) || (!!n.shadowRoot && inside(n.shadowRoot)));
   const by = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean).map((id) => (root.getElementById ? root.getElementById(id) : doc.getElementById(id)));
   const nameSafe = !inEditable && ![el, ...by, ...(el.labels || [])].some(hasField);
   return {
@@ -112,6 +117,17 @@ const DESCRIBE = `function () {
     html: clip(html.replace(/\\s+/g, " ").trim(), 500),
   };
 }`;
+
+/** Text of a page on its way to a terminal or the clipboard: control characters (an end-of-paste mark, say) become spaces. */
+export const plain = (s: unknown): string => String(s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
+
+/** Whether there's a field in the node, whose content its name may repeat (from DOM.describeNode, closed shadow roots included). */
+export function fieldInside(node: any): boolean {
+  const attrs: string[] = node?.attributes ?? [];
+  const editable = attrs.some((a, i) => i % 2 === 0 && a === "contenteditable" && attrs[i + 1] !== "false");
+  if (node?.nodeName === "INPUT" || node?.nodeName === "TEXTAREA" || editable) return true;
+  return (node?.children ?? []).some(fieldInside) || (node?.shadowRoots ?? []).some((r: any) => r.shadowRootType !== "user-agent" && fieldInside(r));
+}
 
 /**
  * Outlines what's under the pointer, and reads the element under a click.
@@ -205,7 +221,12 @@ export class Picker {
         .catch(() => null);
       const a = ax?.nodes?.find((n: any) => n.backendDOMNodeId === node.backendNodeId) ?? ax?.nodes?.[0];
       const role = a && !a.ignored ? String(a.role?.value ?? "") : "";
-      const name = a && !a.ignored && info.nameSafe ? String(a.name?.value ?? "").replace(/\s+/g, " ").trim() : "";
+      let name = a && !a.ignored && info.nameSafe ? plain(a.name?.value) : "";
+      if (name && !["input", "textarea"].includes(info.tag)) {
+        const all = await this.cdp.send("DOM.describeNode", { objectId: elId, depth: -1, pierce: true }, sid).catch(() => null);
+        if (!all || fieldInside(all.node)) name = "";
+      }
+      for (const k of ["tag", "text", "html", "frame"]) if (info[k] !== undefined) info[k] = plain(info[k]);
       return { node: node.backendNodeId, role: role === "generic" || role === "none" ? "" : role, name, info };
     } finally {
       this.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }, sid).catch(() => {});
