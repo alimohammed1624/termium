@@ -88,8 +88,8 @@ def state(match="page.html"):
 t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "--profile", profile], cols=160, rows=45, cwd=ROOT,
          env={"TERMIUM_DOWNLOAD_DIR": dl_dir})
 try:
-    # 1. starts with the URL bar focused; type a URL
-    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 20))
+    # 1. starts with the address box (Ctrl+L's popup) open and focused; type a URL
+    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and "› " in t.screen.display[t.screen.cursor.y], 20))
     t.type(f"{BASE}/page.html"); t.key("enter")
     check("navigates from URL bar", t.wait_for(lambda: state() is not None, 25))
     t.wait_text("termium test page", 10); t.wait_idle(0.8, 10)
@@ -520,7 +520,7 @@ try:
     t.key("ctrl+b"); t.key("minus")
     check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
     t.key("escape"); time.sleep(0.3); t.key("ctrl+l")
-    check("the address bar is open", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 5))
+    check("the address bar is open", t.wait_for(lambda: "Go to an address" in t.text(), 5))
     t.key("ctrl+w"); time.sleep(1.0)
     left = [p["url"] for p in pages("1")]
     check("ctrl+w in the address bar closes only the focused pane of a split", len(left) == 4 and "⊞3" in t.line(1)

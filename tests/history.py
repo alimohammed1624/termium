@@ -159,6 +159,14 @@ try:
     check("a row whose entry was replaced doesn't go to the replacement", location() == f"{BASE}/p14.html", str(location()))
     check("it says so (replaced)", t.wait_text("no longer in this tab's history", 5))
 
+    # Chromeless: on the line Ctrl+B shows over the top row, ← opens the same menu under it.
+    t.key("escape"); t.resize(160, 45); time.sleep(1.2)
+    t.key("ctrl+b"); t.key("shift+f"); t.wait_for(lambda: "SPACES" not in t.text(), 5); t.wait_for(lambda: not t.line(1).strip(), 8)
+    t.key("ctrl+b"); t.wait_for(lambda: "←" in t.line(1), 5)
+    t.click_cell(find("←", [1])[0], 1, 2)
+    check("chromeless: right-click ← on the Ctrl+B line opens the Back menu", t.wait_for(lambda: find("Back", [2]) is not None, 5), t.line(2))
+    t.key("escape"); time.sleep(0.4); t.key("ctrl+b"); t.key("shift+f"); t.wait_for(lambda: "SPACES" in t.text(), 5)
+
     # Too short for a menu under the bars: it still shows a readable row, and clicking it goes there.
     t.key("escape"); t.resize(160, 4); time.sleep(1.5)
     right_click("←")
