@@ -12,7 +12,7 @@ import json, os, shutil, signal, socket, stat, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import Term
+from drive import PATCH_Z, Term
 
 failures = []
 def check(name, cond, detail=""):
@@ -92,7 +92,7 @@ def at_address_bar(t, timeout=25):
 
 def newest_image(t):
     with t.lock:
-        frames = {i: p for i, p in t.placements.items() if t.zindex.get(i, 0) == 0}
+        frames = {i: p for i, p in t.placements.items() if t.zindex.get(i) != PATCH_Z}
         if not frames:
             return None, None
         i = max(frames)
@@ -433,7 +433,7 @@ try:
         if not m:
             return None
         data, pos = bytearray(_b64.b64decode(m.group(1))), m.end()
-        if b"m=1" in m.group(0)[:60]:
+        if b"m=1" in m.group(0).split(b";")[0]:
             for c in _re.finditer(rb"\x1b_Gm=(\d);([^\x1b]*)\x1b\\", raw[pos:]):
                 data += _b64.b64decode(c.group(2))
                 if c.group(1) == b"0":

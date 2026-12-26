@@ -67,6 +67,10 @@ def mods_value(mods: set[str]) -> int:
     return v + 1
 
 
+# Where termium puts patches: right over a page's full frame, below the text (BELOW_CELLS in src/terminal.ts).
+PATCH_Z = -1073741825
+
+
 def _crop(kv: dict) -> tuple[int, int, int, int]:
     """The part of a picture a graphics command shows (x, y, w, h)."""
     return tuple(int(kv.get(k, "0")) for k in "xywh")
@@ -115,8 +119,8 @@ class Term:
         self.stream = pyte.ByteStream(self.screen)
         self.images: dict[int, bytes] = {}
         self.placements: dict[int, tuple[int, int, int, int]] = {}
-        # z-index of each placement: termium places a page's full frame at 0
-        # and patches (changed regions, issue #5) over it at z > 0.
+        # z-index of each placement: patches (changed regions of a page, issue #5)
+        # are at PATCH_Z, over the page's full frame.
         self.zindex: dict[int, int] = {}
         # Every placement of each image, by placement id: (row, col, cols, rows) and the part of
         # the picture shown there in pixels (x, y, w, h; 0 for w or h: up to the edge).
@@ -132,7 +136,7 @@ class Term:
         # Temporary files pictures came in: (name, permission bits, symlink?)
         self.graphics_files: list[tuple[str, int, bool]] = []
         self.frames = 0
-        # Patches (z > 0) count as one frame per synchronized update, however many there are.
+        # Patches count as one frame per synchronized update, however many there are.
         self._patch_counted = False
         self.last_output = time.time()
         self.lock = threading.Lock()
@@ -349,7 +353,7 @@ class Term:
                     self.pieces.setdefault(i, {})[int(kv.get("p", "0"))] = (self.placements[i], _crop(kv))
                     self.zindex[i] = int(kv.get("z", "0"))
                     self.virtual.pop(i, None)
-                    if self.zindex[i] == 0:
+                    if self.zindex[i] != PATCH_Z:
                         self.frames += 1
             return
         key = "cur"
@@ -393,9 +397,10 @@ class Term:
                     self.zindex[i] = self._pending_z
                     self.pieces[i] = {self._pending_piece[0]: (self.placements[i], self._pending_piece[1])}
                     self.virtual.pop(i, None)
-                    if self._pending_z == 0 or not self._patch_counted:
+                    patch = self._pending_z == PATCH_Z
+                    if not patch or not self._patch_counted:
                         self.frames += 1
-                    self._patch_counted = self._pending_z > 0
+                    self._patch_counted = patch
 
     # -- input
 
@@ -483,6 +488,12 @@ class Term:
         with self.lock:
             return self.screen.display[row - 1]
 
+    def notes(self) -> str:
+        """The text under the address line in one line, without toasts' close
+        marks and timer lines: a toast's text may be wrapped over several."""
+        with self.lock:
+            return " ".join("\n".join(self.screen.display[2:]).replace("✕", " ").replace("▂", " ").split())
+
     def wait_for(self, pred, timeout=20.0, interval=0.1) -> bool:
         end = time.time() + timeout
         while time.time() < end:
@@ -502,15 +513,15 @@ class Term:
         return self.wait_for(lambda: self.frames >= target, timeout)
 
     def frame_placements(self) -> dict[int, tuple[int, int, int, int]]:
-        """Placements of full frames (z=0), leaving out the patches over them."""
+        """Placements of full frames, leaving out the patches over them."""
         with self.lock:
-            return {i: p for i, p in self.placements.items() if self.zindex.get(i, 0) == 0}
+            return {i: p for i, p in self.placements.items() if self.zindex.get(i) != PATCH_Z}
 
     def latest_image(self, region=None) -> Image.Image | None:
         """Most recent full frame, optionally the one at a (row, col) cell,
         with the patches over it (changed regions) pasted in."""
         with self.lock:
-            items = [(i, p) for i, p in self.placements.items() if self.zindex.get(i, 0) == 0]
+            items = [(i, p) for i, p in self.placements.items() if self.zindex.get(i) != PATCH_Z]
             if region:
                 r, c = region
                 items = [(i, p) for i, p in items if p[0] <= r < p[0] + p[3] and p[1] <= c < p[1] + p[2]]
@@ -521,7 +532,7 @@ class Term:
             sx, sy = im.width / (cols * self.cell_w), im.height / (rows * self.cell_h)
             for j in sorted(self.placements):
                 pr, pc, pcols, prows = self.placements[j]
-                if self.zindex.get(j, 0) > 0 and row <= pr and col <= pc and pr + prows <= row + rows and pc + pcols <= col + cols:
+                if self.zindex.get(j) == PATCH_Z and row <= pr and col <= pc and pr + prows <= row + rows and pc + pcols <= col + cols:
                     patch = self._picture(j)
                     w, h = round(pcols * self.cell_w * sx), round(prows * self.cell_h * sy)
                     patch = patch.resize((w, h)) if patch.size != (w, h) else patch
@@ -547,6 +558,23 @@ class Term:
                     font = ImageFont.truetype(f, int(ch * 0.7))
                     break
             font = font or ImageFont.load_default()
+            # Pictures lie below the text and below cells with a background of their own (see BELOW_CELLS);
+            # one placed any higher hides them.
+            def pictures(low):
+                for i in sorted(self.placements, key=lambda i: (self.zindex.get(i, 0), i)):
+                    if (self.zindex.get(i, 0) < -(1 << 30)) != low:
+                        continue
+                    whole = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
+                    for (row, col, c, r), part in self.pieces[i].values():
+                        im = _cut(whole, part).resize((c * cw, r * ch))
+                        img.paste(im, ((col - 1) * cw, (row - 1) * ch), im)  # transparent pixels show what's below
+            pictures(low=True)
+            scaled = {}
+            for y, x, i, pr, pc in self._placeholder_cells():
+                if i not in scaled:
+                    c, r = self.virtual[i]
+                    scaled[i] = Image.open(io.BytesIO(self.images[i])).convert("RGB").resize((c * cw, r * ch))
+                img.paste(scaled[i].crop((pc * cw, pr * ch, (pc + 1) * cw, (pr + 1) * ch)), (x * cw, y * ch))
             for y in range(self.rows):
                 line = self.screen.buffer[y]
                 for x in range(self.cols):
@@ -555,20 +583,11 @@ class Term:
                     fgc = _color(cell.fg, (205, 214, 244))
                     if cell.reverse:
                         bgc, fgc = fgc, bgc
-                    draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
-                    if cell.data.strip():
+                    if cell.reverse or cell.bg != "default":
+                        draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
+                    if cell.data.strip() and cell.data[0] != "\U0010eeee":  # (a placeholder: part of a picture)
                         draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
-            for i in sorted(self.placements, key=lambda i: (self.zindex.get(i, 0), i)):
-                whole = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
-                for (row, col, c, r), part in self.pieces[i].values():
-                    im = _cut(whole, part).resize((c * cw, r * ch))
-                    img.paste(im, ((col - 1) * cw, (row - 1) * ch), im)  # transparent pixels show what's below
-            scaled = {}
-            for y, x, i, pr, pc in self._placeholder_cells():
-                if i not in scaled:
-                    c, r = self.virtual[i]
-                    scaled[i] = Image.open(io.BytesIO(self.images[i])).convert("RGB").resize((c * cw, r * ch))
-                img.paste(scaled[i].crop((pc * cw, pr * ch, (pc + 1) * cw, (pr + 1) * ch)), (x * cw, y * ch))
+            pictures(low=False)
         img.save(path)
         return path
 

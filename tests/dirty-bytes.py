@@ -25,7 +25,7 @@ import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import Term
+from drive import PATCH_Z, Term
 from PIL import Image, ImageChops
 
 SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else 8.0
@@ -98,7 +98,7 @@ def same_after_repaint(name, t: Term):
     t.resize(t.cols + 1, t.rows)
     time.sleep(0.5)
     t.wait_idle(1.5, 10)
-    full = [m for m in re.findall(rb"\x1b_G(a=T[^;\x1b]*)", bytes(t.raw[mark:])) if b",z=" not in m]
+    full = [m for m in re.findall(rb"\x1b_G(a=T[^;\x1b]*)", bytes(t.raw[mark:])) if b",z=%d," % PATCH_Z not in m]
     if not full:
         print(f"{name:7s} no full repaint came after the resize", flush=True)
         fails.append(name)

@@ -6,7 +6,7 @@ Usage: python3 tests/e2e.py [outdir]
 import json, os, shutil, subprocess, sys, tempfile, time, threading, http.server, functools, base64
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import Term
+from drive import PATCH_Z, Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-e2e-")
 os.makedirs(OUT, exist_ok=True)
@@ -63,7 +63,7 @@ def frame_matches_pane():
     """What the newest image shows (less the pixels cut off at a fractional scale) is exactly
     the size of the pane it's drawn in (cells x cell size)."""
     with t.lock:
-        frames = {i: p for i, p in t.placements.items() if t.zindex.get(i, 0) == 0}
+        frames = {i: p for i, p in t.placements.items() if t.zindex.get(i) != PATCH_Z}
         if not frames:
             return None
         i = max(frames)

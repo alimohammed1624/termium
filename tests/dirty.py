@@ -10,7 +10,7 @@ equals a full repaint.
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import Term
+from drive import PATCH_Z, Term
 from PIL import Image, ImageChops
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-dirty-")
@@ -31,6 +31,8 @@ with socket.socket() as sock:
 srv = subprocess.Popen([shutil.which("python3") or sys.executable, "-m", "http.server", str(PORT), "--bind", "127.0.0.1",
                         "--directory", www], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(0.5)
+
+PATCH = b",z=%d," % PATCH_Z
 
 failures = []
 def check(name, cond, detail=""):
@@ -66,14 +68,16 @@ class Run:
         mark = len(self.t.raw)
         time.sleep(seconds)
         cmds = re.findall(rb"\x1b_G(a=[Tt][^;\x1b]*)", bytes(self.t.raw[mark:]))
-        patches = sum(b",z=1" in c for c in cmds)
+        patches = sum(PATCH in c for c in cmds)
         return len(cmds) - patches, patches
 
     def patches_come(self, name):
-        """Changes settle into patches alone (the first frames after a redraw go whole)."""
+        """Changes settle into patches alone, below the text (the first frames after a redraw go whole)."""
         got = []
         ok = self.t.wait_for(lambda: got.append(self.sent(1.0)) or (got[-1][0] == 0 and got[-1][1] >= 3), 8)
-        self.check(name, ok, got)
+        with self.t.lock:
+            high = [z for z in self.t.zindex.values() if z > PATCH_Z]
+        self.check(name, ok and not high, (got, high))
 
     def over(self, rect):
         """Pictures (patches too) over any cell of rect (row, col, cols, rows)."""
@@ -104,7 +108,7 @@ class Run:
         t.resize(t.cols - 1, t.rows); time.sleep(0.4); t.wait_idle(0.8, 10)
         mark = len(t.raw)
         t.resize(t.cols + 1, t.rows); time.sleep(0.4); t.wait_idle(1.0, 10)
-        full = [c for c in re.findall(rb"\x1b_G(a=T[^;\x1b]*)", bytes(t.raw[mark:])) if b",z=" not in c]
+        full = [c for c in re.findall(rb"\x1b_G(a=T[^;\x1b]*)", bytes(t.raw[mark:])) if PATCH not in c]
         t.shot(b)
         diff = ImageChops.difference(Image.open(a), Image.open(b)).getbbox()
         self.check(name, diff is None and bool(full), (diff, len(full), a, b))
@@ -169,6 +173,15 @@ def bars(run):
     run.same_as_repaint("two panes equal a full repaint")
 
 
+def zoomed(run):
+    """Zoomed out: the browser scales frames down to the pane."""
+    for step in (1, 2):
+        run.t.key("ctrl+minus"); time.sleep(1.0)
+        run.go(True)
+        run.patches_come(f"zoomed out {step}x: small changes go as patches")
+        run.same_as_repaint(f"zoomed out {step}x the picture equals a full repaint")
+
+
 def chromeless(run):
     t = run.t
     run.ctl("chromeless", "on")
@@ -176,7 +189,7 @@ def chromeless(run):
     run.go(True)
     run.patches_come("small changes go as patches")
     top = (1, 1, t.cols, 1)
-    run.check("a patch is on the top row", t.wait_for(lambda: any(t.zindex.get(i) == 1 for i, _ in run.over(top)), 5))
+    run.check("a patch is on the top row", t.wait_for(lambda: any(t.zindex.get(i) == PATCH_Z for i, _ in run.over(top)), 5))
     for name, still in (("changing", False), ("still", True)):
         if still:
             run.go(False); t.wait_idle(0.8, 8)
@@ -198,6 +211,7 @@ def chromeless(run):
 SIZES = {
     "bars": (bars, dict(cols=120, rows=36, cell_w=10, cell_h=20)),
     "chromeless": (chromeless, dict(cols=100, rows=30, cell_w=10, cell_h=20)),
+    "zoomed": (zoomed, dict(cols=121, rows=37, cell_w=10, cell_h=20)),
     # Fractional scale factors (1.25, 1.75): frames are a pixel or two bigger than the pane.
     "scale125": (bars, dict(cols=120, rows=36, cell_w=11, cell_h=24)),
     "scale175": (chromeless, dict(cols=101, rows=31, cell_w=15, cell_h=33)),

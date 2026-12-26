@@ -30,8 +30,10 @@ python3 tests/history.py                 # the ← / → history menu
 python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks, drags, dialogs
 python3 tests/find.py                    # find in page and its marks on the scrollbar
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
+python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 python3 tests/dirty.py                   # changed regions only: patches, and what covers them
+python3 tests/hover.py                   # hover and click feedback on the chrome, pointer shape
 ```
 
 `tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
