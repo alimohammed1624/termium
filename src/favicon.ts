@@ -75,7 +75,9 @@ const RENDER = `async function (b64, type, w, h, side, url) {
         if (!s) continue;
         const img = new Image();
         img.src = s;
-        try { await img.decode(); } catch { continue; }
+        // (Its own address is asked for again: that may never answer.)
+        const tooLong = s === url ? new Promise((_, no) => setTimeout(no, 3000)) : new Promise(() => {});
+        try { await Promise.race([img.decode(), tooLong]); } catch { continue; }
         src = img; iw = img.naturalWidth || side; ih = img.naturalHeight || side;
         break;
       }
@@ -96,6 +98,22 @@ const RENDER = `async function (b64, type, w, h, side, url) {
   g.drawImage(src, Math.floor((w - dw) / 2), Math.floor((h - dh) / 2), dw, dh);
   return c.toDataURL("image/png").replace(/^data:image\\/png;base64,/, "");
 }`;
+
+/**
+ * Also there: settles once an icon link in the page's head may have changed
+ * (a script swapped or added one, with or without a new title).
+ */
+const WATCH = `new Promise((done) => {
+  const isLink = (n) => n.localName === "link";
+  const seen = new MutationObserver((ms) => {
+    if (!ms.some((m) => (m.type === "attributes" ? isLink(m.target) : [...m.addedNodes, ...m.removedNodes].some(isLink)))) return;
+    seen.disconnect();
+    done(true);
+  });
+  seen.observe(document.head || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "rel", "sizes", "type"] });
+})`;
+/** Changed icon links are looked at again this much later, at most this often (some sites animate theirs). */
+const WATCH_MS = 300;
 
 /** The bytes of a data: URL, or null. */
 export function parseDataUrl(url: string): { data: string; type: string } | null {
@@ -151,6 +169,8 @@ interface PageIcons {
   /** The candidates the last lookup found (a change means the page swapped its icon). */
   candidates?: string;
   icon: Icon | null;
+  /** The watch on the page's icon links (only the latest counts, see watch). */
+  watch?: object;
   /** A render at another cell size, under way. */
   resizing?: string;
 }
@@ -183,6 +203,7 @@ export class Favicons {
     const g = ++st.gen;
     st.busy = true;
     let icon: Icon | null = null;
+    const late: Promise<Icon | null>[] = [];
     try {
       const found = await this.find(page);
       if (found && st.gen === g) {
@@ -203,19 +224,27 @@ export class Favicons {
         for (const url of tries) {
           if (st.gen !== g) break;
           if (this.stalled.has(url)) continue;
-          // One that can't be fetched or decoded (or takes too long): the next.
+          // One that can't be fetched or decoded (or takes too long to come): the next.
+          const source = this.source(page, url).catch(() => null);
+          const drawn = async (): Promise<Icon | null> => {
+            const src = await source;
+            const png = src && st.gen === g ? await this.draw(page, src, url, w, h).catch(() => null) : null;
+            return png ? { site: siteOf(found.href), url, png, w, h, serial: ++this.serial } : null;
+          };
           let timer: ReturnType<typeof setTimeout> | undefined;
-          let late = false;
-          const png = await Promise.race([
-            this.render(page, url, w, h).catch(() => null),
-            new Promise<null>((r) => (timer = setTimeout(() => ((late = true), r(null)), TRY_MS))),
+          const came = await Promise.race([
+            source.then(() => true),
+            new Promise<false>((r) => (timer = setTimeout(() => r(false), TRY_MS))),
           ]);
           clearTimeout(timer);
-          if (late) this.stalled.set(url, Date.now() + STALLED_MS);
-          if (png) {
-            icon = { site: siteOf(found.href), url, png, w, h, serial: ++this.serial };
-            break;
+          if (!came) {
+            this.stalled.set(url, Date.now() + STALLED_MS);
+            void source.then((src) => src && this.stalled.delete(url));
+            late.push(drawn());
+            continue;
           }
+          // (A page busy with a script or a dialog draws it once it's free.)
+          if ((icon = await drawn())) break;
         }
       }
     } catch {
@@ -226,10 +255,30 @@ export class Favicons {
     const before = st.icon;
     st.icon = icon;
     if (before || icon) this.changed();
+    // One that came after all takes the place of a lesser one, or of the dot.
+    for (const l of late) {
+      void l.then((i) => {
+        if (!i || st.gen !== g || st.icon !== icon) return;
+        st.icon = i;
+        this.changed();
+      });
+    }
+    void this.watch(page, w, h);
     if (st.again) {
       st.again = false;
       void this.recheck(page, w, h);
     }
+  }
+
+  /** From here on, notices the page's icon links changing. */
+  private async watch(page: IconPage, w: number, h: number): Promise<void> {
+    const st = this.state(page);
+    const mine = (st.watch = {});
+    const fired = this.evaluate(page, WATCH).catch(() => false); // (gone, or another document)
+    // Anything changed since the last look, too.
+    await Bun.sleep(WATCH_MS);
+    if (st.watch === mine) await this.recheck(page, w, h);
+    if ((await fired) && st.watch === mine) void this.watch(page, w, h);
   }
 
   /** Looks up the page's icon again if it links other ones now (a script changed them). */
@@ -275,16 +324,21 @@ export class Favicons {
   }
 
   private async find(page: IconPage): Promise<{ href: string; hrefs: string[]; fallback: string | null; key: string } | null> {
-    const { result } = await this.cdp.send(
-      "Runtime.evaluate",
-      { expression: FIND, contextId: await this.world(page), returnByValue: true },
-      page.sessionId,
-    );
-    const v = result?.value;
+    const v = await this.evaluate(page, FIND);
     if (!v || typeof v.href !== "string" || !Array.isArray(v.hrefs)) return null;
     const hrefs = v.hrefs.filter((h: unknown): h is string => typeof h === "string");
     const fallback = typeof v.fallback === "string" ? v.fallback : null;
     return { href: v.href, hrefs, fallback, key: [...hrefs, fallback].join("\n") };
+  }
+
+  /** What an expression gives in the page's isolated world. */
+  private async evaluate(page: IconPage, expression: string): Promise<any> {
+    const { result } = await this.cdp.send(
+      "Runtime.evaluate",
+      { expression, contextId: await this.world(page), returnByValue: true, awaitPromise: true },
+      page.sessionId,
+    );
+    return result?.value;
   }
 
   private async world(page: IconPage): Promise<number> {
@@ -298,7 +352,11 @@ export class Favicons {
 
   private async render(page: IconPage, url: string, w: number, h: number): Promise<string | null> {
     const src = await this.source(page, url);
-    if (!src) return null;
+    return src && this.draw(page, src, url, w, h);
+  }
+
+  /** An icon file as a w x h PNG (base64), or null if it can't be decoded. */
+  private async draw(page: IconPage, src: { data: string; type: string }, url: string, w: number, h: number): Promise<string | null> {
     const side = Math.max(8, Math.round(Math.min(w, h) * 0.85));
     const { result } = await this.cdp.send(
       "Runtime.callFunctionOn",

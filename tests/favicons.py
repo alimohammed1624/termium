@@ -78,8 +78,16 @@ SLOW = {
     # The icon changes while the first lookup still waits: the change isn't lost.
     # Same site as "ranked", but its own links all hang: no leftover icon meanwhile.
     "allhang": '<link rel="icon" href="/hang3.png"><link rel="icon" href="/hang4.png">',
+    # Its icon takes 0.6 s, and an alert holds the page from before it comes until it's answered.
+    "alerted": '<link rel="icon" href="/slow0.6-a.png"><script>addEventListener("load", () => setTimeout(() => alert("wait"), 200))</script>',
+    # Its icon answers after 5 s, later than one is waited for.
+    "late": '<link rel="icon" href="/slow5-b.png">',
+    # A link swapped, and one added, by a script that leaves the title alone.
+    "quiet": '<link rel="icon" href="/red16.png"><script>setTimeout(() => { document.querySelector("link").href = "/green.png"; }, 2500)</script>',
+    "added": '<script>setTimeout(() => { const l = document.createElement("link"); l.rel = "icon"; l.href = "/green.png"; document.head.append(l); }, 2500)</script>',
     "swapbusy": '<link rel="icon" href="/hang2.png"><script>setTimeout(() => { document.querySelector("link").href = "/red16.png"; document.title = "swapbusy changed"; }, 1000)</script>',
 }
+icon(os.path.join(C, "green.png"), (60, 200, 90, 255))
 for name, head in SLOW.items():
     with open(os.path.join(C, f"{name}.html"), "w") as f:
         f.write(f"<!doctype html><title>{name} page</title>{head}<h1>{name}</h1>")
@@ -89,6 +97,8 @@ class H(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/hang"):
             time.sleep(20); self.send_error(404); return
+        if self.path.startswith("/slow"):
+            time.sleep(float(self.path[5:].split("-")[0])); self.path = "/green.png"
         super().do_GET()
     def log_message(self, *a): pass
 http.server.ThreadingHTTPServer.daemon_threads = True
@@ -250,6 +260,31 @@ try:
         t.wait_for(lambda: "◌" in t.line(1), 3); t.wait_for(lambda: "◌" not in t.line(1), 10)
         ok = t.wait_for(lambda: near(tab_icon("allhang"), (60, 120, 230)), 10)
         check("icons that hung aren't waited for again", ok and time.time() - t0 < 4, round(time.time() - t0, 1))
+
+    # Icons that come late, or change without the title changing.
+    with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=200, rows=40) as t:
+        t.type(curl("late")); t.key("enter")
+        for name in ("quiet", "added", "alerted"):
+            time.sleep(0.4)
+            t.key("ctrl+t"); time.sleep(0.4); t.type(curl(name)); t.key("enter")
+        check("(the alert shows)", t.wait_for(lambda: "4 ! alerted" in t.line(1), 10), t.line(1))
+        check("a link a script swaps shows, the title unchanged", t.wait_for(lambda: near(tab_icon("quiet"), (60, 200, 90)), 8), tab_icon("quiet"))
+        check("a link a script adds shows, the title unchanged", t.wait_for(lambda: near(tab_icon("added"), (60, 200, 90)), 8), tab_icon("added"))
+        check("an icon that takes 5 s shows once it comes", t.wait_for(lambda: near(tab_icon("late"), (60, 200, 90)), 10), tab_icon("late"))
+        time.sleep(1.5); t.key("enter")
+        check("an icon that came while a dialog was up shows once it's answered", t.wait_for(lambda: near(tab_icon("alerted"), (60, 200, 90)), 4), (tab_icon("alerted"), t.line(1)))
+
+    # A narrow terminal: help covers the sidebar, and no icon is left on top of it.
+    with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=60, rows=30) as t:
+        t.type(url("png")); t.key("enter")
+        check("narrow: an icon in the sidebar", t.wait_for(lambda: len(icons_on_row(t, 3)) == 1, 10), t.line(3))
+        t.key("ctrl+b"); t.key("?")
+        ok = t.wait_for(lambda: "termium keys" in t.text(), 5); time.sleep(0.5)
+        with t.lock:
+            over = [p for p in t.placements.values() if p[0] >= 2]
+        check("help covers the sidebar, with no picture on top of it", ok and not over, over)
+        t.key("escape")
+        check("after help the icon is back", t.wait_for(lambda: len(icons_on_row(t, 3)) == 1, 5), t.line(3))
 
     # Through tmux (unicode placeholders), no pictures in the chrome: dots.
     with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=200, rows=40,

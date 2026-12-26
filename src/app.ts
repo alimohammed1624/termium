@@ -2259,6 +2259,8 @@ export class App {
       s += at(row, 1) + style + this.withIcon(fit(text, w), row, 1, style, icon) + RESET;
     };
     const base = bg(C.mantle) + fg(C.subtext);
+    // (No icons under a key reference that covers the sidebar: pictures sit above its text.)
+    const under = this.mode === "help" && this.helpArea().col === 1;
     line(1, " termium", bg(C.mantle) + fg(C.mauve) + BOLD);
     line(2, " SPACES", base + "\x1b[2m");
     this.spaceHits = [];
@@ -2284,7 +2286,7 @@ export class App {
         : active
           ? bg(C.surface0) + fg(C.text) + BOLD
           : base;
-      line(row, text, style, site ? { page: site, at: 1 + head.length } : undefined);
+      line(row, text, style, site && !under ? { page: site, at: 1 + head.length } : undefined);
       this.spaceHits.push({ row, index: i });
       row++;
     });
@@ -2559,17 +2561,24 @@ export class App {
     return s;
   }
 
+  /** Where the key reference goes: the pane area, or the sidebar's columns as well if that's too narrow. */
+  private helpArea(): Rect {
+    const area = this.paneArea();
+    const keyW = Math.max(...HELP.map(([k]) => width(k)));
+    const descW = Math.max(...HELP.map(([, d]) => width(d)));
+    return area.cols < keyW + descW + 4 ? { ...area, col: 1, cols: this.cols } : area;
+  }
+
   /**
    * The key reference, drawn over the (blanked) pane area; two columns if
    * it's short. Too narrow a pane area takes the sidebar's columns as well,
    * and descriptions that still don't fit wrap as far as there are rows.
    */
   private helpOverlay(): string {
-    let area = this.paneArea();
+    const area = this.helpArea();
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
-    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
     const news: [style: string, text: string][] = [];
     const cur = this.opts.version;
