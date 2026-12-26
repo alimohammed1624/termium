@@ -16,6 +16,9 @@ All notable changes to termium are documented here. The format follows
   on|off|toggle`. The session keeps it across restarts.
 
 ### Changed
+- Only the changed regions of a page's picture are sent to the terminal
+  (typing, spinners, blinking carets), not the whole frame each time; tmux
+  still gets whole frames.
 - The chrome follows the terminal's colors (asked for with OSC 10, 11
   and 4 as a terminal attaches) instead of always being Catppuccin
   Mocha, so it is light and readable in a light terminal theme; the
