@@ -42,12 +42,15 @@ import {
   placeholderCells,
   placeholderImageId,
   placeholderSpan,
+  BELOW_CELLS,
+  hideImage,
   placeImage,
   setClipboard,
   transmitVirtual,
 } from "./terminal";
 import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
+import { changedTiles, opaque, pngSize, tileCells, tileCount } from "./dirty";
 import { Favicons, IconLayer, siteColour } from "./favicon";
 import { TabAudio, type AudioState } from "./audio";
 import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
@@ -111,6 +114,8 @@ export interface Page {
   casting: { w: number; h: number } | null;
   /** The last (low-resolution) screencast frame, at HiDPI where frames only signal changes. */
   lastCast?: string;
+  /** One more capture once changes stop (see captureSharp). */
+  lastLook?: ReturnType<typeof setTimeout>;
   /** What the browser has actually been given and confirmed. */
   appliedCss: { w: number; h: number; dsf: number } | null;
   appliedCast: { w: number; h: number } | null;
@@ -131,8 +136,17 @@ export interface Page {
   phIds: number[];
   /** Where its image currently sits, so a stale placement can be redrawn. */
   placed: Rect | null;
-  /** The height in pixels of the picture placed. */
+  /**
+   * What its pane shows (direct placement only): the frame's pixels, the
+   * full frame's image id, and the patch over each changed tile (tile
+   * index -> image id). Only valid while that full frame is imageIds[0].
+   */
+  shown?: { raster: Raster; base: number; patches: Map<number, number> };
+  /** Its changes last cost about a full frame (a video playing, scrolling): frames painted since. */
+  costly?: { frames: number };
+  /** The height in pixels of the picture placed, and the part of it shown when that's not all of it (see paint). */
   placedHeight: number;
+  placedPart?: { w: number; h: number };
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -2180,7 +2194,12 @@ export class App {
   /** Sends every visible page's picture again (the client's terminal may have lost them). */
   repaintVisible(): void {
     if (!this.attached || this.closingAll || this.covered()) return;
-    for (const page of this.geom.keys()) if (page.imageIds.length) this.paint(page);
+    for (const page of this.geom.keys()) {
+      if (!page.imageIds.length) continue;
+      // Whole pictures: patches over what the terminal may have lost would show nothing new.
+      page.shown = undefined;
+      this.paint(page);
+    }
   }
 
   /** Draws the chrome (and <select> popups) in `p` from now on. */
@@ -2195,6 +2214,7 @@ export class App {
     this.terminalGen++;
     this.attached = false;
     this.holdToasts();
+    for (const page of this.pages.values()) page.shown = undefined;
     this.resetInput();
     if (this.prompt?.kind === "find") this.prompt = null;
     this.syncFind();
@@ -2449,10 +2469,14 @@ export class App {
     const devW = g.content.cols * this.cellW;
     const devH = g.content.rows * this.cellH;
     const dsf = this.dsf;
-    const w = Math.max(1, Math.round(devW / dsf));
-    const h = Math.max(1, Math.round(devH / dsf));
+    // (Rounded up: its pictures are never smaller than the pane, and what's over is cut off. See paint.)
+    const w = Math.max(1, Math.ceil(devW / dsf));
+    const h = Math.max(1, Math.ceil(devH / dsf));
     page.css = { w, h, dsf };
-    page.casting = { w: devW, h: devH };
+    // The most a screencast frame may measure. Zoomed out, that's what sizes it (one factor for both sides, the
+    // smaller of the two): a pixel more, or the other side could end a pixel short of the pane.
+    const spare = dsf < 1 ? 1 : 0;
+    page.casting = { w: devW + spare, h: devH + spare };
     const key = `${w}x${h}@${dsf}/${devW}x${devH}`;
     if (page.queuedKey === key) return;
     page.queuedKey = key;
@@ -2735,6 +2759,7 @@ export class App {
       page.imageIds = [];
       page.placed = null;
     }
+    page.shown = undefined;
     this.releasePlaceholder(page);
   }
 
@@ -2744,6 +2769,7 @@ export class App {
       this.staleImages.push(...page.imageIds);
       page.imageIds = [];
       page.placed = null;
+      page.shown = undefined;
     }
     return this.takeStale();
   }
@@ -2874,22 +2900,40 @@ export class App {
   private capturing = new Set<Page>();
   private captureAgain = new Set<Page>();
 
-  /** One full-resolution capture at a time per page; changes during it trigger one more. */
-  private captureSharp(page: Page): void {
+  /**
+   * One full-resolution capture at a time per page; changes during it
+   * trigger one more. A capture can come back with the picture from just
+   * before the change it's for, and no frame may follow to say so: once
+   * changes stop, one last look (`again`) makes sure what's shown is the
+   * latest. The same picture as before is sent no more.
+   */
+  private captureSharp(page: Page, again = false): void {
+    clearTimeout(page.lastLook);
     if (this.capturing.has(page)) {
       this.captureAgain.add(page);
       return;
     }
     this.capturing.add(page);
+    let changed = false; // (a capture that failed or hung isn't: a crashed page would be tried forever)
     void this.serial(page, async () => {
       const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true }, page.sessionId);
+      if (again && data === page.lastFrame) return;
+      changed = true;
       await new Promise<void>((resolve) => {
         page.lastFrame = data;
         if (!this.paint(page, resolve)) resolve();
       });
     }).finally(() => {
         this.capturing.delete(page);
-        if (this.captureAgain.delete(page) && this.pages.has(page.sessionId)) this.captureSharp(page);
+        if (!this.pages.has(page.sessionId)) return void this.captureAgain.delete(page);
+        if (this.captureAgain.delete(page)) this.captureSharp(page);
+        else if (changed) {
+          page.lastLook = setTimeout(() => {
+            // (With a dialog open, a capture hangs until it's answered.)
+            if (page.crashed || page.dialog) return;
+            if (this.attached && this.geom.has(page) && this.pages.has(page.sessionId)) this.captureSharp(page, true);
+          }, 150);
+        }
       });
   }
 
@@ -2900,14 +2944,12 @@ export class App {
     const r = g.content;
     if (r.cols < 1 || r.rows < 1) return false;
     if (this.placeholders) return this.paintPlaceholders(page, r, done);
-    const id = this.nextImage++;
-    if (this.nextImage > 0xfffffff0) this.nextImage = 1;
-    // New picture placed first, old one deleted after, in one synchronized update.
-    const replaces = page.imageIds[0] ?? null;
+    const frame = page.lastFrame;
     // Under the chromeless address line, the picture's top row is left out (the rest stays where it was).
     const skip = this.underStrip(r) ? 1 : 0;
     if (r.rows - skip < 1) {
       // A one-row pane: nothing of it shows meanwhile.
+      page.shown = undefined;
       this.staleImages.push(...page.imageIds);
       page.imageIds = [];
       page.placed = null;
@@ -2918,21 +2960,128 @@ export class App {
     const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
     let pieces = [whole];
     for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
-    const size = pieces.length === 1 && pieces[0] === whole ? null : pngSize(page.lastFrame);
-    const draw = size
-      ? drawImagePieces(page.lastFrame, id, replaces, pieces.map((p) => {
-          const x = Math.round(((p.col - r.col) * size.w) / r.cols);
-          const y = Math.round(((p.row - r.row) * size.h) / r.rows);
-          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * size.w) / r.cols) - x);
-          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * size.h) / r.rows) - y);
+    const cut = pieces.length !== 1 || pieces[0] !== whole;
+    // At a fractional scale factor a frame can be a pixel or two more than the pane (see showPage): it's
+    // shown pixel for pixel without them, not squeezed.
+    const size = pngSize(frame);
+    const grid = { w: r.cols * this.cellW, h: r.rows * this.cellH };
+    const over = size ? [size.w - grid.w, size.h - grid.h] : [];
+    const covers = size !== null && over.every((n) => n >= 0 && n < this.dsf + 1);
+    const part = covers && over.some((n) => n > 0) ? grid : undefined;
+    const shownSize = part ?? size;
+    const height = part?.h ?? pngHeight(frame);
+    // Patches need such a frame, and a pane nothing lies over. It's decoded now only to compare with what
+    // the pane shows; a frame that goes whole is decoded once the terminal has taken it (and the browser
+    // has its ack), to compare the next with. While changes cost about a full frame (a video, scrolling),
+    // only one frame in eight is kept for that (patches are tried again on the next): decoding every one
+    // slows the frame rate.
+    const fits = !cut && covers;
+    const probe = !page.costly || page.costly.frames++ % 8 === 0;
+    const raster = fits && this.patchable(page, r) ? decodePng(Buffer.from(frame, "base64")) : null;
+    const patches = raster && this.paintChanges(page, r, raster, skip);
+    if (patches !== null) {
+      // Nothing changed (a screenshot's frame, say): nothing to send.
+      if (!patches && !this.staleImages.length) done?.();
+      else out(this.sync(patches + this.takeStale() + this.cursorSeq()), done);
+      return true;
+    }
+    const id = this.newImageId();
+    // New picture placed first, old one (and the patches over it) deleted after, in one synchronized update.
+    const replaces = page.imageIds[0] ?? null;
+    this.staleImages.push(...page.imageIds.slice(1));
+    const draw = cut && shownSize
+      ? drawImagePieces(frame, id, replaces, pieces.map((p) => {
+          const x = Math.round(((p.col - r.col) * shownSize.w) / r.cols);
+          const y = Math.round(((p.row - r.row) * shownSize.h) / r.rows);
+          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * shownSize.w) / r.cols) - x);
+          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * shownSize.h) / r.rows) - y);
           return { ...p, x, y, w, h };
         }))
-      : drawImage(page.lastFrame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(pngHeight(page.lastFrame) / r.rows) : 0);
-    out(this.sync(draw + this.takeStale() + this.cursorSeq()), done);
+      : drawImage(frame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(height / r.rows) : 0, undefined, part);
+    page.shown = raster && probe ? { raster, base: id, patches: new Map() } : undefined;
+    const keep = fits && probe && !raster;
+    out(this.sync(draw + this.takeStale() + this.cursorSeq()), () => {
+      done?.();
+      if (!keep) return;
+      // After the browser has been asked for the next frame (that goes on in promise callbacks).
+      setImmediate(() => {
+        // Still this picture on screen (not hidden, redrawn or replaced meanwhile)?
+        if (page.shown || page.imageIds[0] !== id) return;
+        const decoded = decodePng(Buffer.from(frame, "base64"));
+        if (decoded) page.shown = { raster: decoded, base: id, patches: new Map() };
+      });
+    });
     page.imageIds = [id];
     page.placed = { ...r };
-    page.placedHeight = pngHeight(page.lastFrame);
+    page.placedHeight = height;
+    page.placedPart = part;
     return true;
+  }
+
+  /** The pane still shows the picture patches would go over, at the same place. */
+  private patchable(page: Page, r: Rect): boolean {
+    const p = page.placed;
+    return !!page.shown && page.shown.base === page.imageIds[0] &&
+      !!p && p.row === r.row && p.col === r.col && p.cols === r.cols && p.rows === r.rows;
+  }
+
+  private newImageId(): number {
+    const id = this.nextImage++;
+    if (this.nextImage > 0xfffffff0) this.nextImage = 1;
+    return id;
+  }
+
+  /**
+   * Only what changed (issue #5): each tile of the frame that differs from
+   * what the pane shows goes as a small picture over the full frame, one
+   * per tile (replacing that tile's earlier one). Null when a full frame
+   * should go instead: the two can't be compared, or so much changed
+   * (scrolling, a new page) that it costs about as much and the patches
+   * would pile up. The pane's top `skip` rows are left out (see underStrip).
+   */
+  private paintChanges(page: Page, r: Rect, raster: Raster, skip: number): string | null {
+    const shown = page.shown!;
+    const tiles = changedTiles(shown.raster, raster, r.cols, r.rows, this.cellW, this.cellH);
+    if (!tiles) return null;
+    const total = tileCount(r.cols, r.rows, this.cellW, this.cellH);
+    const fresh = tiles.filter((t) => !shown.patches.has(t.index)).length;
+    if (tiles.length > total / 2 || shown.patches.size + fresh > (total * 3) / 4) {
+      page.costly = { frames: 1 }; // (scrolling, a big video: likely so for the next frames too)
+      return null;
+    }
+    // A patch only covers what's under it: where the new picture isn't opaque, the old one would show through.
+    if (!tiles.every((t) => opaque(raster, t))) return null;
+    // (A tile all under the address line: there's nowhere to place it.)
+    if (tiles.some((t) => t.row === 0 && t.rows <= skip)) return null;
+    // (Small pictures: worth compressing harder than a whole frame.) Given
+    // up as soon as they'd cost more than half of it.
+    const data: string[] = [];
+    let bytes = 0;
+    for (const t of tiles) {
+      data.push(encodeRegion(raster, t.x, t.y, t.w, t.h, 6).toString("base64"));
+      bytes += data[data.length - 1]!.length;
+      if (bytes > page.lastFrame!.length / 2) {
+        page.costly = { frames: 1 };
+        return null;
+      }
+    }
+    page.costly = undefined;
+    let s = "";
+    tiles.forEach((t, i) => {
+      const id = this.newImageId();
+      const over = t.row === 0 ? skip : 0;
+      s += drawImage(data[i]!, id, null, r.row + t.row + over, r.col + t.col, t.cols, t.rows - over, over * this.cellH, BELOW_CELLS);
+      const old = shown.patches.get(t.index);
+      if (old !== undefined) {
+        this.staleImages.push(old);
+        const k = page.imageIds.indexOf(old);
+        if (k > 0) page.imageIds.splice(k, 1);
+      }
+      shown.patches.set(t.index, id);
+      page.imageIds.push(id);
+    });
+    shown.raster = raster;
+    return s;
   }
 
   /**
@@ -2952,7 +3101,8 @@ export class App {
         this.paint(page);
       } else if (!this.placeholders) {
         const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
-        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY);
+        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY, undefined, page.placedPart);
+        if (page.shown?.base === id) s += this.replacePatches(page.shown.patches, r, skip);
       } else if (!skip) {
         // (The line was written over the top row's cells: those again, each tile's as it was cut.)
         const nx = page.imageIds.length > 1 ? Math.ceil(r.cols / PLACEHOLDER_MAX) : 1;
@@ -2962,6 +3112,20 @@ export class App {
           s += placeholderCells(this.phHigh, this.phColour(page.phIds[x]!), this.phRgb, 1, r.col + c0, c1 - c0, 1);
         }
       }
+    }
+    return s;
+  }
+
+  /** The patches on a pane's top row, placed again with its first `skip` rows left out. */
+  private replacePatches(patches: Map<number, number>, r: Rect, skip: number): string {
+    const t = tileCells(this.cellW, this.cellH);
+    const rows = Math.min(t.rows, r.rows) - skip;
+    let s = "";
+    for (let x = 0; x * t.cols < r.cols; x++) {
+      const id = patches.get(x);
+      if (id === undefined) continue;
+      const col = x * t.cols;
+      s += rows < 1 ? hideImage(id) : placeImage(id, r.row + skip, r.col + col, Math.min(t.cols, r.cols - col), rows, skip * this.cellH, BELOW_CELLS);
     }
     return s;
   }
@@ -3863,6 +4027,7 @@ export class App {
     const r = g.content;
     let s = page.imageIds.map(deleteImage).join("");
     page.imageIds = [];
+    page.shown = undefined;
     page.placed = null;
     const inner = Math.max(10, Math.min(r.cols - 4, 100));
     const lines: string[] = [];
@@ -7306,13 +7471,6 @@ export function frameFits(base64Png: string, css: { w: number; h: number }): boo
   // Each side is rounded once scaled, so the other, derived from it, can be
   // off by its ratio to that side, plus a couple of pixels.
   return Math.abs(h - (w * css.h) / css.w) <= 2 + css.h / css.w && Math.abs(w - (h * css.w) / css.h) <= 2 + css.w / css.h;
-}
-
-/** A PNG's size in pixels, from its header (null if it isn't one). */
-function pngSize(base64Png: string): { w: number; h: number } | null {
-  const head = Buffer.from(base64Png.slice(0, 44), "base64");
-  if (head.length < 24 || head.readUInt32BE(12) !== 0x49484452) return null; // "IHDR"
-  return { w: head.readUInt32BE(16), h: head.readUInt32BE(20) };
 }
 
 function sameSize<T extends { w: number; h: number; dsf?: number }>(a: T | null, b: T | null): boolean {
