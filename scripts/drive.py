@@ -488,17 +488,7 @@ class Term:
                     font = ImageFont.truetype(f, int(ch * 0.7))
                     break
             font = font or ImageFont.load_default()
-            for y in range(self.rows):
-                line = self.screen.buffer[y]
-                for x in range(self.cols):
-                    cell = line[x]
-                    bgc = _color(cell.bg, (30, 30, 46))
-                    fgc = _color(cell.fg, (205, 214, 244))
-                    if cell.reverse:
-                        bgc, fgc = fgc, bgc
-                    draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
-                    if cell.data.strip():
-                        draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
+            # Pictures lie below the text and below cells with a background of their own (see BELOW_CELLS).
             for i in sorted(self.placements):
                 row, col, c, r = self.placements[i]
                 im = Image.open(io.BytesIO(self.images[i])).convert("RGB")
@@ -510,6 +500,18 @@ class Term:
                     c, r = self.virtual[i]
                     scaled[i] = Image.open(io.BytesIO(self.images[i])).convert("RGB").resize((c * cw, r * ch))
                 img.paste(scaled[i].crop((pc * cw, pr * ch, (pc + 1) * cw, (pr + 1) * ch)), (x * cw, y * ch))
+            for y in range(self.rows):
+                line = self.screen.buffer[y]
+                for x in range(self.cols):
+                    cell = line[x]
+                    bgc = _color(cell.bg, (30, 30, 46))
+                    fgc = _color(cell.fg, (205, 214, 244))
+                    if cell.reverse:
+                        bgc, fgc = fgc, bgc
+                    if cell.reverse or cell.bg != "default":
+                        draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
+                    if cell.data.strip() and cell.data[0] != "\U0010eeee":  # (a placeholder: part of a picture)
+                        draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
         img.save(path)
         return path
 

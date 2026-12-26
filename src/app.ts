@@ -1653,6 +1653,7 @@ export class App {
   detach(): void {
     this.terminalGen++;
     this.attached = false;
+    this.holdToasts();
     this.resetInput();
     if (this.prompt?.kind === "find") this.prompt = null;
     this.syncFind();
@@ -4225,10 +4226,12 @@ export class App {
       if (ev.action === "release") this.toastPressed = false;
       return;
     }
-    // The second press of a double-click on a toast that's gone since is no click on what's there now.
+    // The second press of a double-click on a toast that's gone since is no click on what's there now
+    // (the page, or the toast that moved down there; the page gets none of a longer run of clicks).
     const c = this.toastClicked;
-    if (ev.action === "press" && c && c.col === col && c.row === row && Date.now() - c.at < AGAIN_MS) {
+    if (ev.action === "press" && c && Math.abs(c.col - col) <= 1 && Math.abs(c.row - row) <= 1 && Date.now() - c.at < AGAIN_MS) {
       this.toastPressed = true;
+      this.toastClicked = toast ? null : { ...c, at: Date.now() };
       return;
     }
     // (Back and Forward act on the pane there.)

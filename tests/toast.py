@@ -110,8 +110,8 @@ try:
     page_eval("(document.documentElement.addEventListener('mouseleave', () => { window.__left = 1; }), 1)")
     t.mouse(400, y, action="move"); time.sleep(0.2); t.mouse(x, y, action="move"); time.sleep(0.3)
     check("the page's hover ends as the pointer moves onto a toast", page_eval("window.__left") == 1)
-    t.click(x, y); t.click(x, y); time.sleep(0.4)
-    check("a double-click on a toast: the page gets none of it", OFF not in t.text() and page_eval("__ev") == [], page_eval("__ev"))
+    t.click(x, y); time.sleep(0.2); t.click(x + t.cell_w, y); time.sleep(0.25); t.click(x, y); time.sleep(0.4)
+    check("a double or triple click on a toast: the page gets none of it", OFF not in t.text() and page_eval("__ev") == [], page_eval("__ev"))
     time.sleep(0.5)
 
     # A pointer left still on a toast holds it for a while, not forever.
@@ -175,8 +175,10 @@ try:
     check("...and the panes' borders are back after it", t2.wait_for(lambda: borders() == before, 3), (before, borders()))
 
     # What was noted while no terminal was attached, long over, isn't shown in the next.
+    # (Help, open as the terminal went, had it waiting.)
     t2.key("ctrl+b"); t2.key("shift+u"); t2.wait_for(lambda: OFF in t2.notes(), 5)
-    t2.key("ctrl+b"); t2.key("d")
+    t2.key("ctrl+b"); t2.key("question"); t2.wait_for(lambda: OFF not in t2.notes(), 3)
+    os.kill(t2.pid, 1)
     t2.wait_for(lambda: os.waitpid(t2.pid, os.WNOHANG)[0] != 0, 10)
     time.sleep(6)
     t3 = Term(["bun", os.path.join(ROOT, "src/main.ts"), "attach"], cols=COLS, rows=ROWS, cwd=ROOT,
