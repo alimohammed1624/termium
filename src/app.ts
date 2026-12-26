@@ -47,12 +47,13 @@ import {
 } from "./terminal";
 import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
+import { Favicons, IconLayer, siteColour } from "./favicon";
 import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
-import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type TermColors } from "./theme";
+import { CATPPUCCIN_MOCHA, contrast, isLight, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
@@ -462,6 +463,13 @@ export class App {
   private staleImages: number[] = [];
   /** Inside fullRedraw: one synchronized update around everything it draws. */
   private redrawing = false;
+  /** Site icons, and where they're placed in the tab bar and sidebar. */
+  private favicons: Favicons;
+  private icons = new IconLayer(() => {
+    const id = this.nextImage++;
+    if (this.nextImage > 0xfffffff0) this.nextImage = 1;
+    return id;
+  });
 
   private zoom = 1;
   sidebar = true;
@@ -510,8 +518,8 @@ export class App {
   readonly hover = new Hover(
     (s) => {
       if (!this.started || this.closingAll || !this.attached) return false;
-      // (A pane's title or divider can run under a toast: that goes on top again.)
-      const draw = "\x1b[?25l" + s + this.toastSeq() + this.cursorSeq();
+      // (A pane's title or divider can run under a toast: that goes on top again. So do site icons.)
+      const draw = "\x1b[?25l" + s + this.icons.again(s) + this.toastSeq() + this.cursorSeq();
       // (tmux redraws the whole pane at the end of a synchronized update.)
       out(this.placeholders ? draw : this.sync(draw));
       return true;
@@ -603,7 +611,9 @@ export class App {
   constructor(
     private cdp: CDP,
     private opts: AppOptions,
-  ) {}
+  ) {
+    this.favicons = new Favicons(cdp, () => [this.cellW * 2, this.cellH], () => this.queueChrome());
+  }
 
   // ---------------------------------------------------------- startup
 
@@ -1374,7 +1384,10 @@ export class App {
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
     if (loading && say) this.sayNav("◌ Loading…", 2000);
-    if (!loading) void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
+    if (!loading) {
+      void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
+      void this.favicons.refresh(page);
+    }
     this.queueChrome();
   }
 
@@ -1388,6 +1401,8 @@ export class App {
       for (const info of targetInfos) {
         const page = this.byTarget.get(info.targetId);
         if (!page || (page.title === info.title && page.url === info.url)) continue;
+        // A script that changes the title may have changed the icon too (an unread count).
+        if (page.title !== info.title && !page.loading) void this.favicons.recheck(page);
         page.title = info.title;
         page.url = info.url;
         this.remember(page);
@@ -1782,6 +1797,7 @@ export class App {
     this.phInUse.clear();
     this.phReleasing = [];
     this.staleImages = [];
+    this.icons.reset(); // (the previous terminal's)
     this.phRgb = !!t.rgbIds;
     this.phBase = Math.floor(Math.random() * 0xffff00);
     this.phNext = 1 + Math.floor(Math.random() * PLACEHOLDER_IDS);
@@ -2701,6 +2717,7 @@ export class App {
     // so nothing is ever deleted wholesale.
     const s = SYNC_START + RESET + this.takeStale();
     for (const page of this.pages.values()) page.placed = null;
+    this.staleImages.push(...this.icons.reset());
     this.toastBoxes = [];
     out(s + "\x1b[2J");
     this.redrawing = true;
@@ -2748,6 +2765,7 @@ export class App {
     this.padHits = [];
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
+    this.icons.begin();
     if (mainCol > 1) s += this.drawSidebar();
     this.sayNews();
     const strip = this.chromeless && this.stripWanted();
@@ -2783,6 +2801,9 @@ export class App {
       this.paletteShown = false;
       if (!this.redrawing) return this.fullRedraw();
     }
+    const icons = this.icons.end();
+    s += RESET + icons.draw;
+    this.staleImages.push(...icons.stale);
     if (this.mode === "help") {
       out(this.sync(s + RESET + this.helpOverlay() + this.hover.end(false) + this.cursorSeq()));
       return;
@@ -2799,7 +2820,7 @@ export class App {
       // (Over the box's surroundings, not the box, should it reach the top.)
       const over = this.paletteHits && this.paletteHits.box.row > 1 && strip ? line : "";
       if (strip && !over) this.hover.forgetRow(1);
-      out(this.sync(s + RESET + box + over + this.hover.end() + this.cursorSeq()));
+      out(this.sync(s + RESET + box + over + this.lit() + this.cursorSeq()));
       return;
     }
     // Where toasts were is cleared first: the panes' borders under them are drawn again after.
@@ -2819,7 +2840,13 @@ export class App {
         if (m.hit(m.rect.col, r) >= 0 || m.mark(m.rect.col, r)) this.hover.add({ id: `menu:${r}`, row: r, col: m.rect.col, width: m.rect.cols, text: "", style: "", own: true });
       }
     }
-    out(this.sync(s + RESET + this.hover.end() + this.toastSeq() + this.takeStale() + this.cursorSeq()));
+    out(this.sync(s + RESET + this.lit() + this.toastSeq() + this.takeStale() + this.cursorSeq()));
+  }
+
+  /** Ends a chrome redraw's zones (see Hover.end), with the site icons on what lights up. */
+  private lit(): string {
+    const s = this.hover.end();
+    return s + this.icons.again(s);
   }
 
   /**
@@ -2878,15 +2905,22 @@ export class App {
       const bold = cursor || active ? BOLD : "";
       const on = cursor ? C.hover : active ? C.surface : C.panel;
       const ink = cursor || active ? C.text : C.muted;
+      // The site of the space's current tab, before its name (the loading mark while it loads).
+      const page = space.tabs[space.active]?.focused;
+      const head = `${marker} ${i + 1} `;
+      const loading = !!page?.loading && hasSite(page);
+      const site = page && hasSite(page) && !loading ? page : null;
       // " name count ": a blank before, between and after.
+      const icon = site ? { page: site, at: 1 + head.length } : undefined;
       const text = (ink: string, on: string) => {
-        const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
-        const row = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
-        return driven ? withDot(row, row.lastIndexOf("●"), fg(ink) + bold, this.agentDot()) : row;
+        const name = clip(`${head}${loading ? "◌ " : site ? "  " : ""}${space.name}`, w - count.length - 3, ink, on);
+        const line = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
+        const marked = this.siteDot(line, icon, fg(ink) + bold, on);
+        return driven ? withDot(marked, marked.lastIndexOf("●"), fg(ink) + bold, this.agentDot()) : marked;
       };
       // Exactly w columns already (fit would strip a fade's colors).
       const style = bg(on) + fg(ink) + bold;
-      s += at(row, 1) + style + text(ink, on) + RESET;
+      s += at(row, 1) + style + this.placeIcon(text(ink, on), row, 1, style, icon) + RESET;
       this.zone(`space:${space.id}`, row, 1, text(ink, on), style, on, { width: w, hovered: text(C.text, this.hoverBg(on)) });
       this.spaceHits.push({ row, index: i });
       row++;
@@ -2917,14 +2951,17 @@ export class App {
     const tabs = space?.tabs ?? [];
     const active = space?.active ?? 0;
     const agentDot = this.agentDot();
-    // A tab's flags (see pageFlags), and its text with the agent's dot, if it has one, coloured.
+    // A tab's flags (see pageFlags), and its text with the agent's (or its site's) dot, if it has one, coloured.
     const flags = (i: number) => {
       const pages = leaves(tabs[i]!.root);
       return pageFlags(pages.some((p) => p.dialog), pages.some((p) => this.agentDriven(p)), pages.some((p) => p.loading));
     };
-    const dotted = (i: number, text: string, ink: string) => {
+    // Where a tab's site icon goes: after its number, unless its flags take that place.
+    const icon = (i: number) => (hasSite(tabs[i]!.focused) && !flags(i).flags ? { page: tabs[i]!.focused, at: ` ${i + 1} `.length } : undefined);
+    const dotted = (i: number, text: string, ink: string, on: string) => {
       const { dot } = flags(i);
-      return dot < 0 ? text : withDot(text, ` ${i + 1} `.length + dot, fg(ink) + (i === active ? BOLD : ""), agentDot);
+      const back = fg(ink) + (i === active ? BOLD : "");
+      return dot < 0 ? this.siteDot(text, icon(i), back, on) : withDot(text, ` ${i + 1} `.length + dot, back, agentDot);
     };
     // Tabs with the same title get a bit of their URL to tell them apart.
     const titles = distinctTitles(tabs.map((tab) => ({ title: pageTitle(tab.focused), url: displayUrl(tab.focused) })), 22);
@@ -2936,7 +2973,7 @@ export class App {
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       // The active tab and the one under the pointer show a close button (its room is kept on every tab, so tabs don't shift).
       const close = i === active || i === this.tabHover ? "× " : "  ";
-      return ` ${i + 1} ${flags(i).flags}${clip(title, max, ink, on)}${extra} ${close}`;
+      return ` ${i + 1} ${flags(i).flags || (icon(i) ? "  " : "")}${clip(title, max, ink, on)}${extra} ${close}`;
     };
     const items = tabs.map((_, i) => item(i, 22));
     const plus = " + ";
@@ -2968,10 +3005,12 @@ export class App {
       const more = i < items.length - 1 ? 1 : 0; // room for a "›" if tabs follow
       if (used + tw + 1 + width(plus) + more > w) break; // the tab, its "│", "+" and maybe "›"
       last = i;
-      const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
-      s += style + dotted(i, text, i === active ? C.text : C.dim) + RESET + bg(C.backdrop) + fg(C.line) + "│";
+      const [ink, on] = i === active ? [C.text, C.background] : [C.dim, C.backdrop];
+      const style = bg(on) + fg(ink) + (i === active ? BOLD : "");
+      const shown = dotted(i, text, ink, on);
+      s += style + this.placeIcon(shown, 1, col + used, style, icon(i)) + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
-      this.tabZone(tabs[i]!, col + used, dotted(i, text, i === active ? C.text : C.dim), style, i === active ? C.background : C.backdrop, dotted(i, item(i, 22, C.text, this.hoverBg(i === active ? C.background : C.backdrop)), C.text));
+      this.tabZone(tabs[i]!, col + used, shown, style, on, dotted(i, item(i, 22, C.text, this.hoverBg(on)), C.text, this.hoverBg(on)));
       const x = col + used + tw - 2;
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += tw + 1;
@@ -2983,11 +3022,12 @@ export class App {
       const [ink, on] = first === active ? [C.text, C.background] : [C.dim, C.backdrop];
       const frame = width(item(first, 0));
       const label = (ink: string, on: string) =>
-        dotted(first, room >= frame ? item(first, Math.min(22, room - frame), ink, on) : clip(item(first, Infinity), room, ink, on), ink);
+        dotted(first, room >= frame ? item(first, Math.min(22, room - frame), ink, on) : clip(item(first, Infinity), room, ink, on), ink, on);
       const text = label(ink, on);
-      s += bg(on) + fg(ink) + (first === active ? BOLD : "") + text + RESET + bg(C.backdrop);
+      const style = bg(on) + fg(ink) + (first === active ? BOLD : "");
+      s += style + this.placeIcon(text, 1, col + used, style, icon(first)) + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: first });
-      this.tabZone(tabs[first]!, col + used, text, bg(on) + fg(ink) + (first === active ? BOLD : ""), on, label(C.text, this.hoverBg(on)));
+      this.tabZone(tabs[first]!, col + used, text, style, on, label(C.text, this.hoverBg(on)));
       const [i, x] = [first, col + used + width(text) - 2];
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += width(text);
@@ -3018,6 +3058,32 @@ export class App {
       this.zone("badge", 1, col + w, badge.style.replace(bg(C.backdrop), "") + truncate(badge.text, bw), bg(C.backdrop), C.backdrop);
     }
     return s + RESET;
+  }
+
+  /**
+   * `text` with a dot in the colour of the page's site in the two blank
+   * cells at `icon.at`, if there's no picture to go there: it has no icon,
+   * or pictures can't go in the chrome (through tmux). `ink`: the style of
+   * the text after it; `on`: the colour behind.
+   */
+  private siteDot(text: string, icon: { page: Page; at: number } | undefined, ink: string, on: string): string {
+    // (Cut short there, it has other things in those cells.)
+    if (!icon || text.slice(icon.at, icon.at + 2) !== "  " || width(text) < icon.at + 3 || this.siteIcon(icon.page)) return text;
+    return text.slice(0, icon.at) + fg(siteColour(icon.page.url, isLight(on))) + "•" + ink + " " + text.slice(icon.at + 2);
+  }
+
+  /** `text`, drawn from (row, col) in `style`, with the page's icon over the two blank cells at `icon.at` (see siteDot). */
+  private placeIcon(text: string, row: number, col: number, style: string, icon: { page: Page; at: number } | undefined): string {
+    if (!icon || text.slice(icon.at, icon.at + 2) !== "  " || width(text) < icon.at + 3) return text;
+    const png = this.siteIcon(icon.page);
+    // (A picture would show through a menu or the key reference drawn over it.)
+    if (!png || this.menu?.contains(col + icon.at, row) || this.menu?.contains(col + icon.at + 1, row)) return text;
+    if (this.mode === "help" && row > 1 && col === 1 && this.helpArea().col === 1) return text;
+    return text.slice(0, icon.at) + this.icons.cell(row, col + icon.at, 2, `${png.key} ${style}`, png.png) + text.slice(icon.at + 2);
+  }
+
+  private siteIcon(page: Page): { key: string; png: string } | null {
+    return this.placeholders ? null : this.favicons.icon(page, page.url);
   }
 
   /**
@@ -3453,18 +3519,26 @@ export class App {
     return s;
   }
 
+  /** Where the key reference goes: the pane area, or the sidebar's columns as well if that's too narrow. */
+  private helpArea(): Rect {
+    const area = this.paneArea();
+    const HELP = helpTable(this.leaderLabel());
+    const keyW = Math.max(...HELP.map(([k]) => width(k)));
+    const descW = Math.max(...HELP.map(([, d]) => width(d)));
+    return area.cols < keyW + descW + 4 ? { ...area, col: 1, cols: this.cols } : area;
+  }
+
   /**
    * The key reference, drawn over the (blanked) pane area; two columns if
    * it's short. Too narrow a pane area takes the sidebar's columns as well,
    * and descriptions that still don't fit wrap as far as there are rows.
    */
   private helpOverlay(): string {
-    let area = this.paneArea();
+    const area = this.helpArea();
     const HELP = helpTable(this.leaderLabel());
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
-    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
     const news: [ink: Ink, text: string][] = [];
     const cur = this.opts.version;
@@ -6722,6 +6796,11 @@ function editCommands(ev: KeyEvent): string[] | undefined {
     case "y": return ["redo"];
   }
   return undefined;
+}
+
+/** A page of a site (not a new tab's blank page): its tab shows the site's icon. */
+function hasSite(page: Page): boolean {
+  return /^(https?|file):/i.test(page.url) && !page.url.includes(MARKER);
 }
 
 /** Cuts `s` to at most `max` display columns from the start ("…end"). */

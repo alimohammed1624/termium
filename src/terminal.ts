@@ -165,6 +165,8 @@ const CHUNK = 4096;
  * the default background (all of a pane's) still show the picture.
  */
 export const BELOW_CELLS = -1_073_741_825;
+/** Under text, but over cells' backgrounds: a picture in the chrome, whose cells all have one. */
+export const ABOVE_CELLS = -1;
 
 /**
  * Transmits a base64 PNG as image `id`, places it at (row, col) scaled to
@@ -180,6 +182,7 @@ export function drawImage(
   cols: number,
   rows: number,
   skipY = 0,
+  z = BELOW_CELLS,
 ): string {
   const parts: string[] = [`${ESC}[${row};${col}H`];
   const crop = skipY > 0 ? `,y=${skipY}` : "";
@@ -187,7 +190,7 @@ export function drawImage(
     const chunk = base64Png.slice(i, i + CHUNK);
     const more = i + CHUNK < base64Png.length ? 1 : 0;
     const ctrl =
-      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,z=${BELOW_CELLS},c=${cols},r=${rows}${crop},m=${more}` : `m=${more}`;
+      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${crop},m=${more}` : `m=${more}`;
     parts.push(`${ESC}_G${ctrl};${chunk}${ST}`);
   }
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
@@ -319,8 +322,8 @@ export function transmitVirtual(base64Png: string, id: number, cols: number, row
 }
 
 /** Places image `id`, which the terminal already has, where drawImage would (in place of where it was). */
-export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0): string {
-  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,z=${BELOW_CELLS},c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0, z = BELOW_CELLS): string {
+  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
 }
 
 /**
