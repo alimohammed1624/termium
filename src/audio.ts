@@ -229,9 +229,29 @@ export class TabAudio {
    * a tab. Nothing is sent once `stillOk` says no (a command's deadline).
    */
   async setMuted(targetId: string, muted: boolean, stillOk: () => boolean = () => true): Promise<boolean> {
+    const mine = {};
+    const line = this.asked.get(targetId) ?? [];
+    this.asked.set(targetId, line);
+    line.push(mine);
+    try {
+      return await this.sendMuted(targetId, muted, stillOk, () => line[0] === mine);
+    } finally {
+      line.splice(line.indexOf(mine), 1);
+      if (!line.length) this.asked.delete(targetId);
+    }
+  }
+
+  /** Requests under way for each page: one goes only once those before it are done, so the last one asked for holds. */
+  private asked = new Map<string, object[]>();
+
+  private async sendMuted(targetId: string, muted: boolean, stillOk: () => boolean, myTurn: () => boolean): Promise<boolean> {
     for (let attempt = 0; ; attempt++) {
       // Starting (just after startup, or after its worker went): wait for that a while.
-      for (let i = 0; i < 150 && !this.sid && !this.unsupported && !this.stopped && stillOk(); i++) await Bun.sleep(100);
+      const starting = () => !this.sid && !this.unsupported;
+      for (let i = 0; !this.stopped && stillOk() && (!myTurn() || (starting() && i < 150)); ) {
+        if (myTurn()) i++;
+        await Bun.sleep(myTurn() ? 100 : 20);
+      }
       const sid = this.sid;
       if (!stillOk()) throw new TimeoutError();
       if (!sid) {

@@ -50,4 +50,17 @@ describe("loading the extension", () => {
     expect(b.loads()).toBe(1);
     expect(audio.setMuted("t", true)).rejects.toThrow("isn't available with this browser");
   });
+
+  test("asked for before it's ready: done in the order asked", async () => {
+    for (let k = 0; k < 6; k++) {
+      const b = browser(() => Bun.sleep(150).then(() => ({ id: "ext" })));
+      const audio = new TabAudio(b.cdp, dir, () => {}, () => {});
+      void audio.run();
+      const first = audio.setMuted("t", true);
+      await Bun.sleep(15 * k + 5);
+      await Promise.all([first, audio.setMuted("t", false)]);
+      expect(b.muted.map((e) => e.includes("true"))).toEqual([true, false]);
+      audio.stop();
+    }
+  });
 });
