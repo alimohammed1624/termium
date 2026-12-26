@@ -25,6 +25,7 @@ python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill,
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
 python3 tests/show.py                    # termium ctl show: HTML files and piped HTML in a pane
 python3 tests/agent-indicator.py         # the mark on a tab and space an agent drives
+python3 tests/favicons.py                # site icons in the tab bar and sidebar
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/split.py                   # split arrows, divider drags, equalize and reset
