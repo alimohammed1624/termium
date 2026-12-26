@@ -4025,7 +4025,7 @@ export class App {
       { label: "New tab", keys: "Ctrl+T", keywords: `${L} c open`, run: g("ctrl+t") },
       { label: "Close pane", keys: "Ctrl+W", keywords: `${L} x`, run: g("ctrl+w") },
       { label: "Close tab", keys: `${L} X`, run: b("shift+x") },
-      { label: "Reopen closed tab or space", keys: "Ctrl+Shift+T", keywords: `${L} u undo close restore`, run: g("ctrl+shift+t") },
+      ...(this.closed.length ? [{ label: "Reopen closed tab or space", keys: "Ctrl+Shift+T", keywords: `${L} u undo close restore`, run: g("ctrl+shift+t") }] : []),
       { label: "Back", keys: "Alt+←", keywords: "history previous page", run: g("alt+arrowleft") },
       { label: "Forward", keys: "Alt+→", keywords: "history next page", run: g("alt+arrowright") },
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
@@ -6285,8 +6285,7 @@ export class App {
     entries.push("-");
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
-    if (this.closed.length) group(false, "Reopen closed tab or space");
-    else left.delete("Reopen closed tab or space");
+    group(false, "Reopen closed tab or space");
     entries.push("-");
     // (With arrows, and a preview of the new divider while one is highlighted.)
     if (page) entries.push(...this.splitItems(page, (run) => () => {
