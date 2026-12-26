@@ -505,6 +505,7 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
         search: args.search,
         downloadDir: downloadDir(),
         downloadStaging: join(profile, "termium-downloads"),
+        audioExtension: join(profile, "termium-audio"),
         quit: () => void shutdown(0),
         detach: () => detachClient("detached"),
         log,
@@ -939,7 +940,7 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
       // What an answered command left under way in the browser (see Ctx.hold).
       let underWay: Promise<unknown> = Promise.resolve();
       const run = () =>
-        runCtl(a, d, { ...req, timeoutMs: deadline - Date.now() }, { devtools: browser?.devtools ?? null, log, hold: (p) => (underWay = p), gone: () => c.closed });
+        runCtl(a, d, { ...req, timeoutMs: deadline - Date.now() }, { devtools: browser?.devtools ?? null, log, hold: (p) => (underWay = p), gone: () => c.closed, tmpDir: browserTmp });
       let result: unknown;
       if (ACTING.has(String(req?.cmd))) {
         // Its time covers waiting for its turn: one whose time runs out first
