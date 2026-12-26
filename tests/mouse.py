@@ -66,9 +66,9 @@ try:
             check("menu shows keybinds", find("^B v") is not None and find("Ctrl+Q") is not None)
             t.shot(f"{OUT}/01-main-menu.png")
             click_text("Split right"); time.sleep(1.5)
-            check("menu closed after choosing", find("Hard reload") is None)
+            check("menu closed after choosing", find("Toggle sidebar") is None)
+            t.key("escape"); time.sleep(0.3)  # (the new pane's address popup)
             check("Split right made a second pane (with a ×)", t.wait_for(lambda: t.line(3).count("×") == 2, 8), t.line(3))
-            t.key("escape"); time.sleep(0.3)
             # The second pane's ×: the rightmost one in the header row.
             row3 = t.line(3)
             t.click_cell(row3.rfind("×") + 1, 3); time.sleep(1.5)
@@ -129,6 +129,12 @@ try:
             check("a right-click outside closes the menu, for good", find("Open link in new tab") is None and evaluate("window.ups") == [1],
                   evaluate("window.ups"))
 
+            # A double-click on a menu's item: its second click isn't the page's.
+            evaluate("(() => { window.downs = 0; addEventListener('mousedown', () => window.downs++, true); return 1; })()")
+            t.click(220 + 400, 40 + 300, button=2); t.wait_text("Copy page address", 5)
+            at = click_text("Copy page address"); time.sleep(0.08); t.click_cell(*at); time.sleep(1)
+            check("a double-click on a menu's item doesn't click the page under it", evaluate("window.downs") == [1], evaluate("window.downs"))
+
             # A page's confirm(): clickable answers.
             t.click(220 + 35, 40 + 210); time.sleep(1)
             check("dialog shows its buttons", t.wait_text("Cancel  Esc", 5), t.line(2))
@@ -136,8 +142,9 @@ try:
             click_text("Cancel  Esc", row=2); time.sleep(1)
             check("clicking Cancel answers the dialog", evaluate("window.answer") == [False], evaluate("window.answer"))
             t.click(220 + 35, 40 + 210); time.sleep(1); t.wait_text("OK  Enter", 5)
-            click_text("OK  Enter", row=2); time.sleep(1)
+            at = click_text("OK  Enter", row=2); time.sleep(0.08); t.click_cell(*at); time.sleep(1)
             check("clicking OK answers the dialog", evaluate("window.answer") == [True], evaluate("window.answer"))
+            check("...and a double-click there doesn't open the address popup", find("Go to an address") is None)
 
         finally:
             t.close()
@@ -180,8 +187,8 @@ try:
             # The sidebar's « hides it; the ≡ menu shows it again; the hint opens the keys.
             t.click_cell(21, 1); time.sleep(0.8)
             check("« hides the sidebar", t.wait_for(lambda: not t.line(1).startswith(" termium"), 5), t.line(1))
-            t.click_cell(159, 2); time.sleep(0.6); click_text("Show sidebar"); time.sleep(0.8)
-            check("≡ → Show sidebar shows it", t.wait_for(lambda: t.line(1).startswith(" termium"), 5), t.line(1))
+            t.click_cell(159, 2); time.sleep(0.6); click_text("Toggle sidebar"); time.sleep(0.8)
+            check("≡ → Toggle sidebar shows it", t.wait_for(lambda: t.line(1).startswith(" termium"), 5), t.line(1))
             click_text("^B ? for keys", row=t.rows); time.sleep(0.8)
             check("the ^B ? hint opens the keys", t.wait_text("termium keys", 5))
             t.click_cell(80, 20); time.sleep(0.6)
@@ -207,7 +214,7 @@ try:
             time.sleep(2)
             t.click_cell(159, 2); time.sleep(2.5)
             ctl("open", "--new-tab", f"{BASE}/page.html"); time.sleep(0.8)
-            check("an agent's new tab leaves an open menu alone", find("Hard reload") is not None)
+            check("an agent's new tab leaves an open menu alone", find("Reload, bypassing the cache") is not None)
         finally:
             t.close()
 
@@ -239,7 +246,7 @@ try:
             click_text("Cancel", row=2); time.sleep(0.8)
             check("clicking Cancel cancels the file prompt", "Upload" not in t.line(2) and evaluate("window.cancelled") == [True], evaluate("window.cancelled"))
             # Rename a space with the mouse finishing it.
-            t.click_cell(79, 2); time.sleep(0.6); t.scroll(700, 200, down=True, n=12); time.sleep(0.5)
+            t.click_cell(79, 2); time.sleep(0.6); t.scroll(700, 200, down=True, n=18); time.sleep(0.5)
             click_text("Rename space"); time.sleep(0.6); t.type("work"); time.sleep(0.3); click_text(" OK", row=2); time.sleep(0.6)
             check("clicking OK renames the space", find("work", 3) is not None, t.line(3))
             # A menu's items take only the left button (Back/Forward and the middle one don't choose).
@@ -293,6 +300,13 @@ try:
             check("Ctrl+Q with a menu open: the question shows, not the menu", "may have unsaved" in t.line(2) and find("Duplicate") is None, t.line(2))
             click_text("No", row=2); time.sleep(0.6)
             check("...and one click answers it", "Quit anyway?" not in t.line(2) and t.alive, t.line(2))
+            # Enter held down on ≡ → Quit: its repeats don't answer the question.
+            t.click_cell(119, 2); time.sleep(0.6); t.key("up")
+            t.write("\x1b[13u"); time.sleep(0.4)
+            for _ in range(6): t.write("\x1b[13;1:2u"); time.sleep(0.05)
+            time.sleep(0.8)
+            check("Enter held on ≡ → Quit doesn't answer its question", t.alive and "Quit anyway?" in t.line(2), t.line(2))
+            t.write("\x1b[13;1:3u"); t.key("escape"); time.sleep(0.4)
             # A button held on the page when a menu opens: the page is told it's up.
             evaluate("(() => { removeEventListener('beforeunload', guard); window.log = []; for (const k of ['mousedown', 'mouseup']) addEventListener(k, (e) => log.push(k + e.button), true); return 1; })()")
             t.mouse(220 + 300, 40 + 340, 0, "press"); time.sleep(0.4)
@@ -324,6 +338,15 @@ try:
             t.wait_text("find page", 25); t.wait_idle(0.8, 10); time.sleep(1)
             t.click_cell(119, 2); time.sleep(0.6)
             check("≡ lists Find in page", find("Find in page") is not None)
+            t.key("escape"); t.resize(120, 60); time.sleep(1.2); t.click_cell(119, 2); time.sleep(0.8)
+            with open(os.path.join(ROOT, "src/app.ts")) as f:
+                actions = re.findall(r'\{\s*label: "([^"]+)", keys: ', f.read())
+            missing = [a for a in actions if find(a) is None]
+            check("≡ lists every action of the command palette", len(actions) > 30 and not missing, (len(actions), missing))
+            # From the command palette, a click on ≡ closes it and opens the menu.
+            t.key("escape"); t.key("ctrl+l"); t.wait_text("Go to an address", 5); t.click_cell(119, 2); time.sleep(0.8)
+            check("a click on ≡ with the address popup up: the menu instead", find("Go to an address") is None and find("Toggle sidebar") is not None)
+            t.key("escape"); t.resize(120, 40); time.sleep(1.2); t.click_cell(119, 2); time.sleep(0.6)
             at = find("Find in page")
             check("the menu is in the light theme's colors", cell(at[0], at[1]).bg == "ccd0da" and cell(at[0], at[1]).fg == "4c4f69", (cell(*at).fg, cell(*at).bg))
             # The scrollbar's column is under the menu: scrolling redraws it, but not over the menu.
@@ -371,7 +394,7 @@ try:
             check("placeholders: the page menu shows over the page", t.wait_text("Copy page address", 5))
             t.key("escape"); time.sleep(0.8)
             t.click_cell(159, 2); time.sleep(1)
-            check("placeholders: the ≡ menu shows over the page", t.wait_text("Split right", 5) and find("Hard reload") is not None)
+            check("placeholders: the ≡ menu shows over the page", t.wait_text("Split right", 5) and find("Reload, bypassing the cache") is not None)
         finally:
             t.close()
 
