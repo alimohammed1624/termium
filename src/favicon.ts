@@ -470,8 +470,8 @@ export class IconLayer {
   }
 }
 
-/** The colour of a site's dot: a hue of its own (from its host), light enough for a dark bar. */
-export function siteColour(url: string): string {
+/** The colour of a site's dot: a hue of its own (from its host), light enough for a dark bar or dark enough for a `light` one. */
+export function siteColour(url: string, light = false): string {
   let host = "";
   try {
     host = new URL(url).host || new URL(url).protocol;
@@ -483,7 +483,8 @@ export function siteColour(url: string): string {
   hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
   hash = (hash ^ (hash >>> 16)) >>> 0;
   // One of 12 hues, 30° apart: two sites either share a colour or clearly differ.
-  return hsl((hash % 12) * 30, 0.65, 0.72);
+  const hue = (hash % 12) * 30;
+  return light ? hsl(hue, 0.75, 0.32) : hsl(hue, 0.65, 0.72);
 }
 
 function hsl(h: number, s: number, l: number): string {
