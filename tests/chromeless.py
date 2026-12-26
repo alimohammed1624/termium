@@ -310,7 +310,14 @@ try:
     clients.append(a)
     check("termium attach --chromeless turns it on in a running session", wait_placed(a, FULL, 20) and not bars_shown(a), placed(a))
     check("...the bars are never drawn for it (no tab bar or sidebar)", b"space 1" not in bytes(a.raw))
-    a.close(); clients.remove(a)
+    a.key("ctrl+b"); a.key("d"); time.sleep(1.5)
+    # A terminal with another leader (as inside tmux) is told that one, whole, however narrow.
+    c = Term(["bun", os.path.join(newer, "src/main.ts"), "attach", SESSION, "--leader", "ctrl-space"], cols=60, rows=20, cwd=ROOT, env=ENV)
+    clients.append(c)
+    check("attached with another leader: told how to get the bars with it", c.wait_for(lambda: "^Space F: bars" in c.line(1), 15), c.line(1))
+    c.key("ctrl+space"); c.key("shift+f")
+    check("...and that works", c.wait_for(lambda: bars_shown(c), 6), c.line(2))
+    c.close(); clients.remove(c); a.close(); clients.remove(a)
     fresh = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr7-flag", "--incognito", "--chromeless", f"{BASE}/page.html"],
                  cols=COLS, rows=ROWS, cwd=ROOT, env=ENV)
     clients.append(fresh)

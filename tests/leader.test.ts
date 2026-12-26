@@ -76,7 +76,7 @@ describe("hostPrefixes: herdr", () => {
   });
   test("named keys herdr knows, its spellings of modifiers, and lists", () => {
     const cases: [string, string[], string][] = [
-      ['"esc"', ["esc"], "ctrl+b"], ['"minus"', ["minus"], "ctrl+b"], ['"cmd+b"', ["super+b"], "ctrl+b"], ['"Control + A"', ["ctrl+a"], "ctrl+b"],
+      ['"esc"', ["esc"], "ctrl+b"], ['"minus"', ["minus"], "ctrl+b"], ['"double_quote"', ["double_quote"], "ctrl+b"], ['"cmd+b"', ["super+b"], "ctrl+b"], ['"Control + A"', ["ctrl+a"], "ctrl+b"],
       ['"ctrl+@"', ["ctrl+space"], "ctrl+b"], ['"ctrl++"', ["ctrl++"], "ctrl+b"],
       ['["ctrl+space", "ctrl+b"]', ["ctrl+space", "ctrl+b"], "ctrl+a"], ['["ctrl+a"]', ["ctrl+a"], "ctrl+b"],
       ['["C-a", "ctrl+b"]', ["ctrl+b"], "ctrl+space"], ["[]", ["ctrl+b"], "ctrl+space"],

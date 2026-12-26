@@ -1600,6 +1600,7 @@ export class App {
     if (t.cwd) this.cwd = t.cwd;
     TRUECOLOR = !!t.truecolor;
     this.setPalette(resolvePalette(t.theme, t.colors));
+    this.noteHint();
     this.leader = t.leader ?? DEFAULT_LEADER;
     // Nothing half-typed on the previous terminal carries over (a pending
     // leader key would turn this one's first key into a command), nor
@@ -1645,6 +1646,7 @@ export class App {
     this.rows = t.rows;
     this.cellW = t.cellW;
     this.cellH = t.cellH;
+    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     if (this.started) {
       this.relayoutAndRedraw();
       this.repaintSoon();
@@ -1780,33 +1782,41 @@ export class App {
 
   /**
    * Turns chromeless mode on or off (null: the other way round); says so in
-   * a toast. Without `redraw`, a terminal about to attach draws it.
+   * a toast.
    */
-  setChromeless(on: boolean | null = null, redraw = true): boolean {
+  setChromeless(on: boolean | null = null): boolean {
     const next = on ?? !this.chromeless;
     if (next !== this.chromeless) {
       this.chromeless = next;
       // (The bars showed any update news so far.)
-      if (redraw) this.newsSaid = this.newsKey();
+      this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
       if (next) this.navToast(this.chromelessHint(), 2500, true);
-      else if (this.toast?.text === this.chromelessHint()) this.toast = null;
-      if (redraw) this.relayoutAndRedraw();
+      else if (this.toast?.hint) this.toast = null;
+      this.relayoutAndRedraw();
     }
     return this.chromeless;
   }
 
+  /** Chromeless from the start for a terminal about to attach (termium --chromeless), which draws it and shows the hint. */
+  startChromeless(): void {
+    if (this.chromeless) return;
+    this.chromeless = true;
+    this.hintedFor = "";
+  }
+
   private chromelessHint(): string {
-    return `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
+    const full = `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
+    return width(full) + 2 <= this.cols ? full : `Ctrl+L: address · ${this.leaderLabel(true)} F: bars`;
   }
 
   /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
   private noteHint(): void {
-    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hinted = true;
+    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hintedFor = this.leader;
   }
 
-  /** The hint was shown since this session started (termium --chromeless: with the first page's title, or its first address box). */
-  private hinted = false;
+  /** The leader the hint last named (termium --chromeless: with the first page's title, or its first address box): another terminal's may be another key. */
+  private hintedFor = "";
 
   /** Chromeless: a page finished loading (a blank one has nothing to say). */
   private sayTitle(page: Page): void {
@@ -1814,7 +1824,7 @@ export class App {
     if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
     const title = pageTitle(page);
     this.noteHint();
-    if (this.hinted) return void this.navToast(title, 1500);
+    if (this.hintedFor === this.leader) return void this.navToast(title, 1500);
     const hint = ` · ${this.leaderLabel()} F shows the bars`;
     this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
@@ -3085,7 +3095,10 @@ export class App {
   private paletteList(p: UrlPrompt): PaletteItem[] {
     const typed = p.edit.text.trim();
     const commands = !p.edit.selectAll && typed.startsWith(">");
-    const query = p.edit.selectAll ? "" : commands ? typed.slice(1) : typed;
+    let query = p.edit.selectAll ? "" : commands ? typed.slice(1).trim() : typed;
+    // ("^Space v", as a narrow box shows it, finds "Ctrl+Space v".)
+    const short = this.leaderLabel(true);
+    if (query.toLowerCase().startsWith(`${short.toLowerCase()} `)) query = this.leaderLabel() + query.slice(short.length);
     let go: PaletteItem | null = null;
     const url = commands ? null : toUrl(typed, this.opts.search);
     if (url) {
@@ -4075,7 +4088,7 @@ export class App {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
     this.noteHint();
-    if (this.chromeless && !this.hinted) this.navToast(this.chromelessHint(), 4000, true);
+    if (this.chromeless && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 

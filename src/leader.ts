@@ -78,7 +78,7 @@ const HERDR_MODS: Record<string, string> = {
 };
 /** herdr's named keys, besides single characters and F-keys. */
 const HERDR_KEYS = new Set(["esc", "escape", "enter", "return", "tab", "backspace", "bs", "space", "minus", "plus", "comma", "period", "slash",
-  "backslash", "semicolon", "colon", "quote", "backtick", "left", "right", "up", "down"]);
+  "backslash", "semicolon", "colon", "quote", "double_quote", "backtick", "ampersand", "percent", "left", "right", "up", "down"]);
 
 /** A key as herdr's config spells it ("ctrl+a", not tmux's "C-a" or "ctrl-a") as a combo; null if herdr wouldn't take it. */
 function herdrKey(s: string): string | null {

@@ -134,6 +134,9 @@ try:
     t.key("ctrl+l"); t.wait_for(popup_open, 3); t.type(">Ctrl+B X"); t.wait_idle(0.4, 5)
     check("'Ctrl+B X' lists Close tab first", t.wait_for(lambda: row_with("Close tab") and (not row_with("Close pane") or row_with("Close tab") < row_with("Close pane")), 3), t.text())
     t.key("escape"); time.sleep(0.3)
+    t.key("ctrl+l"); t.wait_for(popup_open, 3); t.type(">^b X"); t.wait_idle(0.4, 5)
+    check("...so does '^b X', the short form", t.wait_for(lambda: row_with("Close tab") and "Ctrl+B X" in t.line(row_with("Close tab")) and (not row_with("Close pane") or row_with("Close tab") < row_with("Close pane")), 3), t.text())
+    t.key("escape"); time.sleep(0.3)
 
     # A click on another tab while the box is open switches at once; a click on the address keeps the draft.
     t.key("ctrl+l"); t.wait_for(popup_open, 3); t.type("draft here"); t.wait_idle(0.4, 5)
