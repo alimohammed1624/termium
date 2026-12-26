@@ -24,14 +24,18 @@ python3 tests/lifecycle.py               # second instances, kill -9 recovery, b
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
 python3 tests/show.py                    # termium ctl show: HTML files and piped HTML in a pane
+python3 tests/agent-indicator.py         # the mark on a tab and space an agent drives
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/split.py                   # split arrows, divider drags, equalize and reset
 python3 tests/history.py                 # the ← / → history menu
 python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks, drags, dialogs
 python3 tests/find.py                    # find in page and its marks on the scrollbar
+python3 tests/pick.py                    # the element picker (Ctrl+B g, ctl pick / picked)
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
+python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
+python3 tests/hover.py                   # hover and click feedback on the chrome, pointer shape
 ```
 
 `tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part

@@ -20,6 +20,10 @@ All notable changes to termium are documented here. The format follows
 - Chromeless mode hides the tab bar, address bar and sidebar, so the page
   fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
   on|off|toggle`. The session keeps it across restarts.
+- Element picker: Ctrl+B g outlines the element under the mouse, and a
+  click copies a description of it for an agent (the click never reaches
+  the page). `termium ctl picked [--wait]` reads the last or next pick,
+  `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 

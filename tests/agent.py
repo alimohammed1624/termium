@@ -102,7 +102,7 @@ try:
     check("help lists every exit status (ctl's 5, check-update's 2)", "5 partly done" in cli("ctl", "--help").stdout and "2: bad usage" in cli("--help").stdout)
     check("--skill prints a SKILL.md with YAML frontmatter (name, description)",
           r.returncode == 0 and fields.get("name") == "termium" and len(fields.get("description", "")) > 40, skill[:200])
-    known = {"tabs", "open", "select", "close", "snapshot", "text", "click", "type", "key", "scroll", "shot", "eval", "wait", "dialog", "show"}
+    known = {"tabs", "open", "select", "close", "snapshot", "text", "click", "type", "key", "scroll", "shot", "eval", "wait", "dialog", "pick", "picked", "show"}
     used = set(re.findall(r"termium ctl (?:-s \S+ )?([a-z]+)", skill))
     check("the skill only names ctl commands that exist", used and used <= known, used - known)
     check("the skill covers start, devtools and the CDP clients",
@@ -213,7 +213,7 @@ try:
           r.returncode == 1 and "disabled" in r.stderr and page_value("[document.getElementById('name').value, document.getElementById('off').value]") == ["first field", ""],
           (r.returncode, r.stderr, page_value("[document.getElementById('name').value, document.getElementById('off').value]")))
     r = ctl("type", pw_id, "EXAMPLE-SECRET-1")
-    shown = h.wait_for(lambda: "password field" in h.line(2), 5)
+    shown = h.wait_for(lambda: "password field" in h.notes(), 5)
     log = open(os.path.join(tmp, "state", "termium", "termium.log")).read()
     check("type into a password field: typed, but the text is shown nowhere (status, output, log)",
           r.returncode == 0 and page_value("document.getElementById('pw').value") == "EXAMPLE-SECRET-1" and shown
@@ -290,7 +290,7 @@ try:
     check("type into a disabled select: exit 1, unchanged", r.returncode == 1 and "disabled" in r.stderr
           and page_value("document.getElementById('offsel').value") == "a", (r.returncode, r.stderr))
     r = ctl("type", notes_id, "sample-draft")
-    shown = h.wait_for(lambda: "typed into" in h.line(2), 5)
+    shown = h.wait_for(lambda: "typed into" in h.notes(), 5)
     check("type into a contenteditable: typed, and the status names it without its text",
           r.returncode == 0 and page_value("document.getElementById('ed').innerText.trim()") == "sample-draft" and shown and "sample-draft" not in h.text(),
           (r.returncode, r.stderr, h.line(2)))

@@ -321,9 +321,10 @@ whatever tmux's `set-clipboard` says.
 
 An agent (Claude Code, Codex, a script) can drive a session while you
 watch it in your terminal, a tmux or herdr pane say: everything it does
-shows as it happens (and is named in the status line as `agent: ...`,
-never with what it typed: a password stays unshown), and it never takes
-over your terminal or keyboard. While you're busy (editing the address
+shows as it happens (and is named in a note in the corner, `agent: ...`,
+never with what it typed: a password stays unshown), a pulsing `●` marks
+the tab it acts on and that tab's space until a few seconds after it stops,
+and it never takes over your terminal or keyboard. While you're busy (editing the address
 bar, answering a prompt, reading help, or typing), an agent waits before
 switching tabs or acting on the tab you're on, and a new tab it opens
 stays in the background. Agents' acting commands run one at a time.
@@ -356,7 +357,9 @@ termium --skill                # a SKILL.md that teaches an agent all this
 - **`termium ctl`** speaks to the session over its socket (no terminal
   needed) and acts through the session's own DevTools connection:
   `tabs`, `open`, `select`, `close`, `snapshot`, `text`, `click`, `type`,
-  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog` (`termium ctl --help`).
+  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `show`, `pick`,
+  `picked`
+  (`termium ctl --help`).
   Tabs are numbered (one per pane); element ids are `TAB:NODE@DOC`, good
   while the element exists in that document (a new document makes them
   stale). `--json` for machine-readable output; exit status 0 done, 1
@@ -413,6 +416,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | `w` | pick a space: `j` / `k`, Enter, `1`-`9`, Esc |
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
+| `g` | pick an element for an agent: hover outlines it, a click copies its description (Esc cancels) |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
 | `F` | chromeless: hide the tab bar, address bar and sidebar |
 | the leader again | send it to the page |
@@ -432,7 +436,7 @@ Chromeless mode (`Ctrl+B F`, the palette's "Toggle chromeless",
 `termium --chromeless` or `termium ctl chromeless on|off|toggle`) gives the
 page every row and column of the terminal (no scrollbar either). Ctrl+L still opens the box above;
 `Ctrl+B n` / `p` / `1`-`9` switch tabs. A line over the top shows briefly
-for a toast, a tab switch, a page loading, a question or the `Ctrl+B`
+for a tab switch, a page loading, the zoom, a question or the `Ctrl+B`
 prefix. The session keeps the setting across restarts and updates.
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
@@ -453,6 +457,10 @@ to reorder them; the wheel scrolls the tab bar.
 Point at `⊞` in a pane title for arrows that split the pane on that side (a
 click on `⊞` lists the same as a menu). Point at a divider for a `=` button
 that makes its panes equal; double-click a divider to put it back half way.
+
+Notes ("Copied 12 characters") stack in the bottom-right corner, each with a
+line that shrinks until it goes. The pointer on one holds it; a click
+dismisses it.
 
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the

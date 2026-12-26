@@ -13,7 +13,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AgentTab, App, Page } from "./app";
 import type { DevToolsEndpoint } from "./browser";
 import type { CDP } from "./cdp";
@@ -83,6 +83,8 @@ interface Ctx {
   hold?: (underWay: Promise<unknown>) => void;
   /** The session's own temp directory (removed when it ends): where piped HTML for `show` goes. */
   tmpDir?: string | null;
+  /** Whether the agent hung up (its command was killed). */
+  gone?: () => boolean;
 }
 
 const DEFAULT_TIMEOUT = 30_000;
@@ -102,7 +104,9 @@ export async function runCtl(app: App, cdp: CDP, req: CtlRequest, ctx: Ctx): Pro
     try {
       return await agent.run(req, timeoutMs);
     } finally {
-      ctx.hold?.(agent.underWay());
+      const underWay = agent.underWay();
+      ctx.hold?.(underWay);
+      void agent.release(underWay);
     }
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -114,6 +118,7 @@ export async function runCtl(app: App, cdp: CDP, req: CtlRequest, ctx: Ctx): Pro
     return await Promise.race([agent.run(req, timeoutMs), timeout]);
   } finally {
     clearTimeout(timer);
+    void agent.release(agent.underWay());
   }
 }
 
@@ -129,6 +134,8 @@ class Agent {
   private pending = new Set<Promise<unknown>>();
   /** What input has gone to the page so far (for an accurate account of a timeout). */
   private dispatched: string | null = null;
+  /** The pages this command acts on: marked as agent-driven in termium's UI meanwhile. */
+  private driven = new Set<Page>();
 
   constructor(
     private app: App,
@@ -271,6 +278,10 @@ class Agent {
         return this.dialog(req);
       case "show":
         return this.show(req, timeoutMs);
+      case "picked":
+        return req.wait ? this.waitPick(this.app.pickSeq) : this.lastPick();
+      case "pick":
+        return this.pick();
       case "chromeless":
         // (A view setting, not an action on a page: no waiting for the person.)
         if (req.value === undefined) return { chromeless: this.app.chromeless };
@@ -309,7 +320,12 @@ class Agent {
 
   // ------------------------------------------------------------ pages
 
+  /** The page an acting command acts on, marked as agent-driven (see drive). */
   private page(tab: number | undefined, dialogOk = false): Page {
+    return this.drive(this.findPage(tab, dialogOk));
+  }
+
+  private findPage(tab: number | undefined, dialogOk = false): Page {
     let page: Page | undefined;
     if (tab === undefined) {
       page = this.app.activePage();
@@ -327,13 +343,41 @@ class Agent {
     return page;
   }
 
+  /**
+   * Marks a page an acting command acts on as agent-driven, until a moment
+   * after it ends (see release). `acts`: this one does, though it isn't queued
+   * with the ACTING ones (answering a dialog).
+   */
+  private drive(page: Page, acts = this.acting): Page {
+    if (acts && !this.driven.has(page)) {
+      this.driven.add(page);
+      this.app.agentDriving(page, true);
+    }
+    return page;
+  }
+
+  /**
+   * The command is over: its pages keep their mark while input it sent is
+   * still being handled (up to 10 s, as the queue waits; not once a dialog
+   * holds it or the page crashed), then for a moment more.
+   */
+  async release(underWay: Promise<unknown>): Promise<void> {
+    let settled = false;
+    void underWay.then(() => (settled = true));
+    const end = Date.now() + 10_000;
+    const pages = [...this.driven];
+    this.driven.clear();
+    while (!settled && Date.now() < end && !pages.map((p) => this.app.currentPage(p)).some((p) => p.dialog || p.crashed || !this.app.isOpen(p))) await Bun.sleep(100);
+    for (const page of pages) this.app.agentDriving(page, false);
+  }
+
   private describe(page: Page): AgentTab {
     const t = this.app.agentTabs().find((t) => t.id === page.num);
     if (!t) throw new CtlError(`tab ${page.num} closed`);
     return t;
   }
 
-  /** Shows what the agent did in termium's status line, for whoever is watching. */
+  /** Shows what the agent did in a toast, for whoever is watching. */
   private note(what: string): void {
     this.app.showToast(`agent: ${clip(what, 70)}`, 2500);
   }
@@ -342,7 +386,7 @@ class Agent {
   private element(ref: string | undefined): { page: Page; node: number } {
     const m = /^(\d+):(\d+)@(\d+)$/.exec(ref ?? "");
     if (!m) throw new CtlError(`bad element id "${ref ?? ""}": ids look like 3:142@2 (take them from \`termium ctl snapshot\`)`, EXIT.usage);
-    const page = this.page(Number(m[1]));
+    const page = this.findPage(Number(m[1]));
     const node = Number(m[2]);
     // Only for the document it was given in (its generation is in the id
     // itself): node numbers are reused by a new document, where the same
@@ -351,7 +395,7 @@ class Agent {
     if (Number(m[3]) !== (page.docGen ?? 0) || !ids || ids.gen !== Number(m[3]) || !ids.nodes.has(node)) {
       throw new CtlError(`stale id ${ref}: the page changed since that snapshot; take a new snapshot`);
     }
-    return { page, node };
+    return { page: this.drive(page), node };
   }
 
   private async open(req: CtlRequest, timeoutMs: number): Promise<unknown> {
@@ -364,7 +408,7 @@ class Agent {
       this.step("no tab opened");
       const created = await this.app.agentNewTab(url, !!req.background);
       if (!created) throw new CtlError("couldn't open a tab");
-      page = created;
+      page = this.drive(created);
       held = !req.background && this.app.activePage() !== page;
       // (The address is what's cut short, never what follows it.)
       this.note(`opened ${clip(url, held ? 25 : 50)} in tab ${page.num}${held ? " (behind: you're busy)" : ""}`);
@@ -467,10 +511,9 @@ class Agent {
     // A pane showing this file that isn't tracked (the session restarted since): that one, not another.
     // (Never the person's own focused page, nor when told where to put it.)
     if (!entry && !fromStdin && !req.newTab && !req.down) {
-      const fileUrl = pathToFileURL(path).href;
       const tracked = new Set([...shown.values()].map((e) => e.page));
-      const page = [...this.app.pages.values()].find((p) => !tracked.has(p) && p !== this.app.activePage() && bare(p.url) === fileUrl);
-      if (page) shown.set(name, (entry = { page, url: fileUrl, path, stamp: "" }));
+      const page = [...this.app.pages.values()].find((p) => !tracked.has(p) && p !== this.app.activePage() && pathOf(p.url) === path);
+      if (page) shown.set(name, (entry = { page, url: bare(page.url), path, stamp: "" }));
     }
     // Piped HTML goes to a file of its own (the same one for the same name), loaded like any other.
     if (fromStdin) path = entry?.temp ?? join(showDir(this.ctx.tmpDir), `${randomBytes(8).toString("hex")}.html`);
@@ -492,6 +535,7 @@ class Agent {
     const reused = !!entry;
     const before = entry && { ...entry };
     let noRoom = false;
+    let zoomed: ReturnType<App["agentZoomed"]> = null;
     // (With a byte order mark, so no other encoding is guessed for it.)
     const write = () => writeFileSync(path, `\uFEFF${req.html!.replace(/^\uFEFF/, "")}`, { mode: 0o600 });
     // A browser downloads what it can't show: called off, and said.
@@ -524,11 +568,12 @@ class Agent {
       const rows = (p: Page) => this.app.agentPaneRows(p) ?? 40 / others.length; // (no terminal: as in one of 40 rows)
       const near = others.sort((a, b) => rows(b) - rows(a))[0];
       noRoom = !req.newTab && !!near && rows(near) < 2 * MIN_SHOWN_ROWS;
+      zoomed = req.newTab || noRoom ? null : this.app.agentZoomed();
       const created = req.newTab || noRoom
         ? await this.app.agentNewTab(url, true)
         : await this.app.agentSplit(url, req.down || near ? "v" : "h", near);
       if (!created) throw new CtlError(req.newTab ? "couldn't open a tab" : "couldn't open a pane");
-      page = created;
+      page = this.drive(created);
       entry = { page, url, path, stamp: fileStamp(path), temp: fromStdin ? path : undefined };
       shown.set(name, entry);
       this.note(`showing ${label} in tab ${page.num}`);
@@ -548,6 +593,7 @@ class Agent {
         } else {
           shown.delete(name);
           await this.app.agentClose(page, true).catch(() => {});
+          if (zoomed) this.app.agentRezoom(zoomed);
         }
         throw new CtlError(`the browser can't show ${label} (it would download it)`);
       }
@@ -559,6 +605,7 @@ class Agent {
       if (shown.get(name) === entry) watchShown(this.app, shown, name, entry, this.ctx.log);
     }
     // The page stopped on a dialog (its own, or "Leave this page?" before the update): said at once, as `open` does.
+    await this.app.refreshInfo(page); // (its title can still be the one before)
     const reply = { ...this.describe(page), name, reused, ...(noRoom ? { noRoom } : {}) };
     if (page.dialog) {
       const { type, message } = page.dialog;
@@ -580,9 +627,74 @@ class Agent {
     await this.personFree(page, Number(req.timeoutMs) || DEFAULT_TIMEOUT, "not answered", page);
     const d = page.dialog;
     if (!d) return { tab: page.num, answered: "already (by the person)" };
+    this.drive(page, true);
     this.app.agentDialog(page, !!req.accept, req.text ?? d.defaultPrompt);
     this.note(`${req.accept ? "accepted" : "dismissed"} a ${d.type} dialog`);
     return { tab: page.num, type: d.type, message: d.message, accepted: !!req.accept };
+  }
+
+  // ------------------------------------------------------------ picking
+
+  /** The element the person last picked; `stale` once its page has a new document (or is gone). */
+  private lastPick(p = this.app.picked): unknown {
+    if (!p) throw new CtlError(`nothing picked yet: the person picks with ${this.app.leaderLabel()} g, then a click (termium ctl pick asks them to)`);
+    const page = this.app.pageByNum(p.tab);
+    const stale = !page || `@${page.docGen ?? 0}` !== p.ref.slice(p.ref.indexOf("@"));
+    return stale ? { ...p, stale: true } : p;
+  }
+
+  /** Waits for the next pick (after `seq`), whenever it's made. */
+  private async waitPick(seq: number): Promise<unknown> {
+    while (this.app.pickSeq === seq) {
+      if (this.ctx.gone?.() || Date.now() >= this.deadline - 100) throw new CtlError("timed out waiting for a pick", EXIT.timeout);
+      await Bun.sleep(50);
+    }
+    return this.lastPick();
+  }
+
+  /** Turns pick mode on in the attached terminal and waits for the person's pick. */
+  private async pick(): Promise<unknown> {
+    if (!this.app.attached) throw new CtlError("no terminal is attached to this session: nobody to pick an element");
+    // While the person is busy, wait; but pick mode they turn on meanwhile is joined.
+    while (!this.app.picking() && this.app.humanBusy()) {
+      if (this.ctx.gone?.()) throw new CtlError("the agent hung up; pick mode not turned on");
+      if (Date.now() >= this.deadline - 100) {
+        throw new CtlError("the person at the terminal is busy (typing, or editing the address, a prompt or help); pick mode not turned on. Try again", EXIT.timeout);
+      }
+      await Bun.sleep(100);
+    }
+    if (!this.app.picking()) {
+      if (!this.app.startPick(true)) throw new CtlError("couldn't turn pick mode on (is a page open?)");
+    }
+    // Answered only by a pick made in this pick mode: once it has ended
+    // unanswered (Esc...), a pick in a later one isn't the answer.
+    const run = this.app.pickRun;
+    this.app.pickWaiters++;
+    try {
+      for (;;) {
+        const p = this.app.picksByRun.get(run);
+        if (p) return this.lastPick(p);
+        if (this.app.pickRun !== run) {
+          throw new CtlError(
+            this.app.pickEnded === "question" ? "pick mode ended: something in the person's terminal needs an answer first (a page's dialog, a file, a question of termium's). Try again after that" :
+            this.app.pickEnded === "detached" ? "pick mode ended: the terminal detached" :
+            this.app.pickEnded === "nothing" ? "the person clicked, but there was nothing to pick there. Try again" :
+            this.app.pickEnded === "changed" ? "the page changed as the person clicked. Try again" :
+            "the person cancelled the pick (Esc, or a click outside the page)",
+          );
+        }
+        // (An agent that's gone, its command killed, waits no more either.)
+        if (this.ctx.gone?.() || Date.now() >= this.deadline - 100) {
+          // The last of these to give up turns off pick mode an agent turned on (never the person's own).
+          const off = this.app.pickWaiters === 1 && this.app.pickByAgent;
+          if (off) this.app.cancelPick(false);
+          throw new CtlError(`timed out waiting for a pick${off ? "; pick mode turned off" : ""}`, EXIT.timeout);
+        }
+        await Bun.sleep(50);
+      }
+    } finally {
+      this.app.pickWaiters--;
+    }
   }
 
   // ------------------------------------------------------------ reading
@@ -1424,6 +1536,15 @@ function fileStamp(path: string): string {
 
 /** A file's address without the ?query and #fragment, which the page itself can change (a "?" in its name is %3F). */
 const bare = (url: string) => url.replace(/[?#].*$/, "");
+
+/** The path of a file:// address, however it's escaped ("~" or "%7E"), else "". */
+function pathOf(url: string): string {
+  try {
+    return fileURLToPath(bare(url));
+  } catch {
+    return "";
+  }
+}
 
 function showDir(tmp: string | null | undefined): string {
   const dir = join(tmp || tmpdir(), "show");

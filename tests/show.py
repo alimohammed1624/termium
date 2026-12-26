@@ -271,6 +271,31 @@ try:
     check("many shown panes: none is a sliver, the rest open in tabs behind", min(heights) >= 100 and any(m.get("noRoom") for m in many) and all(m.get("title") for m in many),
           (heights, [m.get("noRoom") for m in many]))
 
+    # --- rewritten and shown again, over and over: show's reload and the watcher's don't trip each other
+    for x in ctl_json("tabs"):
+        if x["id"] != person: ctl("close", str(x["id"]), "--force")
+    quick = os.path.join(work, "a~b.html")  # (and a name file:// addresses can escape)
+    write(quick, "Quick")
+    opened = ctl_json("open", "file://" + quick, "--new-tab", "--background").get("id")
+    r = ctl_json("show", quick)
+    check("a pane showing a file with ~ in its name is adopted too", r.get("id") == opened and r.get("reused") is True, (opened, r))
+    bad = []
+    for i in range(25):
+        with open(quick, "w") as f: f.write(f"<title>q{i}</title><h1>quick {i}</h1>")
+        time.sleep(0.05 * (i % 5))
+        r = ctl_json("show", quick, "--timeout", "10")
+        if r.get("title") != f"q{i}" or page_text(opened) != f"quick {i}": bad.append((i, r))
+    check("rewritten and shown again 25 times: each time the new content and title", not bad, bad[:3])
+    write(quick, "Quick, at last")
+    check("...and it's still followed", wait_until(lambda: page_text(opened) == "Quick, at last", 10), page_text(opened))
+    # --- a refused file leaves the person's zoomed pane zoomed
+    ctl("select", str(person)); side = ctl_json("show", other, "--name", "side").get("id")
+    h.key("ctrl+b"); h.key("z")
+    seen = lambda: [x["id"] for x in ctl_json("tabs") if x["visible"]]
+    check("the person's pane is zoomed", wait_until(lambda: seen() == [person], 5), seen())
+    time.sleep(1.6); r = ctl("show", blob, "--name", "nope")
+    check("a refused file leaves it zoomed", r.returncode == 1 and wait_until(lambda: seen() == [person], 5), (r.stderr, seen()))
+
     # --- errors
     locked = os.path.join(work, "locked.html")
     write(locked, "Locked"); os.chmod(locked, 0)
