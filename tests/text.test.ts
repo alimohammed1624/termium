@@ -308,6 +308,23 @@ describe("distinctTitles", () => {
     expect(new Set(grid("Home", ["http://[::1]:4391/", "https://[::1]:4391/", "http://[::1]:4391/a", "https://[::1]:4391/a"])).size).toBe(4);
   });
 
+  test("URLs that differ only in the middle of a long part show that place", () => {
+    const names = ["web1", "web2", "web3", "web4", "web5", "web6"];
+    for (const url of [
+      (n: string) => `https://g.com/d/abc/node?orgId=1&var-instance=${n}&from=now-6h&to=now`,
+      (n: string) => `https://github.com/o/r/pulls?q=is:pr+is:open+label:${n}+sort:updated-desc`,
+      (n: string) => `https://app.com/#/workspaces/${n}/settings/members`,
+      (n: string) => `https://a.com/release-notes-for-${n}-edition-of-product`,
+    ]) {
+      const out = distinctTitles(names.map((n) => tab("Node metrics", url(n))), 22);
+      out.forEach((l, i) => {
+        expect(l).toContain(names[i]!);
+        expect(width(l)).toBeLessThanOrEqual(22);
+      });
+      expect(distinctTitles(names.slice(0, 2).map((n) => tab("Node metrics", url(n))), 22)).toEqual(out.slice(0, 2));
+    }
+  });
+
   test("a bare # or ? isn't another URL", () => {
     expect(distinctTitles([tab("T", "https://a.com/x"), tab("T", "https://a.com/x#")], 22)).toEqual(["T", "T"]);
     expect(distinctTitles([tab("T", "https://a.com/#a"), tab("T", "https://a.com/?#a")], 22)).toEqual(["T", "T"]);

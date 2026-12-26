@@ -168,8 +168,32 @@ function partsTogether(parts: string[], extra: string[], others: Set<string>[]):
 /** A long string's start and end: all that can show in a tab (a data: URL can be megabytes). */
 const ends = (s: string) => (s.length > 400 ? s.slice(0, 200) + s.slice(-200) : s);
 
-/** `title · suffix` in at most `max` columns; the title gives way first, down to MIN_TITLE. */
-function withSuffix(title: string, suffix: string, max: number, keepEnd: boolean): string {
+/** Where `s` first differs from the one of `others` most like it, or the start of the word there. */
+function differsAt(s: string, others: string[]): number {
+  let at = 0;
+  for (const o of others) {
+    let i = 0;
+    while (i < s.length && s[i] === o[i]) i++;
+    if (o !== s) at = Math.max(at, i);
+  }
+  const word = /[\p{L}\p{N}]{0,6}$/u.exec(s.slice(0, at).slice(-6))![0];
+  return at - (word.length < 6 ? word.length : 0);
+}
+
+/**
+ * `title · suffix` in at most `max` columns; the title gives way first, down to MIN_TITLE.
+ * A suffix still too long shows its start, its end (`keepEnd`), or what's `at` that index.
+ */
+function withSuffix(title: string, suffix: string, max: number, keepEnd: boolean, at?: number): string {
+  if (at !== undefined) {
+    // Shown from `at` on, unless that's in view from the start or with the end kept.
+    const room = max - width(TITLE_SEP) - Math.min(width(title.replace(CONTROLS, " ")), MIN_TITLE);
+    keepEnd = width(suffix.slice(0, at + 1).slice(0, 200)) > room - 1;
+    if (keepEnd && width(suffix.slice(at, at + 200)) > room - 1) {
+      suffix = "…" + suffix.slice(at, at + 200);
+      keepEnd = false;
+    }
+  }
   suffix = ends(suffix);
   const tw = width(title.replace(CONTROLS, " "));
   const titleRoom = Math.max(Math.min(tw, MIN_TITLE), max - width(TITLE_SEP) - width(suffix));
@@ -219,11 +243,14 @@ export function distinctTitles(tabs: readonly { title: string; url: string }[], 
       const title = tabs[i]!.title;
       const single = [...byWidth(mine.parts), ...byWidth(mine.extra)];
       const together = single.length ? "" : partsTogether(mine.parts, mine.extra, others.map((o) => new Set([...o.parts, ...o.extra])));
+      const theirs = (p: string) => others.flatMap((o) => [...o.parts, ...o.extra]);
       const labels = (together ? [together] : single).flatMap((p) => [
+        withSuffix(title, p, max, false, p === together ? 0 : differsAt(p, theirs(p))),
         withSuffix(title, p, max, false),
         withSuffix(title, p, max, true),
       ]);
-      labels.push(withSuffix(title, mine.whole, max, true), withSuffix(title, mine.whole, max, false));
+      const wholeAt = differsAt(mine.whole, others.map((o) => o.whole));
+      labels.push(withSuffix(title, mine.whole, max, true), withSuffix(title, mine.whole, max, false, wholeAt), withSuffix(title, mine.whole, max, false));
       labels.push(withSuffix(title, `${mine.extra[mine.extra.length - 1]}//${mine.whole}`, max, false));
       options.set(i, [...new Set(labels)]);
       out[i] = labels[0]!;
