@@ -59,9 +59,10 @@ then on (after `--no-wait`, look in `tabs`).
 | `select TAB` / `close [TAB] [--force]` | show and focus a tab / close it |
 | `mute [TAB]` / `unmute [TAB]` | mute a tab's sound / unmute it (`tabs` shows `playing sound` or `muted`) |
 | `snapshot [TAB]` | accessibility tree as text, with element ids |
+| `hints [TAB]` | the clickable elements in view, each with a short label (`SA`, `F`...) and an id |
 | `text [TAB]` | the page's readable text |
-| `click ID` / `click --xy X,Y` | click an element (or a point in CSS pixels); `--double`, `--right` |
-| `type ID TEXT [--append] [--submit]` | replace a field's text; on a `<select>`, choose that option |
+| `click ID` / `click LABEL` / `click --xy X,Y` | click an element (by id, or by a label from `hints`; or a point in CSS pixels); `--double`, `--right` |
+| `type ID TEXT [--append] [--submit]` | (or `type LABEL TEXT`) replace a field's text; on a `<select>`, choose that option |
 | `key KEY...` | press keys: `Enter`, `Tab`, `Escape`, `ctrl+a`, `shift+Tab`, `ArrowDown`, `a`, `shift+1` (types `!`), `+` |
 | `scroll [ID] up\|down\|left\|right [PX]` | scroll the page (or the area under an element) |
 | `shot [TAB] [-o FILE] [--full]` | save a PNG; prints its path (default: a temp file) |
@@ -77,6 +78,23 @@ machine-readable output, `--timeout SEC` (default 30). Exit status: 0 done,
 1 failed (stale id, no such tab, page error, dialog in the way), 2 usage,
 3 no such session, 4 timed out, 5 partly done (a `shot --full` of a page
 over 40 megapixels: the top part saved). Errors go to stderr in one line.
+
+`hints` is a quick alternative to `snapshot` for what's on screen: one
+line per link, button or field in view, like `SA   link "Docs" ->
+https://example.com/docs [3:57@2] at 120,48`. They're the labels the
+person sees when they press the leader key (`Ctrl+B` by default), then
+`o`, on the same view, so "click SA" means the same to both of you.
+`click SA` clicks it (so does its id, at its centre: in a card with
+buttons of its own, use the label), and `type SA TEXT` types into it. Each
+tab has its own labels: after `hints 3`, say `click SA --tab 3` unless
+tab 3 is the focused one. Labels, like ids, go stale when the tab loads a
+new document. They also change when the page scrolls or
+changes: take `hints` again before using one. `click LABEL` clicks where
+`hints` found the element on top, and exits 1 if something else is there
+now. Hints cover the page, its open shadow roots and same-origin frames;
+an element made clickable only by a script's listener (no link, button,
+role, tabindex or onclick) isn't listed: use `snapshot` or `click --xy`
+for it.
 
 ## Showing your own HTML (plans, reports)
 

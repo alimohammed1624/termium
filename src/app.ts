@@ -54,11 +54,13 @@ import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
+import { HINT_CHARS, PageHints, hintFontPx, hintLabels } from "./hints";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, contrast, isLight, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { LINE_MS, STILL_MS, bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
+import { CLOSED_MAX, countLeaves, baseOf, isBlank, keepAround, moveTo, posAt, withKept, type ClosedTab, type HistoryEntry, type KeptHistory, type NavHistory } from "./reopen";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, distinctTitles, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -73,8 +75,18 @@ export interface Page {
   docGen?: number;
   /** Element ids `termium ctl snapshot` handed out for the document of generation `gen`. */
   agentIds?: { gen: number; nodes: Set<number> };
+  /** The labels `termium ctl hints` handed out for the document of generation `gen`: their elements, and where they were clicked. */
+  agentHints?: { gen: number; labels: Map<string, { node: number; x: number; y: number }> };
+  /** The isolated world link hints run in (see PageHints). */
+  hintWorld?: number | null;
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
+  /** Reopened: what it had behind and ahead of it, loaded only when gone to (see pageHistory). */
+  kept?: KeptHistory;
+  /** The kept entry it's being taken to, and what `kept` is once it's there. */
+  keptNext?: { entry: HistoryEntry; kept: KeptHistory };
+  /** Steps through `kept`, one at a time (see inTurn). */
+  keptSteps?: Promise<unknown>;
   /** The fresh page now in its place, once it crashed or hung (see recover). */
   replacedBy?: Page;
   /** That fresh page while it's on its way (its `placement.url` is where it will go). */
@@ -202,6 +214,8 @@ export interface AgentTab {
 
 interface Tab {
   id: number;
+  /** Its order in its space: tabs are in increasing `pos` (a closed tab keeps its own, to go back between the same ones). */
+  pos: number;
   root: Node<Page>;
   focused: Page;
   zoomed: boolean;
@@ -209,6 +223,8 @@ interface Tab {
 
 interface Space {
   id: number;
+  /** Its order among the spaces (as Tab.pos). */
+  pos: number;
   name: string;
   tabs: Tab[];
   active: number;
@@ -216,8 +232,15 @@ interface Space {
   recent: Tab[];
 }
 
+/** A closed tab or space that can be reopened (see reopen). */
+type Closed =
+  | { kind: "tab"; title: string; space: Space; tab: ClosedTab; toast?: number }
+  | { kind: "space"; title: string; space: Space; active: number; tabs: ClosedTab[]; toast?: number }
+  /** Several tabs closed at once ("Close other tabs"). */
+  | { kind: "tabs"; title: string; space: Space; tabs: ClosedTab[]; toast?: number };
+
 type Placement =
-  | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
+  | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean; reopened?: boolean }
   | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string; keepFocus?: boolean }
   | { kind: "replace"; old: Page; url?: string };
 
@@ -244,7 +267,7 @@ type Prompt =
 // text in `selFor`; `first` the first row shown.
 type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; picked: string | null; selFor: string | null; first: number };
 
-type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update" | "pick";
+type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update" | "pick" | "hints";
 
 /**
  * The update box: the offer (update now, later, skip), the update's
@@ -358,7 +381,7 @@ const inked = (i: Ink) => fg(i.color) + (i.bold ? BOLD : "");
 const ADDRESS_KEYS = new Set(["ctrl+l", "f6", "alt+d"]);
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
-  "ctrl+t", "ctrl+w", "ctrl+r", "f5", "shift+f5", "ctrl+shift+r", "alt+arrowleft", "alt+arrowright",
+  "ctrl+t", "ctrl+shift+t", "ctrl+w", "ctrl+r", "f5", "shift+f5", "ctrl+shift+r", "alt+arrowleft", "alt+arrowright",
   "alt+=", "alt++", "alt+-", "alt+0",
 ]);
 /**
@@ -429,6 +452,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["Ctrl+W", "close pane"],
   ["Alt+← / Alt+→", "back / forward"],
   ["Ctrl+R / F5", "reload"],
+  ["Ctrl+Shift+T", "reopen closed tab or space"],
   ["Alt+= / Alt+- / Alt+0", "zoom in / out / reset"],
   ["Ctrl+C", "copy selection to clipboard"],
   ["Ctrl+F", "find in page (Enter / Shift+Enter, Esc)"],
@@ -445,7 +469,9 @@ const helpTable = (leader: string): [string, string][] => [
   ["x", "close pane"],
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
+  ["u", "reopen closed tab or space"],
   ["b", "toggle sidebar"],
+  ["o", "link hints (capital: new tab)"],
   ["m", "mute / unmute tab"],
   ["g", "pick an element for an agent (Esc cancels)"],
   ["f", "find in page"],
@@ -518,6 +544,20 @@ export class App {
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
+  /** Link hints on screen (mode "hints"): the page, its labels and what's been typed (see startHints). */
+  private hintState: {
+    page: Page;
+    hints: PageHints;
+    labels: string[];
+    typed: string;
+    /** Which of those letters were capitals (any: a link opens in a new tab). */
+    capitals: boolean[];
+    /** The labels are drawn; keys typed before then wait in `early`. */
+    ready: boolean;
+    early: KeyEvent[];
+    /** The pane and pixel ratio they were drawn for. */
+    shape: string;
+  } | null = null;
   /** Toasts, oldest first (see src/toast.ts). */
   private toasts: Toast[] = [];
   private nextToast = 1;
@@ -582,6 +622,11 @@ export class App {
   private tabRange = { first: 0, last: -1 };
   /** A tab or space being dragged to a new place (pressed on it, button still down). */
   private reorder: { kind: "tab"; tab: Tab } | { kind: "space"; space: Space } | null = null;
+
+  /** Closed tabs and spaces, most recent last, for reopening. */
+  private closed: Closed[] = [];
+  /** Tabs whose only page the person is closing, as they were (kept once they're gone: the page may ask to stay). */
+  private closingTabs = new Map<Tab, Closed>();
 
   private nextImage = 100;
   private nextTabId = 1;
@@ -702,6 +747,10 @@ export class App {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
       if (!page || p.frame?.id !== page.targetId) return;
+      if (page.kept) this.keptMoved(page);
+      // Link hints are for the document they labelled, and so is their world.
+      page.hintWorld = null;
+      if (page === this.hintState?.page) this.endHints();
       // A new document in the page: what find found there is gone.
       if (this.prompt?.kind === "find" && this.prompt.page === page) {
         this.prompt = null;
@@ -718,6 +767,7 @@ export class App {
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
       if (page && p.frameId === page.targetId) void this.refreshInfo(page);
+      if (page?.kept && p.frameId === page.targetId) this.keptMoved(page);
     });
     cdp.on("Page.javascriptDialogOpening", (p, sid) => this.onDialog(sid, p));
     cdp.on("Page.javascriptDialogClosed", (_p, sid) => {
@@ -936,27 +986,10 @@ export class App {
     const valid = (n: any, depth = 0): n is SavedNode =>
       depth < 32 && !!n && typeof n === "object" &&
       (typeof n.url === "string" || ((n.dir === "h" || n.dir === "v") && valid(n.a, depth + 1) && valid(n.b, depth + 1)));
-    const leftmost = (n: SavedNode): string => ("url" in n ? n.url : leftmost(n.a));
-    const count = (n: SavedNode): number => ("url" in n ? 1 : count(n.a) + count(n.b));
     // Pages in the snapshot (an unreadable tab counts as one), and pages that came up.
     let expected = 0;
     let opened = 0;
     const clampInt = (v: unknown, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.floor(Number(v)) || 0));
-    const build = async (n: SavedNode, p: Page, tab: Tab): Promise<void> => {
-      if ("url" in n) return;
-      const url = leftmost(n.b);
-      const q = await this.placePage({ kind: "split", tab, next: p, dir: n.dir, editUrl: false, url: url || undefined });
-      if (q) opened++;
-      await build(n.a, p, tab);
-      if (q) await build(n.b, q, tab);
-    };
-    const ratios = (n: Node<Page>, s: SavedNode) => {
-      if (n.kind !== "split" || "url" in s) return;
-      const r = Number(s.ratio);
-      if (Number.isFinite(r)) n.ratio = Math.max(0.1, Math.min(0.9, r));
-      ratios(n.a, s.a);
-      ratios(n.b, s.b);
-    };
     let any = false;
     const spaces = Array.isArray(saved.spaces) ? saved.spaces : [];
     if (spaces.length > 64) expected += spaces.length - 64;
@@ -971,19 +1004,11 @@ export class App {
           expected++;
           continue;
         }
-        expected += count(st.root);
-        const url = leftmost(st.root);
-        const page = await this.placePage({ kind: "tab", space, index: space.tabs.length, editUrl: false, url: url || undefined, background: true });
-        if (!page) continue;
+        expected += countLeaves(st.root);
+        const r = await this.openSavedTab(space, space.tabs.length, st, true);
+        if (!r) continue;
         any = true;
-        opened++;
-        const tab = this.locate(page)?.tab;
-        if (!tab) continue;
-        await build(st.root, page, tab);
-        ratios(tab.root, st.root);
-        const ls = leaves(tab.root);
-        tab.focused = ls[clampInt(st.focus, 0, ls.length - 1)] ?? tab.focused;
-        tab.zoomed = !!st.zoomed && ls.length > 1;
+        opened += r.opened;
       }
       space.active = clampInt(ss?.active, 0, Math.max(0, space.tabs.length - 1));
     }
@@ -1001,6 +1026,45 @@ export class App {
     return opened < expected ? "some" : "all";
   }
 
+  /**
+   * Opens a saved tab (its splits, their sizes, focus and zoom) at `index`
+   * in `space`: the tab, and how many of its pages came up; null if its
+   * first page didn't (or the tab went at once).
+   */
+  private async openSavedTab(
+    space: Space, index: number, st: { root: SavedNode; focus: unknown; zoomed: unknown }, background: boolean,
+  ): Promise<{ tab: Tab; opened: number } | null> {
+    const leftmost = (n: SavedNode): string => ("url" in n ? n.url : leftmost(n.a));
+    let opened = 0;
+    const build = async (n: SavedNode, p: Page, tab: Tab): Promise<void> => {
+      if ("url" in n) return;
+      const url = leftmost(n.b);
+      const q = await this.placePage({ kind: "split", tab, next: p, dir: n.dir, editUrl: false, url: url || undefined });
+      if (q) opened++;
+      await build(n.a, p, tab);
+      if (q) await build(n.b, q, tab);
+    };
+    const ratios = (n: Node<Page>, s: SavedNode) => {
+      if (n.kind !== "split" || "url" in s) return;
+      const r = Number(s.ratio);
+      if (Number.isFinite(r)) n.ratio = Math.max(0.1, Math.min(0.9, r));
+      ratios(n.a, s.a);
+      ratios(n.b, s.b);
+    };
+    const url = leftmost(st.root);
+    const page = await this.placePage({ kind: "tab", space, index, editUrl: false, url: url || undefined, background, reopened: true });
+    if (!page) return null;
+    opened++;
+    const tab = this.locate(page)?.tab;
+    if (!tab) return null;
+    await build(st.root, page, tab);
+    ratios(tab.root, st.root);
+    const ls = leaves(tab.root);
+    tab.focused = ls[Math.max(0, Math.min(ls.length - 1, Math.floor(Number(st.focus)) || 0))] ?? tab.focused;
+    tab.zoomed = !!st.zoomed && ls.length > 1;
+    return { tab, opened };
+  }
+
   private onFirstPage: (() => void) | null = null;
   private early: InputEvent[] = [];
   /** False until the first page exists; input is queued until then. */
@@ -1014,7 +1078,7 @@ export class App {
 
   private newSpaceModel(): Space {
     const id = this.nextSpaceId++;
-    return { id, name: `space ${id}`, tabs: [], active: 0, recent: [] };
+    return { id, pos: posAt(this.spaces, this.spaces.length, this.closed.map((c) => c.space)), name: `space ${id}`, tabs: [], active: 0, recent: [] };
   }
 
   private get space(): Space | undefined {
@@ -1263,6 +1327,7 @@ export class App {
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
       old.replacedBy = page;
+      page.kept = old.kept;
       // (An agent's mark goes on, on the page now in its place.)
       page.agentActs = old.agentActs;
       page.agentUntil = old.agentUntil;
@@ -1271,18 +1336,18 @@ export class App {
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
     } else if (placement.kind === "replace") {
       const space = this.space!;
-      space.tabs.splice(space.active + 1, 0, { id: this.nextTabId++, root: leaf(page), focused: page, zoomed: false });
+      space.tabs.splice(space.active + 1, 0, { id: this.nextTabId++, pos: posAt(space.tabs, space.active + 1, this.closedIn(space)), root: leaf(page), focused: page, zoomed: false });
       space.active++;
     } else if (placement.kind === "tab") {
       const space = this.spaces.includes(placement.space) ? placement.space : this.space!;
-      const tab: Tab = { id: this.nextTabId++, root: leaf(page), focused: page, zoomed: false };
       const index = Math.min(placement.index, space.tabs.length);
+      const tab: Tab = { id: this.nextTabId++, pos: posAt(space.tabs, index, this.closedIn(space)), root: leaf(page), focused: page, zoomed: false };
       space.tabs.splice(index, 0, tab);
       // An agent's tab opens in the background while the person is busy (checked as it arrives).
       if (placement.background || (placement.agent && this.humanBusy())) {
         if (space.active >= index && space.tabs.length > 1) space.active++;
         // (An agent's says so itself.)
-        if (this.chromeless && this.ready && !placement.agent) this.say(`Opened tab ${index + 1} in the background`, 2000);
+        if (this.chromeless && this.ready && !placement.agent && !placement.reopened) this.say(`Opened tab ${index + 1} in the background`, 2000);
       } else {
         space.active = index;
         this.activeSpace = Math.max(0, this.spaces.indexOf(space));
@@ -1296,7 +1361,7 @@ export class App {
         tab.zoomed = false;
       } else {
         const space = this.space!;
-        space.tabs.push({ id: this.nextTabId++, root: leaf(page), focused: page, zoomed: false });
+        space.tabs.push({ id: this.nextTabId++, pos: posAt(space.tabs, space.tabs.length, this.closedIn(space)), root: leaf(page), focused: page, zoomed: false });
         space.active = space.tabs.length - 1;
       }
     }
@@ -1350,6 +1415,10 @@ export class App {
         const i = space.tabs.indexOf(tab);
         const wasActive = space.active === i;
         space.tabs.splice(i, 1);
+        // Closed by the person (not an agent, nor the page itself): it can be reopened.
+        const closing = this.closingTabs.get(tab);
+        this.closingTabs.delete(tab);
+        if (closing && page.closing && !page.agentClosing) this.keepClosed({ ...closing, space });
         space.recent = space.recent.filter((t) => t !== tab && space.tabs.includes(t));
         const back = wasActive ? space.recent[0] : undefined;
         if (back) space.active = space.tabs.indexOf(back);
@@ -1366,7 +1435,10 @@ export class App {
     if (this.pages.size === 0 && !this.closingAll) {
       // Never leave an empty browser: open a fresh tab.
       const space = this.spaces[0] ?? this.newSpaceModel();
-      if (!this.spaces.includes(space)) this.spaces.push(space);
+      if (!this.spaces.includes(space)) {
+        space.pos = posAt(this.spaces, this.spaces.length, this.closed.map((c) => c.space));
+        this.spaces.push(space);
+      }
       this.activeSpace = this.spaces.indexOf(space);
       void this.createPage({ kind: "tab", space, index: 0, editUrl: true });
     }
@@ -1422,6 +1494,8 @@ export class App {
         multiple: fc.multiple,
       };
     }
+    // Link hints give way to anything that asks the person something, and to another page getting the focus.
+    if (this.hintState && (this.prompt || this.hintState.page !== page)) this.endHints();
   }
 
   private locate(page: Page): { space: Space; tab: Tab } | null {
@@ -1665,6 +1739,7 @@ export class App {
   }
 
   navigate(page: Page, url: string, attempt = 0): void {
+    page.keptNext = undefined;
     page.url = url;
     page.loading = true;
     page.load = started(page.load, Date.now());
@@ -1735,9 +1810,11 @@ export class App {
 
   private async history(page: Page, delta: number): Promise<void> {
     try {
-      const h = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
-      const entry = h.entries[h.currentIndex + delta];
-      if (entry) await this.cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id }, page.sessionId);
+      await this.inTurn(page, async () => {
+        const h = await this.pageHistory(page);
+        const entry = h.entries[h.currentIndex + delta];
+        if (entry) await this.goHistory(page, entry.id);
+      });
     } catch (e) {
       this.opts.log(`history: ${e}`);
     }
@@ -1767,6 +1844,7 @@ export class App {
     if (this.wedged(page)) return void this.recover(page, page.url);
     // Blocked on a dialog, it would reload without asking about unsaved changes.
     if (page.dialog) return;
+    page.keptNext = undefined;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     // Refused while another reload is swapping the document ("Not attached to an active page"):
@@ -1835,6 +1913,8 @@ export class App {
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */
   private closePage(page: Page): void {
+    const loc = this.locate(page);
+    if (loc && leaves(loc.tab.root).length === 1) this.closingTabs.set(loc.tab, { kind: "tab", title: pageTitle(page), space: loc.space, tab: this.closedTab(loc.tab) });
     page.closing = true;
     const force = () => this.cdp.send("Target.closeTarget", { targetId: page.targetId }).catch(() => this.onGone(page));
     this.cdp.send("Page.close", {}, page.sessionId).catch(force);
@@ -1848,7 +1928,199 @@ export class App {
     const pages = leaves(tab.root);
     // A single page asks for itself (its own "Leave this page?").
     if (pages.length === 1) this.closePage(pages[0]!);
-    else void this.closeGroup(pages, "tab");
+    else {
+      const closed: Closed = { kind: "tab", title: pageTitle(tab.focused), space: this.locateTab(tab) ?? this.space!, tab: this.closedTab(tab) };
+      void this.closeGroup(pages, "tab", closed);
+    }
+  }
+
+  /** A tab as it is now, to reopen once it's closed: its splits, and what its pages have behind and ahead of them (read now, while they're open). */
+  private closedTab(tab: Tab): ClosedTab {
+    const node = (n: Node<Page>): SavedNode =>
+      n.kind === "leaf"
+        ? { url: n.item.keptNext?.entry.url ?? (isBlankUrl(n.item.url) ? "" : n.item.url) }
+        : { dir: n.dir, ratio: n.ratio, a: node(n.a), b: node(n.b) };
+    const pages = leaves(tab.root);
+    const history = pages.map((p) => {
+      // On its way to a new address (what it's reopened on): the page it's still on is behind that.
+      const going = !p.keptNext && p.navStarted !== 0 ? p.url : null;
+      const around = (h: NavHistory) => {
+        const at = h.entries[h.currentIndex];
+        if (!going || !at || sameUrl(at.url, going)) return keepAround(h, isBlankUrl);
+        return keepAround({ entries: [...h.entries.slice(0, h.currentIndex + 1), { id: 0, url: going, title: "" }], currentIndex: h.currentIndex + 1 }, isBlankUrl);
+      };
+      return Promise.race([this.pageHistory(p).then(around), Bun.sleep(2000).then(() => p.kept)]).catch(() => p.kept);
+    });
+    // (A tab of another DevTools client's own context would lose that isolation.)
+    const foreign = pages.some((p) => !!p.contextId && !!this.defaultContext && p.contextId !== this.defaultContext);
+    return { root: node(tab.root), focus: Math.max(0, pages.indexOf(tab.focused)), zoomed: tab.zoomed, history, pos: tab.pos, foreign };
+  }
+
+  /** A space's closed tabs: a new tab gets a place beside theirs, not one of theirs (see posAt). */
+  private closedIn(space: Space): ClosedTab[] {
+    return this.closed.filter((c) => c.space === space).flatMap((c) => (c.kind === "tab" ? [c.tab] : c.tabs));
+  }
+
+  /** Keeps what was closed for reopening, and offers to undo it (blank pages aren't worth it). */
+  private keepClosed(c: Closed): void {
+    if (c.kind !== "tab") {
+      const active = c.kind === "space" ? c.tabs[c.active] : undefined;
+      c.tabs = c.tabs.filter((t) => !t.foreign);
+      if (c.kind === "space") c.active = Math.max(0, active ? c.tabs.indexOf(active) : 0);
+    } else if (c.tab.foreign) return;
+    const tabs = c.kind === "tab" ? [c.tab] : c.tabs;
+    if (tabs.every((t) => isBlank(t.root))) return;
+    this.closed.push(c);
+    while (this.closed.length > CLOSED_MAX) this.closed.shift();
+    const name = truncate(c.title, 40);
+    const n = tabs.length === 1 ? "1 tab" : `${tabs.length} tabs`;
+    const text = c.kind === "tab" ? `Closed "${name}"` : c.kind === "tabs" ? `Closed ${n}` : `Closed space "${name}" (${n})`;
+    c.toast = this.showToast(text, 6000, { label: "Undo", run: () => void this.reopen(c) });
+  }
+
+  /** Reopens a closed tab or space (the most recent with none given) where it was, with its pages' histories where they could be read. */
+  private reopen(c = this.closed[this.closed.length - 1]): Promise<void> {
+    if (!c) return Promise.resolve(void this.showToast("Nothing closed to reopen"));
+    const i = this.closed.indexOf(c);
+    if (i < 0) return Promise.resolve(); // reopened already
+    this.closed.splice(i, 1);
+    if (c.toast !== undefined) this.dismissToast(c.toast);
+    // One at a time: each goes back to its place among those reopened before it.
+    return (this.reopening = this.reopening.then(() => this.reopenNow(c)).catch((e) => this.opts.log(`reopen: ${e}`)));
+  }
+
+  private reopening = Promise.resolve();
+
+  private async reopenNow(c: Closed): Promise<void> {
+    // Its space comes back too if it's gone (as a closed tab's window does in Chrome).
+    const space = c.space;
+    if (!this.spaces.includes(space)) {
+      space.tabs = [];
+      space.active = 0;
+      space.recent = [];
+      const at = this.spaces.filter((s) => s.pos < space.pos).length;
+      this.spaces.splice(at, 0, space);
+      if (this.activeSpace >= at && this.spaces.length > 1) this.activeSpace++;
+    }
+    if (c.kind === "tab") {
+      await this.reopenTab(space, c.tab, false);
+      if (space.tabs.length === 0) this.dropSpace(space);
+      return this.relayoutAndRedraw();
+    }
+    const tabs: (Tab | null)[] = [];
+    for (const ct of c.tabs) tabs.push(await this.reopenTab(space, ct, true));
+    const si = this.spaces.indexOf(space);
+    if (si < 0) return;
+    if (space.tabs.length === 0) this.dropSpace(space);
+    else {
+      const active = c.kind === "space" ? tabs[c.active] : null;
+      if (active && space.tabs.includes(active)) space.active = space.tabs.indexOf(active);
+      this.activeSpace = si;
+      this.prompt = null;
+    }
+    this.relayoutAndRedraw();
+  }
+
+  /** A space put back for a reopen that brought none of its tabs back goes again (the last one stays). */
+  private dropSpace(space: Space): void {
+    const si = this.spaces.indexOf(space);
+    if (si < 0 || this.spaces.length === 1) return;
+    this.spaces.splice(si, 1);
+    if (this.activeSpace > si) this.activeSpace--;
+  }
+
+  /** Opens a closed tab at its old place in `space`; its pages get back what they had behind and ahead of them. */
+  private async reopenTab(space: Space, ct: ClosedTab, background: boolean): Promise<Tab | null> {
+    const histories = await Promise.all(ct.history);
+    const r = await this.openSavedTab(space, space.tabs.filter((t) => t.pos < ct.pos).length, ct, background);
+    if (!r) return null;
+    r.tab.pos = ct.pos;
+    const pages = leaves(r.tab.root);
+    if (pages.length === countLeaves(ct.root)) pages.forEach((p, i) => (p.kept = histories[i]));
+    return r.tab;
+  }
+
+  /**
+   * A page's back/forward list. A reopened page's own starts anew, so what it
+   * had when it was closed is termium's to keep, either side of the first
+   * address in it: loading all of that again would repeat whatever those
+   * addresses do (log out, buy). Each loads only once the person goes to it.
+   */
+  private async pageHistory(page: Page): Promise<NavHistory> {
+    if (!page.kept) return this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+    const h = await this.ownHistory(page);
+    // (On its way to an entry: from there, so quick presses each count, as in the browser's own list.)
+    const next = page.keptNext;
+    return withKept(h, next?.kept ?? page.kept, isBlankUrl, next?.entry ?? { id: 0, url: page.url, title: page.title }, !!next);
+  }
+
+  /** The browser's own list for a page. (Asked just as the page turns into another document, it may refuse for a moment.) */
+  private async ownHistory(page: Page): Promise<NavHistory> {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+      } catch (e) {
+        if (tries === 10 || !this.pages.has(page.sessionId)) throw e;
+        await Bun.sleep(30);
+      }
+    }
+  }
+
+  /** Goes to an entry of pageHistory. */
+  private async goHistory(page: Page, id: number): Promise<void> {
+    const list = await this.pageHistory(page);
+    if (!list.kept?.has(id)) {
+      page.keptNext = undefined;
+      await this.cdp.send("Page.navigateToHistoryEntry", { entryId: id }, page.sessionId);
+      return;
+    }
+    const i = list.entries.findIndex((e) => e.id === id);
+    const entry = list.entries[i]!;
+    // A navigation like one from the address bar (the page it leaves has no part in it). In the
+    // browser's list it comes after where the page is, and drops what was ahead: both are kept from now on.
+    const next = { entry, kept: keepAround({ entries: list.entries, currentIndex: i }, isBlankUrl) };
+    if (page.crashed) {
+      page.kept = next.kept;
+      return this.go(page, entry.url);
+    }
+    const from = await this.ownHistory(page);
+    page.keptNext = next;
+    void this.cdp
+      .send("Page.navigate", { url: entry.url }, page.sessionId)
+      .catch((e) => ({ errorText: String(e) }))
+      .then((res: any) => this.inTurn(page, async () => {
+        if (page.keptNext !== next) return; // (another step, or navigation, since)
+        page.keptNext = undefined;
+        const h = await this.ownHistory(page);
+        const at = h.entries[h.currentIndex];
+        // (Blocked, a download, an empty answer: the page stayed where it was. One that can't be reached shows its error there.)
+        if (!at || (res?.errorText && at.id === from.entries[from.currentIndex]?.id)) return;
+        page.kept = { ...next.kept, base: { id: at.id, index: h.currentIndex } };
+      }))
+      .catch((e) => this.opts.log(`history: ${e}`));
+  }
+
+  /** A reopened page's history steps and what they lead to, strictly in order: each goes by what the one before left. */
+  private inTurn<T>(page: Page, step: () => Promise<T>): Promise<T> {
+    if (!page.kept) return step();
+    const turn = (page.keptSteps ?? Promise.resolve()).then(step);
+    page.keptSteps = turn.catch(() => {});
+    return turn;
+  }
+
+  /** A reopened page is on another address: if it went on from where its history is kept around, nothing kept is ahead of it any more. */
+  private keptMoved(page: Page): void {
+    void this.inTurn(page, async () => {
+      if (page.keptNext || !page.kept) return; // (that step settles it: see goHistory)
+      const h = await this.ownHistory(page);
+      const { base: was, left } = page.kept;
+      // Gone back before that entry (to the blank page a tab starts with), then on to another: it's a new list.
+      if (was && left && !h.entries.some((e) => e.id === was.id)) return void (page.kept = undefined);
+      const base = baseOf(h, page.kept, isBlankUrl);
+      if (h.currentIndex < base) return void (page.kept.left = true);
+      const at = h.entries[base];
+      if (at) page.kept = { ...page.kept, left: false, base: { id: at.id, index: base }, forward: h.currentIndex > base ? [] : page.kept.forward };
+    }).catch(() => {});
   }
 
   /**
@@ -1905,13 +2177,17 @@ export class App {
    * them would ask "Leave this page?", termium asks once for the group, and
    * either closes every page or keeps every page.
    */
-  private async closeGroup(pages: Page[], what: string): Promise<void> {
+  private async closeGroup(pages: Page[], what: string, closed: Closed): Promise<void> {
     const guarded: Page[] = [];
     const t = this.ticket();
     for (const page of pages) if (await this.wouldAsk(page)) guarded.push(page);
     if (!t.valid()) return;
     const closeAll = () => {
+      // (Nothing asks from here on: they're as good as gone.)
+      this.keepClosed(closed);
       for (const page of pages) {
+        const tab = this.locate(page)?.tab;
+        if (tab) this.closingTabs.delete(tab);
         page.closing = true;
         this.cdp.send("Target.closeTarget", { targetId: page.targetId }).catch(() => this.onGone(page));
       }
@@ -2097,6 +2373,7 @@ export class App {
   private resetInput(): void {
     this.hover.reset();
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
+    this.endHints();
     if (this.mode === "pick") this.cancelPick(false, "detached");
     this.pickRelease = null;
     // Where that terminal's pointer was means nothing in the next one.
@@ -2281,7 +2558,8 @@ export class App {
   /** Chromeless: the focused page's loading bar shows (until a click puts the line away, or LINE_MS). */
   private barShows(): boolean {
     const page = this.focused;
-    return !!page && !page.barAway && !!bar(page.load, Date.now());
+    // (Link hints label what's in the top row too: the line isn't over them.)
+    return !!page && this.mode !== "hints" && !page.barAway && !!bar(page.load, Date.now());
   }
 
   /** The update news (and what it was about) the chromeless line last showed. */
@@ -2346,6 +2624,8 @@ export class App {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
     }
+    // Hints drawn for another pane size or pixel ratio (or a page no longer shown) are gone.
+    if (this.hintState && this.hintShape(this.hintState.page) !== this.hintState.shape) this.endHints();
   }
 
   private showPage(page: Page): void {
@@ -3376,6 +3656,7 @@ export class App {
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
       case "update": return " UPDATE ";
+      case "hints": return ` HINTS${this.hintState?.typed ? ` ${this.hintState.typed.toUpperCase()}` : ""} `;
       case "pick": return this.cols - this.mainCol() < 70 ? " PICK " : " PICK · Esc cancels ";
       default: return "";
     }
@@ -4052,11 +4333,13 @@ export class App {
       { label: "New tab", keys: "Ctrl+T", keywords: `${L} c open`, run: g("ctrl+t") },
       { label: "Close pane", keys: "Ctrl+W", keywords: `${L} x`, run: g("ctrl+w") },
       { label: "Close tab", keys: `${L} X`, run: b("shift+x") },
+      ...(this.closed.length ? [{ label: "Reopen closed tab or space", keys: "Ctrl+Shift+T", keywords: `${L} u undo close restore`, run: g("ctrl+shift+t") }] : []),
       { label: "Back", keys: "Alt+←", keywords: "history previous page", run: g("alt+arrowleft") },
       { label: "Forward", keys: "Alt+→", keywords: "history next page", run: g("alt+arrowright") },
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
       { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
+      { label: "Link hints", keys: `${L} o`, keywords: "open click links buttons labels keyboard vimium", run: b("o") },
       { label: "Pick an element for an agent", keys: `${L} g`, keywords: "element picker select inspect copy", run: b("g") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
@@ -4826,6 +5109,9 @@ export class App {
       this.fullRedraw();
       return;
     }
+    // Something that asks the person (a page's dialog or file chooser) came up meanwhile: its keys go to it.
+    if (this.mode === "hints" && this.prompt) this.endHints();
+    if (this.mode === "hints" && this.hintKey(ev, combo)) return;
     if (this.mode === "prefix") {
       this.mode = "normal";
       this.prefixAction(combo, ev);
@@ -4921,6 +5207,9 @@ export class App {
       case "alt+0":
         this.setZoom(1);
         return true;
+      case "ctrl+shift+t":
+        void this.reopen();
+        return true;
     }
     return false;
   }
@@ -4970,12 +5259,18 @@ export class App {
         if (space) this.prompt = { kind: "rename", edit: new LineEdit(space.name, true), space };
         return;
       case "shift+d":
-        if (space) void this.closeGroup(space.tabs.flatMap((t) => leaves(t.root)), "space");
+        if (space) {
+          void this.closeGroup(space.tabs.flatMap((t) => leaves(t.root)), "space", {
+            kind: "space", title: space.name, space, active: space.active, tabs: space.tabs.map((t) => this.closedTab(t)),
+          });
+        }
         return;
+      case "u": void this.reopen(); return;
       case "b":
         this.sidebar = !this.sidebar;
         if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
+      case "o": void this.startHints(); return;
       case "m": if (tab) this.toggleMute(tab); return;
       case "f":
         if (page) this.openFind(page);
@@ -5041,10 +5336,152 @@ export class App {
 
   /** Changes mode, re-laying out when that shows or hides the sidebar. */
   private setMode(mode: Mode, wasSpaces = this.mode === "spaces"): void {
+    if (mode !== "hints") this.endHints();
     this.mode = mode;
     const sidebarChanged = (!this.sidebar || this.chromeless) && wasSpaces !== (mode === "spaces");
     if (sidebarChanged) this.relayoutAndRedraw();
     else this.queueChrome();
+  }
+
+  // ---------------------------------------------------------- link hints
+
+  /** A page's pane and pixel ratio, as hints drawn on it depend on them ("" if not shown). */
+  private hintShape(page: Page): string {
+    const g = this.geom.get(page)?.content;
+    return g && page.css ? `${g.col},${g.row},${g.cols}x${g.rows}@${page.css.dsf}` : "";
+  }
+
+  /**
+   * Labels the clickable elements in view on the focused page (Vimium's
+   * link hints); typing a label clicks its element (see hintKey).
+   */
+  private async startHints(): Promise<void> {
+    const page = this.focused;
+    if (!page || page.dialog || page.crashed || !this.hintShape(page)) return;
+    // The address bar, find or a rename steps aside, as for a click on the page; a question stays.
+    const kind = this.prompt?.kind;
+    if (kind === "url" || kind === "find" || kind === "rename") this.prompt = null;
+    if (this.prompt) return;
+    // (Chromeless: labels on the top row aren't to be under a page's title.)
+    if (this.chromeless && this.said?.nav) this.said = null;
+    const h: NonNullable<App["hintState"]> = {
+      page,
+      hints: new PageHints((m, p, s) => this.cdp.send(m, p, s), page),
+      labels: [],
+      typed: "",
+      capitals: [],
+      ready: false,
+      early: [],
+      shape: this.hintShape(page),
+    };
+    this.endHints();
+    this.hintState = h;
+    this.mode = "hints";
+    this.queueChrome();
+    try {
+      const found = await h.hints.collect();
+      if (this.hintState !== h) return void h.hints.clear();
+      if (!found.length) {
+        this.endHints();
+        return void this.showToast("No links or buttons in view");
+      }
+      h.labels = hintLabels(found.length);
+      const drawn = await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
+      if (this.hintState !== h) return void h.hints.clear();
+      if (!drawn) throw new Error("no label shows on this page");
+      h.ready = true;
+      for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintLetter(ev, comboOf(ev));
+    } catch (e) {
+      this.opts.log(`hints: ${e}`);
+      if (this.hintState === h) {
+        this.endHints();
+        this.showToast("Couldn't label this page");
+      }
+    }
+  }
+
+  /** Takes link hints down (if up). */
+  private endHints(): void {
+    const h = this.hintState;
+    if (!h) return;
+    this.hintState = null;
+    if (this.mode === "hints") this.mode = "normal";
+    if (this.pages.has(h.page.sessionId)) void h.hints.clear();
+    this.queueChrome();
+  }
+
+  /**
+   * A key while hints are up: a label's letters narrow them down, and the
+   * last one clicks (in a new tab if a letter was a capital); Backspace
+   * takes one back; Esc, or any other key, ends them. Letters no label goes
+   * on with are ignored. False: hints ended, and the key is still to do what
+   * it does (the leader, or a shortcut: Ctrl+T, Alt+Left).
+   */
+  private hintKey(ev: KeyEvent, combo: string): boolean {
+    if (combo === this.leader || ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
+      this.endHints();
+      this.mode = "normal";
+      return false;
+    }
+    this.hintLetter(ev, combo);
+    return true;
+  }
+
+  private hintLetter(ev: KeyEvent, combo: string): void {
+    const h = this.hintState;
+    if (!h) {
+      this.mode = "normal";
+      return void this.queueChrome();
+    }
+    if (combo === "escape") return this.endHints();
+    if (!h.ready) return void h.early.push(ev);
+    if (combo === "backspace") {
+      h.typed = h.typed.slice(0, -1);
+      h.capitals.pop();
+      void h.hints.narrow(h.typed);
+      return void this.queueChrome();
+    }
+    const ch = ev.key.length === 1 ? ev.key.toLowerCase() : "";
+    if (!/^[a-z]$/.test(ch)) return this.endHints();
+    if (ev.event === "repeat") return; // (a letter held isn't typed twice)
+    const typed = h.typed + ch;
+    const matches = h.labels.filter((l) => l.startsWith(typed));
+    if (!HINT_CHARS.includes(ch) || !matches.length) return;
+    h.typed = typed;
+    h.capitals.push(ev.key !== ch || ev.mods.shift);
+    if (matches.length === 1 && matches[0] === typed) return void this.followHint(h, h.labels.indexOf(typed));
+    void h.hints.narrow(typed);
+    this.queueChrome();
+  }
+
+  /** Clicks the element of label `i` (a link with a modifier: opens it in a background tab, as Ctrl+click does). */
+  private async followHint(h: NonNullable<App["hintState"]>, i: number): Promise<void> {
+    this.hintState = null;
+    this.mode = "normal";
+    this.queueChrome();
+    const page = h.page;
+    const doc = page.docGen;
+    // Not while a screenshot of the page is being taken (see captureSharp): input sent
+    // meanwhile is placed as if at a pixel ratio of 1 (at HiDPI, half way to the corner).
+    // Where to click is found once it's the click's turn, in the same document.
+    await this.serial(page, async () => {
+      if (!this.pages.has(page.sessionId)) return;
+      // (The labels come down either way.)
+      const t = await h.hints.target(i);
+      if (!t || page.docGen !== doc) return this.showToast("That element is gone or covered now");
+      const newTab = h.capitals.includes(true) && t.link;
+      const modifiers = newTab ? (process.platform === "darwin" ? 4 : 2) : 0;
+      if (newTab) this.lastMiddlePress = Date.now();
+      // As a click by mouse does (see pageMouse): what it opens is the person's, and the pointer is over this page now.
+      this.lastInputPage = page;
+      this.lastKeyAt = Date.now();
+      this.hoverPage = page;
+      const send = (p: object) =>
+        this.cdp.send("Input.dispatchMouseEvent", { x: t.x, y: t.y, modifiers, ...p }, page.sessionId).catch(() => {});
+      await send({ type: "mouseMoved", button: "none", buttons: 0 });
+      await send({ type: "mousePressed", button: "left", buttons: 1, clickCount: 1 });
+      await send({ type: "mouseReleased", button: "left", buttons: 0, clickCount: 1 });
+    });
   }
 
   private promptKey(ev: KeyEvent): void {
@@ -5136,6 +5573,9 @@ export class App {
     if (page.dialog?.type === "beforeunload" && !accept) {
       page.navSeq++; // a cancelled navigation is not something to retry
       page.closing = false; // and a cancelled close stays open
+      page.keptNext = undefined;
+      const tab = this.locate(page)?.tab;
+      if (tab) this.closingTabs.delete(tab);
     }
     page.navStarted = 0;
     this.cdp
@@ -5728,6 +6168,8 @@ export class App {
       this.pickRelease = null; // (pressed again: that release got lost)
       if (ev.action === "release") return;
     }
+    // A click or scroll puts link hints away (and then does what it does).
+    if (this.hintState && (ev.action === "press" || ev.action === "wheel")) this.endHints();
     if (this.menu) return this.menuMouse(ev, col, row);
 
     if (this.reorder) {
@@ -6139,8 +6581,7 @@ export class App {
       const w = own.end - own.start;
       if (hit.index > from ? col < hit.end - w : col >= hit.start + w) return;
       const active = space.tabs[space.active];
-      space.tabs.splice(from, 1);
-      space.tabs.splice(hit.index, 0, r.tab);
+      moveTo(space.tabs, from, hit.index);
       // The active tab stays active wherever it is now (another may have been selected mid-drag).
       space.active = Math.max(0, space.tabs.indexOf(active!));
     } else {
@@ -6148,8 +6589,7 @@ export class App {
       const hit = col < this.mainCol() ? this.spaceHits.find((h) => h.row === row) : undefined;
       if (from < 0 || !hit || hit.index === from) return;
       const active = this.spaces[this.activeSpace];
-      this.spaces.splice(from, 1);
-      this.spaces.splice(hit.index, 0, r.space);
+      moveTo(this.spaces, from, hit.index);
       this.activeSpace = Math.max(0, this.spaces.indexOf(active!));
     }
     this.queueChrome();
@@ -6308,10 +6748,11 @@ export class App {
         entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
       }
     };
-    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
+    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Link hints", "Copy selection", "Copy page address");
     entries.push("-");
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
+    group(false, "Reopen closed tab or space");
     entries.push("-");
     // (With arrows, and a preview of the new divider while one is highlighted.)
     if (page) entries.push(...this.splitItems(page, (run) => () => {
@@ -6357,7 +6798,10 @@ export class App {
       {
         label: "Close other tabs",
         disabled: space.tabs.length < 2,
-        run: live(() => void this.closeGroup(space.tabs.filter((t) => t !== tab).flatMap((t) => leaves(t.root)), "space")),
+        run: live(() => {
+          const others = space.tabs.filter((t) => t !== tab);
+          void this.closeGroup(others.flatMap((t) => leaves(t.root)), "space", { kind: "tabs", title: "", space, tabs: others.map((t) => this.closedTab(t)) });
+        }),
       },
     ], { col, row: 2 }, { title: truncate(pageTitle(tab.focused), 30) });
   }
@@ -6468,9 +6912,9 @@ export class App {
     const seq = ++this.menuSeq;
     const t = this.ticket();
     const input = this.lastKeyAt;
-    let h: { currentIndex: number; entries: HistoryEntry[] };
+    let h: NavHistory;
     try {
-      h = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+      h = await this.pageHistory(page);
     } catch (e) {
       return this.opts.log(`history: ${e}`);
     }
@@ -6483,10 +6927,10 @@ export class App {
     const go = (entryId: number, url: string) => async () => {
       if (!this.pages.has(page.sessionId)) return;
       try {
-        const now = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+        const now = await this.pageHistory(page);
         const i = now.entries.findIndex((e: HistoryEntry) => e.id === entryId && e.url === url);
         if (i < 0) return this.showToast("That page is no longer in this tab's history");
-        if (i !== now.currentIndex) await this.cdp.send("Page.navigateToHistoryEntry", { entryId }, page.sessionId);
+        if (i !== now.currentIndex) await this.inTurn(page, () => this.goHistory(page, entryId));
       } catch (e) {
         this.opts.log(`history: ${e}`);
       }
@@ -6525,6 +6969,7 @@ export class App {
     from.recent = from.recent.filter((t) => t !== tab);
     if (from.active > i) from.active--;
     from.active = Math.max(0, Math.min(from.active, from.tabs.length - 1));
+    tab.pos = posAt(to.tabs, to.tabs.length, this.closedIn(to));
     to.tabs.push(tab);
     to.active = to.tabs.length - 1;
     if (from.tabs.length === 0) this.spaces.splice(this.spaces.indexOf(from), 1);
@@ -6956,6 +7401,9 @@ export class App {
     return out;
   }
 
+  /** The tab `termium ctl hints` last listed: what a label without --tab is of. */
+  agentHintsTab?: number;
+
   pageByNum(num: number): Page | undefined {
     for (const page of this.pages.values()) if (page.num === num) return page;
     return undefined;
@@ -7219,16 +7667,16 @@ function sameSize<T extends { w: number; h: number; dsf?: number }>(a: T | null,
   return !!a && !!b && a.w === b.w && a.h === b.h && a.dsf === b.dsf;
 }
 
+/** The same address, however it's written. */
+const sameUrl = (a: string, b: string) => a === b || (URL.canParse(a) && URL.canParse(b) && new URL(a).href === new URL(b).href);
+
+/** termium's placeholder for a blank page, or a blank page. */
+const isBlankUrl = (url: string) => !url || url.includes(MARKER) || url === "about:blank";
+
 function pageTitle(page: Page): string {
   const blank = (s: string) => !s || s.includes(MARKER) || s === "about:blank";
   if (!blank(page.title)) return page.title;
   return blank(page.url) ? "New Tab" : page.url.replace(/^https?:\/\//, "");
-}
-
-export interface HistoryEntry {
-  id: number;
-  url: string;
-  title: string;
 }
 
 /**
