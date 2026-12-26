@@ -262,6 +262,37 @@ try:
     wait(lambda: "OK Enter" in foot()); click_hint("OK Enter")
     check("prompt: OK answers with the text", wait(lambda: value("window.r") == "anon"), value("window.r"))
 
+    # ---- a question that takes text: renaming a space, a file to upload
+    t.key("ctrl+b"); time.sleep(0.3); t.key("shift+w")
+    check("rename: footer has Rename and Cancel", wait_foot("Rename Enter", "Cancel Esc"), foot())
+    t.type("work"); click_hint("Rename Enter")
+    check("Rename renames the space", wait(lambda: "● 1 work" in t.text()) and wait_foot("Address ^L"), [t.line(r)[:22] for r in range(3, 6)])
+    def click_el(sel):
+        """A click in the middle of a page element (CSS pixels are the panes' pixels here)."""
+        x, y = value(f"(() => {{ const r = document.querySelector('{sel}').getBoundingClientRect(); return [r.x + r.width / 4, r.y + r.height / 2]; }})()")
+        t.click(int(220 + x), int(40 + y))
+    cancels = value("cancels")
+    click_el("#file")
+    check("upload: footer has Upload and Cancel", wait_foot("Upload Enter", "Cancel Esc"), (foot(), url_line()))
+    click_hint("Cancel Esc")
+    check("Cancel cancels the file picker", wait(lambda: value("cancels") == cancels + 1), value("cancels"))
+    click_el("#file"); wait_foot("Upload Enter"); t.key("ctrl+a"); t.key("ctrl+k")
+    t.type(os.path.join(ROOT, "tests", "fixtures", "dl.txt")); click_hint("Upload Enter")
+    check("Upload attaches the file", wait(lambda: value("termiumState().file") == "dl.txt"), value("termiumState().file"))
+
+    # ---- unsaved changes: leaving the page, quitting
+    click_el("#guard"); time.sleep(0.3); t.type("x"); time.sleep(0.5)
+    click_hint("Reload ^R")
+    check("leave: footer has Leave and Stay", wait_foot("Leave Enter", "Stay Esc"), (foot(), url_line()))
+    click_hint("Stay Esc")
+    check("Stay stays", wait_foot("Address ^L") and wait(lambda: value("document.querySelector('#guard').value") == "x"), foot())
+    t.key("ctrl+q")
+    check("quit: footer has Yes and No", wait_foot("Yes Enter", "No Esc"), (foot(), url_line()))
+    click_hint("No Esc")
+    check("No doesn't quit", wait_foot("Address ^L") and t.alive, foot())
+    click_hint("Reload ^R"); wait_foot("Leave Enter"); click_hint("Leave Enter")
+    check("Leave leaves", wait(lambda: value("document.querySelector('#guard').value") == ""), value("document.querySelector('#guard').value"))
+
     # ---- mouse back button on the footer row still goes back
     ctl("eval", "history.pushState({}, '', '?pushed'); 1")
     i = foot().find("Address"); t.click_cell(i + 2, ROWS, button=128)
