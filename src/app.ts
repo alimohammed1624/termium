@@ -39,7 +39,7 @@ import {
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
-import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
+import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
 
@@ -233,6 +233,18 @@ const bg = (hex: string) => `\x1b[48;2;${rgb(hex)}m`;
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
+
+/** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
+let TRUECOLOR = false;
+/** `s` (in `from` on `on`) cut to `n` columns, fading out or with an ellipsis; `pad` fills the rest with spaces. */
+const clip = (s: string, n: number, from: string, on: string, pad = false) =>
+  TRUECOLOR ? (pad ? fadeFit : fade)(s, n, from, on) : (pad ? fit : truncate)(s, n);
+/** How a piece of text in a box is drawn. */
+interface Ink {
+  color: string;
+  bold?: boolean;
+}
+const inked = (i: Ink) => fg(i.color) + (i.bold ? BOLD : "");
 
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
@@ -1493,8 +1505,9 @@ export class App {
    * A terminal attached: draw everything for it from scratch, at its size.
    * Image ids and positions from an earlier terminal mean nothing to it.
    */
-  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors }): void {
+  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean }): void {
     if (t.cwd) this.cwd = t.cwd;
+    TRUECOLOR = !!t.truecolor;
     this.setPalette(resolvePalette(t.theme, t.colors));
     // Nothing half-typed on the previous terminal carries over (a pending
     // Ctrl+B prefix would turn this one's first key into a command), nor
@@ -2289,14 +2302,13 @@ export class App {
       const cursor = this.mode === "spaces" && i === this.spaceCursor;
       const marker = cursor ? "▸" : active ? "●" : " ";
       const count = `${space.tabs.length}`;
-      const name = truncate(`${marker} ${i + 1} ${space.name}`, w - count.length - 2);
+      const on = cursor ? C.hover : active ? C.surface : C.panel;
+      const ink = cursor || active ? C.text : C.muted;
+      // " name count ": a blank before, between and after.
+      const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
       const text = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
-      const style = cursor
-        ? bg(C.hover) + fg(C.text) + BOLD
-        : active
-          ? bg(C.surface) + fg(C.text) + BOLD
-          : base;
-      line(row, text, style);
+      // Exactly w columns already (fit would strip a fade's colors).
+      s += at(row, 1) + bg(on) + fg(ink) + (cursor || active ? BOLD : "") + text + RESET;
       this.spaceHits.push({ row, index: i });
       row++;
     });
@@ -2316,17 +2328,21 @@ export class App {
     this.badgeHit = badge && bw ? [col + w, col + full] : null;
     const space = this.space;
     const tabs = space?.tabs ?? [];
-    const items = tabs.map((tab, i) => {
+    const active = space?.active ?? 0;
+    // A tab's label, its title cut to `max` columns.
+    const item = (i: number, max: number) => {
+      const tab = tabs[i]!;
       const pages = leaves(tab.root);
       const title = pageTitle(tab.focused);
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       const dot = pages.some((p) => p.dialog) ? "! " : pages.some((p) => p.loading) ? "◌ " : "";
-      return ` ${i + 1} ${dot}${truncate(title, 22)}${extra} `;
-    });
+      const cut = i === active ? clip(title, max, C.text, C.background) : clip(title, max, C.dim, C.backdrop);
+      return ` ${i + 1} ${dot}${cut}${extra} `;
+    };
+    const items = tabs.map((_, i) => item(i, 22));
     const plus = " + ";
     // Scroll so the active tab is visible.
     let first = 0;
-    const active = space?.active ?? 0;
     const total = (from: number, to: number) => items.slice(from, to + 1).reduce((a, t) => a + width(t) + 1, 0);
     const markers = (from: number) => (from > 0 ? 1 : 0) + (active < items.length - 1 ? 1 : 0);
     while (first < active && total(first, active) + width(plus) + markers(first) > w) first++;
@@ -2344,7 +2360,7 @@ export class App {
       const text = items[i]!;
       const tw = width(text);
       const more = i < items.length - 1 ? 1 : 0; // room for a "›" if tabs follow
-      if (used + tw + width(plus) + more > w) break;
+      if (used + tw + 1 + width(plus) + more > w) break; // the tab, its "│", "+" and maybe "›"
       last = i;
       const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
       s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
@@ -2354,7 +2370,9 @@ export class App {
     if (last < first && items.length > 0) {
       // Not even the active tab fits whole: show it cut to the space there is.
       const room = Math.max(1, w - used - width(plus) - (active < items.length - 1 ? 1 : 0));
-      const text = truncate(items[active]!, room);
+      // The title gives way first; the whole label is cut only if its number and pane count don't fit.
+      const frame = width(item(active, 0));
+      const text = room >= frame ? item(active, Math.min(22, room - frame)) : clip(item(active, Infinity), room, C.text, C.background);
       s += bg(C.background) + fg(C.text) + BOLD + text + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: active });
       used += width(text);
@@ -2403,7 +2421,7 @@ export class App {
 
     const prompt = this.prompt;
     if (prompt && prompt.kind === "confirm") {
-      const text = fit(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW);
+      const text = clip(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW, C.onYellow, C.yellow, true);
       this.promptCursor = null;
       this.navHits = null;
       return s + bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET + bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
@@ -2416,7 +2434,7 @@ export class App {
         d?.type === "beforeunload" ? "Leave this page? [Enter] Leave  [Esc] Stay" :
         `${d?.message ?? ""}  [Enter] OK`;
       const fieldW = w - modeW - 4;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW);
+      const text = clip(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW, C.onYellow, C.yellow, true);
       s += bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET;
       if (d?.type === "prompt") {
         const rest = w - modeW - width(text);
@@ -2463,12 +2481,13 @@ export class App {
       const secure = url.startsWith("https://");
       const shown = url.replace(/^https:\/\//, "");
       const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.dim) + "  ";
-      s += bg(C.surface) + " " + icon + fg(C.text) + fit(shown, fieldW - 1 - 2) + RESET;
+      s += bg(C.surface) + " " + icon + fg(C.text) + clip(shown, fieldW - 1 - 2, C.text, C.surface, true) + RESET;
     }
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    if (rightW > 0) s += barBg + (notice.text ? notice.style : fg(C.orange)) + fit(right, rightW);
+    // (A notice is worded to fit; a toast may be cut.)
+    if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
     if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
     if (used < w) s += RESET + barBg + " ".repeat(w - used);
@@ -2490,12 +2509,13 @@ export class App {
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
       const focused = tab?.focused === page;
-      const style = focused ? bg(C.hover) + fg(C.text) + BOLD : bg(C.panel) + fg(C.dim);
+      const [ink, on] = focused ? [C.text, C.hover] : [C.dim, C.panel];
+      const style = bg(on) + fg(ink) + (focused ? BOLD : "");
       const host = page.url.includes(MARKER) ? "" : hostOf(page.url);
       const title = pageTitle(page) === page.url.replace(/^https?:\/\//, "") ? "" : pageTitle(page);
       const flag = page.dialog ? "! " : page.loading ? "◌ " : "";
       const text = ` ${flag}${title}${title && host ? " — " : ""}${host}`;
-      s += at(g.header.row, g.header.col) + style + fit(text, g.header.cols) + RESET;
+      s += at(g.header.row, g.header.col) + style + clip(text, g.header.cols, ink, on, true) + RESET;
     }
     for (const sep of this.seps) {
       if (sep.split.dir !== "h") continue;
@@ -2545,7 +2565,7 @@ export class App {
     const left = r.col + Math.max(0, Math.floor((r.cols - inner - 4) / 2));
     const top = r.row + 1;
     for (let i = 0; i < r.rows; i++) s += at(r.row + i, r.col) + bg(C.backdrop) + " ".repeat(r.cols);
-    s += at(top, left) + bg(C.background) + fg(C.yellow) + BOLD + fit("  ⚠ The page says:", inner + 4) + RESET;
+    s += at(top, left) + bg(C.background) + fg(C.yellow) + BOLD + clip("  ⚠ The page says:", inner + 4, C.yellow, C.background, true) + RESET;
     shown.forEach((line, i) => {
       s += at(top + 1 + i, left) + bg(C.background) + fg(C.text) + fit(`  ${line}`, inner + 4) + RESET;
     });
@@ -2564,23 +2584,23 @@ export class App {
     const colW = keyW + descW + 6;
     if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
-    const news: [style: string, text: string][] = [];
+    const news: [ink: Ink, text: string][] = [];
     const cur = this.opts.version;
     if (!this.updatesShown) {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
-      news.push([fg(C.yellow) + BOLD, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([fg(C.text), "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
+      news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
+      news.push([{ color: C.text }, "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
     } else if (this.updateLatest) {
-      news.push([fg(C.green) + BOLD, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([fg(C.text), "  Ctrl+B U updates, or run:"]);
+      news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
+      news.push([{ color: C.text }, "  Ctrl+B U updates, or run:"]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
     if (cmd) {
-      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([fg(C.link), `  ${l}`]);
+      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([{ color: C.link }, `  ${l}`]);
     }
-    if (news.length) news.push(["", ""]);
+    if (news.length) news.push([{ color: C.text }, ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
@@ -2595,10 +2615,13 @@ export class App {
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
     const panel = bg(C.background) + fg(C.text);
     const hidden = Math.max(0, help.lines.length - shown * columns);
-    s += at(top, left) + panel + BOLD + fg(C.accent) + fit(" termium keys", boxW) + RESET;
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(" termium keys", boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
-    for (let r = 0; r < newsRows; r++) s += at(top + 2 + r, left) + panel + news[r]![0] + fit(news[r]![1], boxW) + RESET;
+    for (let r = 0; r < newsRows; r++) {
+      const [ink, text] = news[r]!;
+      s += at(top + 2 + r, left) + panel + inked(ink) + clip(text, boxW, ink.color, C.background, true) + RESET;
+    }
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
@@ -2607,11 +2630,11 @@ export class App {
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
       const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
-      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + fit(line, boxW) + RESET;
+      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + clip(line, boxW, heading ? C.accent : C.text, C.background, true) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
     const footer = hidden > 0 ? `  ${hidden} more: make the terminal taller · any key closes` : "  any key closes";
-    s += at(top + boxH - 1, left) + panel + fg(C.dim) + fit(footer, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(footer, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 
@@ -2952,22 +2975,22 @@ export class App {
     const nv = displayVersion(box.tag);
     const boxW = Math.min(area.cols, 96);
     const inner = Math.max(1, boxW - 2);
-    type Seg = [style: string, text: string];
+    type Seg = [ink: Ink, text: string];
     const lines: Seg[][] = [];
-    const txt = fg(C.text);
-    const key = fg(C.accent) + BOLD;
-    const ok = fg(C.green) + BOLD;
-    const dim = fg(C.dim);
+    const txt = { color: C.text };
+    const key = { color: C.accent, bold: true };
+    const ok = { color: C.green, bold: true };
+    const dim = { color: C.dim };
     const add = (...segs: Seg[]) => lines.push(segs);
     const blank = () => lines.push([]);
-    const wrapped = (style: string, text: string) => {
-      for (const l of wrapWords(text, inner - 1)) add([style, ` ${l}`]);
+    const wrapped = (ink: Ink, text: string) => {
+      for (const l of wrapWords(text, inner - 1)) add([ink, ` ${l}`]);
     };
     const choice = (k: string, what: string) => add([key, ` ${k.padEnd(5)}`], [txt, what]);
     const headline = () => add([ok, ` termium ${nv}`], [txt, ` is available (you have ${cur})`]);
     const byHand = () => {
       add([dim, " update by hand:"]);
-      wrapped(fg(C.link), UPGRADE_CMD);
+      wrapped({ color: C.link }, UPGRADE_CMD);
     };
     let title = "";
     let footer = "";
@@ -2995,7 +3018,7 @@ export class App {
         title = "updating";
         headline();
         blank();
-        add([fg(C.yellow), ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
+        add([{ color: C.yellow }, ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
         footer = "Esc puts this away (the update carries on)";
         break;
       case "done":
@@ -3016,7 +3039,7 @@ export class App {
         break;
       case "failed":
         title = "update failed";
-        add([fg(C.red) + BOLD, ` ✗ update to ${nv} failed`]);
+        add([{ color: C.red, bold: true }, ` ✗ update to ${nv} failed`]);
         wrapped(txt, box.error ?? "");
         blank();
         byHand();
@@ -3029,22 +3052,22 @@ export class App {
     const panel = bg(C.background) + fg(C.text);
     let s = this.placeholders ? "" : this.deleteOwnImages();
     for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
-    s += at(top, left) + panel + BOLD + fg(C.accent) + fit(` ${title}`, boxW) + RESET;
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(` ${title}`, boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const shown = Math.max(0, boxH - 4);
     for (let i = 0; i < shown; i++) {
       let line = "";
       let used = 0;
-      for (const [style, text] of lines[i] ?? []) {
-        const t = truncate(text, Math.max(0, boxW - used));
+      for (const [ink, text] of lines[i] ?? []) {
+        const t = clip(text, Math.max(0, boxW - used), ink.color, C.background);
         if (!t) break;
-        line += panel + style + t + RESET;
+        line += panel + inked(ink) + t + RESET;
         used += width(t);
       }
       s += at(top + 2 + i, left) + line + panel + " ".repeat(Math.max(0, boxW - used)) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
-    s += at(top + boxH - 1, left) + panel + fg(C.dim) + fit(`  ${footer}`, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(`  ${footer}`, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
   }
 
