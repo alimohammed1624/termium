@@ -129,7 +129,11 @@ class Term:
             if cwd:
                 os.chdir(cwd)
             e = dict(os.environ, TERM="xterm-ghostty", **env)
-            e.pop("TMUX", None)  # we are the terminal here, not whatever tmux runs this script
+            # We are the terminal here, not whatever tmux or herdr runs this
+            # script (termium would take their prefix, and pick another leader).
+            for k in ("TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "TERMIUM_LEADER"):
+                if k not in env:
+                    e.pop(k, None)
             os.execvpe(argv[0], argv, e)
         self._set_size()
         self.alive = True
@@ -207,9 +211,9 @@ class Term:
         hold = b""
         if start >= 0 and buf.find(b"\x1b\\", start) < 0:
             buf, hold = buf[:start], buf[start:]
-        elif buf.endswith(b"\x1b"):
-            # Could be the start of an APC split across reads.
-            buf, hold = buf[:-1], b"\x1b"
+        elif cut := re.search(rb"\x1b(\[[0-9:;<=>?]*)?$", buf):
+            # The start of an APC, or of a CSI (a colour, rewritten below), split across reads.
+            buf, hold = buf[:cut.start()], cut.group(0)
         self._answer_queries(buf)
         text = bytearray()
         pos = 0
@@ -627,7 +631,13 @@ class Term:
 
     def _cleanup(self):
         if self.own_runtime:
-            self.stop_server()
+            # Every session in it, whatever its name: one detached, or left asking "Quit anyway?", still runs.
+            try:
+                names = [f[:-4] for f in os.listdir(os.path.join(self.runtime_dir, "termium")) if f.endswith(".pid")]
+            except OSError:
+                names = []
+            for name in names:
+                self.stop_server(name)
         if self.own_root:
             shutil.rmtree(self.own_root, ignore_errors=True)
             self.own_root = None

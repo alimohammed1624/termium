@@ -187,7 +187,9 @@ try:
             """The address's last character, how far its last four cells' colors are from their background, and that background."""
             with t.lock:
                 cells = [t.screen.buffer[1][x] for x in range(t.cols)]
-            end = max(x for x, cell in enumerate(cells) if cell.data.strip())
+            # (The address ends before the ≡ button, the line's last mark.)
+            menu = max(x for x, cell in enumerate(cells) if cell.data == "≡")
+            end = max(x for x, cell in enumerate(cells[:menu]) if cell.data.strip())
             if name != "truecolor":
                 return cells[end].data, [], ""
             return cells[end].data, [sum(abs(int(cells[x].fg[i:i + 2], 16) - int(cells[x].bg[i:i + 2], 16)) for i in (0, 2, 4)) for x in range(end - 3, end + 1)], cells[end].bg

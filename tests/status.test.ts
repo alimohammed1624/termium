@@ -64,10 +64,10 @@ describe("helpKey", () => {
   test("under a prefix", () => expect(helpKey(help, "next / previous / go to tab", 2)).toBe("^B 1-9"));
   test("missing", () => expect(helpKey(help, "nope")).toBe(""));
   test("the real table has every key the hints use", async () => {
-    // (HELP isn't exported; the hints' descriptions must stay in it.)
+    // (helpTable isn't exported; the hints' descriptions must stay in it.)
     const src = await Bun.file(new URL("../src/app.ts", import.meta.url)).text();
-    const used = [...src.matchAll(/helpKey\(HELP, "([^"]+)"/g)].map((m) => m[1]!);
-    expect(used.length).toBeGreaterThan(5);
+    const used = [...src.matchAll(/\bkey\("([^"]+)"/g)].map((m) => m[1]!);
+    expect(used.length).toBeGreaterThan(10);
     for (const d of used) expect(src).toContain(`", "${d}"]`);
   });
 });
