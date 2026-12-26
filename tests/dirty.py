@@ -16,16 +16,16 @@ from PIL import Image, ImageChops
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-dirty-")
 os.makedirs(OUT, exist_ok=True)
 www = tempfile.mkdtemp(prefix="termium-dirty-www-")
-# Boxes that change colour 10 times a second while `go` is set: in the top-left
-# corner, and in the middle (where menus and split previews are).
+# Boxes that change colour 10 times a second while `go` is stored (every pane
+# showing them follows it): in the top-left corner, and in the middle (where menus and split previews are).
 with open(os.path.join(www, "boxes.html"), "w") as f:
     f.write("""<!doctype html><meta charset=utf-8><title>boxes</title>
 <style>body{margin:0;background:#fff;font:16px sans-serif}
 div{position:absolute;width:70px;height:50px}#a{left:4px;top:2px}#b{left:45%;top:45%}</style>
 <div id=a></div><div id=b></div><p style="margin:120px 20px">Text that never changes.</p>
-<script>let n = 0; window.go = false;
+<script>let n = 0;
 const paint = () => { a.style.background = `rgb(${n * 37 % 256},80,160)`; b.style.background = `rgb(60,${n * 53 % 256},90)`; };
-paint(); setInterval(() => { if (window.go) { n++; paint(); } }, 100);</script>""")
+paint(); setInterval(() => { if (localStorage.go === 'true') { n++; paint(); } }, 100);</script>""")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
 srv = subprocess.Popen([shutil.which("python3") or sys.executable, "-m", "http.server", str(PORT), "--bind", "127.0.0.1",
@@ -59,7 +59,7 @@ class Run:
         return json.loads(r.stdout) if r.stdout.strip() else r.stderr
 
     def go(self, on):
-        self.ctl("eval", f"window.go = {str(on).lower()}")
+        self.ctl("eval", f"localStorage.go = {str(on).lower()}")
 
     def sent(self, seconds):
         """(full pictures, patches) sent in the next seconds."""
@@ -98,7 +98,7 @@ class Run:
         """With the boxes still, the screen equals a full repaint."""
         t = self.t
         self.go(False)
-        t.wait_idle(1.0, 10)
+        time.sleep(1.0); t.wait_idle(1.5, 10)  # (with big cells, the last picture can take a second)
         a, b = (os.path.join(OUT, f"{self.label}-{re.sub('[^a-z]+', '-', name)}-{x}.png") for x in ("shown", "repaint"))
         t.shot(a)
         t.resize(t.cols - 1, t.rows); time.sleep(0.4); t.wait_idle(0.8, 10)
@@ -154,17 +154,18 @@ def bars(run):
     run.check("a second pane shows the page", t.wait_for(lambda: len(t.frame_placements()) == 2, 20), t.frame_placements())
     time.sleep(1.0); run.go(True)
     run.patches_come("patches with two panes")
-    arrow = run.cell("→") and [(r + 1, m.start() + 1) for r, line in enumerate(t.text().split("\n")) if r > 1 for m in re.finditer("→", line)]
-    if arrow:
-        r, c = arrow[0]
-        t.mouse((c - 1) * t.cell_w + 4, (r - 1) * t.cell_h + 8, action="move")
-        run.check("pointing at a split arrow shows the new divider", t.wait_for(lambda: run.cell("┊"), 5), t.line(r))
-        if at := run.cell("┊"):
-            run.stays_clear("patches stay off the split preview", (at[0], at[1], 1, 5))
-        t.mouse((g[1] + 3) * t.cell_w, (g[0] + 20) * t.cell_h, action="move")
-        t.wait_for(lambda: not run.cell("┊"), 5)
-    else:
-        run.check("the pane headers have split arrows", False, t.text()[:600])
+    # The first pane's header: pointing at its ⊞ shows the four split arrows there.
+    r, line = next(((i + 1, x) for i, x in enumerate(t.text().split("\n")) if i > 1 and "⊞" in x), (3, ""))
+    c = line.find("⊞") + 1
+    point = lambda col: t.mouse((col - 1) * t.cell_w + t.cell_w // 2, (r - 1) * t.cell_h + t.cell_h // 2, action="move")
+    point(c)
+    run.check("pointing at a pane's ⊞ shows the split arrows", c > 0 and t.wait_for(lambda: "→" in t.line(r), 4), t.line(r))
+    point(t.line(r).find("→") + 1)
+    run.check("pointing at one shows the new divider", t.wait_for(lambda: run.cell("┊"), 5), t.line(r))
+    if at := run.cell("┊"):
+        run.stays_clear("patches stay off the split preview", (at[0], at[1], 1, 5))
+    t.mouse((g[1] + 3) * t.cell_w, (g[0] + 20) * t.cell_h, action="move")
+    run.check("...which goes with the pointer", t.wait_for(lambda: not run.cell("┊"), 5))
     run.same_as_repaint("two panes equal a full repaint")
 
 
