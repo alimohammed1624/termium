@@ -35,6 +35,10 @@ All notable changes to termium are documented here. The format follows
   `ctl type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
+- A loading page shows a thin progress bar along the bottom edge of the
+  address line (chromeless: of the line over the top row), which fills and
+  fades out when the page is done. The stop button stays for at least a
+  quarter of a second, so fast loads don't flicker it.
 
 ### Changed
 - Inside tmux or herdr, when their prefix is Ctrl+B, the leader is

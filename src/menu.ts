@@ -188,9 +188,9 @@ export class ClickAreas {
     this.areas = [];
   }
 
-  /** Forgets a row's areas: something else was drawn over it. */
-  clearRow(row: number): void {
-    this.areas = this.areas.filter((a) => a.row !== row);
+  /** Forgets a row's areas from column `col` on: something else was drawn over them. */
+  clearRow(row: number, col: number): void {
+    this.areas = this.areas.filter((a) => a.row !== row || a.col < col);
   }
 
   /** `on` gets the mouse button (0 left, 1 middle, 2 right). */

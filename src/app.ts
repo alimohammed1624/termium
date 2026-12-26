@@ -58,6 +58,7 @@ import { HINT_CHARS, PageHints, hintFontPx, hintLabels } from "./hints";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, contrast, isLight, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
+import { LINE_MS, STILL_MS, bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { CLOSED_MAX, countLeaves, baseOf, isBlank, keepAround, moveTo, posAt, withKept, type ClosedTab, type HistoryEntry, type KeptHistory, type NavHistory } from "./reopen";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
@@ -102,6 +103,14 @@ export interface Page {
   url: string;
   title: string;
   loading: boolean;
+  /** Its loading bar (see progress.ts): kept after the load ends while the bar fills and fades. */
+  load?: Load;
+  /** Its main frame is loading, as the browser says (`loading` is also set from asking for an address until that starts). */
+  frameLoading?: boolean;
+  /** The newest navigation asked for (its navSeq: see navigate). */
+  navAsked?: number;
+  /** Chromeless: this load's bar was put away (by a click, or it took too long: LINE_MS). */
+  barAway?: boolean;
   crashed: boolean;
   /** A pending JavaScript dialog, and the session (page or iframe) to answer it on. */
   dialog: { type: string; message: string; defaultPrompt: string; sessionId: string; edit?: LineEdit } | null;
@@ -686,6 +695,7 @@ export class App {
     private opts: AppOptions,
   ) {
     this.favicons = new Favicons(cdp, () => [this.cellW * 2, this.cellH], () => this.queueChrome());
+    this.hover.dress = (s, z) => this.overBar(s, z);
   }
 
   // ---------------------------------------------------------- startup
@@ -718,6 +728,14 @@ export class App {
     });
     cdp.on("Page.frameStartedLoading", (p, sid) => this.setLoading(sid, p.frameId, true));
     cdp.on("Page.frameStoppedLoading", (p, sid) => this.setLoading(sid, p.frameId, false));
+    cdp.on("Page.domContentEventFired", (_p, sid) => {
+      const page = sid ? this.pages.get(sid) : undefined;
+      // (Not the old document's, while another is on its way.)
+      if (!page || page.navigating) return;
+      page.load = parsed(page.load, Date.now());
+      if (page.load) this.tickProgress(); // (it may have come to rest)
+    });
+    cdp.on("Page.frameStartedNavigating", (p, sid) => this.replaced(sid, p.frameId, p.navigationType));
     const navigating = (on: boolean) => (p: any, sid?: string) => {
       const page = sid ? this.pages.get(sid) : undefined;
       if (page && (p.frameId ?? p.frame?.id) === page.targetId) page.navigating = on;
@@ -762,7 +780,8 @@ export class App {
     const crashed = (page: Page | undefined) => {
       if (!page || page.crashed) return;
       page.crashed = true;
-      page.loading = false;
+      page.loading = page.frameLoading = false;
+      page.load = undefined;
       this.showToast("Page crashed. Ctrl+R reloads it, or go to another address.");
     };
     cdp.on("Inspector.targetCrashed", (_p, sid) => crashed(sid ? this.pages.get(sid) : undefined));
@@ -1490,19 +1509,122 @@ export class App {
     return this.spaces.find((s) => s.tabs.includes(tab)) ?? null;
   }
 
+  /**
+   * A navigation starts (once for each: not again for its redirects). While
+   * another load is running, that one's bar says nothing about this one: it
+   * starts from empty. (With none running, its own bar has started, or will.)
+   */
+  private replaced(sid: string | undefined, frameId: string, type: string): void {
+    const page = sid ? this.pages.get(sid) : undefined;
+    if (!page || frameId !== page.targetId || !page.frameLoading || /samedocument/i.test(type)) return;
+    page.load = started(undefined, Date.now());
+    page.barAway = false;
+    this.queueChrome();
+    this.tickProgress();
+  }
+
   private setLoading(sid: string | undefined, frameId: string, loading: boolean): void {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page || frameId !== page.targetId) return;
+    // (A load may say twice that it started: put away, its bar stays away.)
+    if (loading && !page.frameLoading) page.barAway = false;
     page.loading = loading;
+    page.frameLoading = loading;
+    page.load = loading ? started(page.load, Date.now()) : finished(page.load, Date.now());
     if (loading) page.crashed = false;
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
-    if (loading && say) this.sayNav("◌ Loading…", 2000);
+    if (loading && say && !page.barAway) this.sayNav("◌ Loading…", 2000);
     if (!loading) {
       void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
       void this.favicons.refresh(page);
     }
     this.queueChrome();
+    this.tickProgress();
+  }
+
+  private progressTimer: ReturnType<typeof setInterval> | null = null;
+  /** What the focused page's bar and stop button looked like when last drawn. */
+  private progressDrawn = "";
+  /** That bar: how many cells, and its colour. */
+  private barDrawn = { cells: 0, hex: "" };
+  /** The address line shows ✕ (a click there stops) rather than ⟳. */
+  private stopShown = false;
+
+  /** The focused page's bar, in whole cells of a line `w` wide, and its colour as it fades. */
+  private progressLook(w: number): { cells: number; hex: string; stop: boolean; key: string } {
+    const now = Date.now();
+    const page = this.focused;
+    const b = page ? bar(page.load, now) : null;
+    // The fade is cut to a few steps: each one is a redraw of the line.
+    const alpha = b ? Math.ceil(b.alpha * 6) / 6 : 0;
+    const cells = b && alpha > 0 ? Math.round(b.fill * w) : 0;
+    const hex = mix(C.background, C.accent, alpha);
+    const stop = !!page && (page.loading || holdsStop(page.load, now));
+    return { cells, hex, stop, key: `${cells} ${hex} ${stop}` };
+  }
+
+  /**
+   * Redraws the address line while any page's bar is moving, but only when
+   * what it shows has changed. Stops once every bar has faded.
+   */
+  private tickProgress(): void {
+    if (this.progressTimer) return;
+    this.progressTimer = setInterval(() => {
+      const now = Date.now();
+      let moving = false;
+      for (const page of this.pages.values()) {
+        const l = page.load;
+        if (!l) continue;
+        if (!bar(l, now)) {
+          page.load = undefined;
+          continue;
+        }
+        // (Chromeless, the line's own limit counts from the last address gone to, which can come late into a load.)
+        const lineUp = now - l.start <= LINE_MS;
+        if (!l.end && !lineUp) page.barAway = true;
+        if (l.end || lineUp || now - l.since < STILL_MS) moving = true;
+      }
+      if (!moving || this.closingAll) {
+        clearInterval(this.progressTimer!);
+        this.progressTimer = null;
+      }
+      // (Chromeless, the line comes and goes with the bar.)
+      if (this.chromeless && this.stripWanted() !== this.strip) this.queueChrome();
+      else if (this.progressLook(this.cols - this.mainCol() + 1).key !== this.progressDrawn) this.drawProgress();
+    }, 33);
+  }
+
+  /** A span of the address line lighting up (or going back) keeps its part of the bar. */
+  private overBar(painted: string, z: Zone): string {
+    const left = this.mainCol();
+    if (z.row !== this.barRow() || z.col < left || (this.chromeless && !this.strip) || this.menu) return painted;
+    return underline(painted, this.barDrawn.cells - (z.col - left), this.barDrawn.hex);
+  }
+
+  /** Just the address line (chromeless: the line over the top row), with its bar. */
+  private drawProgress(): void {
+    if (!this.started || this.closingAll || !this.attached) return;
+    // (Chromeless, the help, the update box and a popup box that reaches the top are over that line.)
+    if (this.chromeless && (!this.strip || (this.covered() && !((this.paletteHits?.box.row ?? 1) > 1)))) return;
+    const row = this.barRow();
+    const mainCol = this.mainCol();
+    const mainW = this.cols - mainCol + 1;
+    const cursor = this.promptCursor;
+    this.clicks.clearRow(row, mainCol);
+    const line = () => (this.chromeless ? this.stripLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW));
+    // A menu, the help or the update box has the mouse to itself: nothing on the line lights up then.
+    const over = !!this.menu || this.mode === "help" || this.mode === "update";
+    if (!over) this.hover.forgetRow(row, mainCol);
+    let s = over ? this.hover.aside(line) : line();
+    // The text cursor is the popup address bar's, if it's up.
+    if (this.paletteHits) this.promptCursor = cursor;
+    // An open menu or a split preview over the line goes back on top.
+    if (!this.covered() && this.holes().some((h) => row >= h.row && row < h.row + h.rows)) s += this.drawOverlays();
+    // (What lights up can run under a toast, as a pane's title does: that goes on top again.)
+    const draw = "\x1b[?25l" + s + RESET + (over ? "" : this.lit() + (this.covered() ? "" : this.toastSeq())) + this.cursorSeq();
+    // (tmux redraws the whole pane at the end of a synchronized update.)
+    out(this.placeholders ? draw : this.sync(draw));
   }
 
   private titlePoll: ReturnType<typeof setInterval> | null = null;
@@ -1620,8 +1742,21 @@ export class App {
     page.keptNext = undefined;
     page.url = url;
     page.loading = true;
+    page.load = started(page.load, Date.now());
+    page.barAway = false;
+    this.tickProgress();
     const seq = ++page.navSeq;
+    page.navAsked = seq;
     page.navStarted = Date.now();
+    // Refused, or done without a load (another place in the same page, "Stay"
+    // on "Leave this page?"), it sends no load events: nothing else would end
+    // its loading. (A load that was already running carries on.)
+    const settle = () => {
+      if (page.navAsked !== seq || page.frameLoading || !page.loading) return;
+      page.loading = false;
+      page.load = finished(page.load, Date.now());
+      this.queueChrome();
+    };
     this.cdp
       .send("Page.navigate", { url }, page.sessionId)
       .then((r) => {
@@ -1634,10 +1769,14 @@ export class App {
         if (r?.errorText === "net::ERR_ABORTED" && web && !r.isDownload && startup && page.navSeq === seq && attempt < 2 && this.pages.has(page.sessionId)) {
           setTimeout(() => {
             if (page.navSeq === seq) this.navigate(page, url, attempt + 1);
+            else settle();
           }, 250);
-        }
+        } else if (r?.errorText || !r?.loaderId) settle();
       })
-      .catch((e) => this.showToast(String(e)));
+      .catch((e) => {
+        settle();
+        this.showToast(String(e));
+      });
     this.queueChrome();
   }
 
@@ -2382,28 +2521,45 @@ export class App {
     this.sayNav(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
 
-  /** Chromeless: something needs the address line for now (something to say, a question, a key prefix). */
+  /** Chromeless: something needs the address line for now (something to say, a loading bar, a question, a key prefix). */
   private stripWanted(): boolean {
     const p = this.prompt;
     // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
     const spaces = this.mode === "spaces" && this.mainCol() === 1;
     // (A crashed page's picture looks alive: the line, with its ✖, stays.)
-    return this.saidShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || this.mode === "pick" || spaces || !!this.focused?.crashed;
+    return this.saidShows() || this.barShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || this.mode === "pick" || spaces || !!this.focused?.crashed;
   }
 
   private saidShows(): boolean {
     return !!this.said && this.said.until > Date.now();
   }
 
-  /** The chromeless line shows only for something said: it came by itself, so it has nothing to click (see chromeClick). */
+  /** The chromeless line shows only for something said or a loading bar: it came by itself, so it has nothing to click (see chromeClick). */
   private stripIsSaid(): boolean {
     const p = this.prompt;
     return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && this.mode !== "pick" && !this.focused?.crashed;
   }
 
-  /** Chromeless: what's said, with the whole top row to itself. */
+  /** Chromeless: the line over the top row, with the focused page's loading bar along its bottom edge. */
+  private stripLine(col: number, w: number): string {
+    return this.stripIsSaid() ? this.saidLine(col, w) : this.drawUrlBar(col, w, 1);
+  }
+
+  /** Chromeless: what's said (or that the page is loading), with the whole top row to itself. */
   private saidLine(col: number, w: number): string {
-    return at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${this.said?.text ?? ""} `, w) + RESET;
+    const look = this.progressLook(w);
+    this.progressDrawn = look.key;
+    this.barDrawn = this.focused?.barAway ? { cells: 0, hex: "" } : look;
+    const text = this.saidShows() ? this.said!.text : this.focused?.loading ? "◌ Loading…" : "";
+    const line = at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${text} `, w) + RESET;
+    return this.focused?.barAway ? line : underline(line, look.cells, look.hex);
+  }
+
+  /** Chromeless: the focused page's loading bar shows (until a click puts the line away, or LINE_MS). */
+  private barShows(): boolean {
+    const page = this.focused;
+    // (Link hints label what's in the top row too: the line isn't over them.)
+    return !!page && this.mode !== "hints" && !page.barAway && !!bar(page.load, Date.now());
   }
 
   /** The update news (and what it was about) the chromeless line last showed. */
@@ -3163,10 +3319,10 @@ export class App {
     }
     // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
     const stripLine = () => {
-      this.clicks.clearRow(1);
-      this.hover.forgetRow(1);
+      this.clicks.clearRow(1, mainCol);
+      this.hover.forgetRow(1, mainCol);
       this.padHits = this.padHits.filter((h) => h.row !== 1);
-      return this.stripIsSaid() ? this.saidLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
+      return this.stripLine(mainCol, mainW);
     };
     if (strip) s += stripLine();
     if (this.covered()) this.toastBoxes = []; // (drawn over; back in place once the pages are)
@@ -3506,7 +3662,16 @@ export class App {
     }
   }
 
+  /** The address line, with the focused page's loading bar along its bottom edge. */
   private drawUrlBar(col: number, w: number, row = 2): string {
+    const look = this.progressLook(w);
+    this.progressDrawn = look.key;
+    this.barDrawn = look;
+    this.stopShown = look.stop;
+    return underline(this.drawAddressLine(col, w, row, look.stop), look.cells, look.hex);
+  }
+
+  private drawAddressLine(col: number, w: number, row: number, stop: boolean): string {
     const page = this.focused;
     const barBg = bg(C.background);
     let s = at(row, col) + barBg;
@@ -3598,7 +3763,7 @@ export class App {
 
     const back = " ← ";
     const fwd = " → ";
-    const reload = page?.loading ? " ✕ " : " ⟳ ";
+    const reload = stop ? " ✕ " : " ⟳ ";
     const btnStyle = barBg + fg(C.muted);
     s += btnStyle + back + fwd + reload + " ";
     const urlStart = col + width(back + fwd + reload) + 1;
@@ -6244,6 +6409,7 @@ export class App {
       // It may have come up just under the pointer: a click only puts it away.
       this.noteHint();
       this.said = null;
+      if (this.focused) this.focused.barAway = true;
       this.queueChrome();
       return true;
     }
@@ -6260,7 +6426,8 @@ export class App {
       if (col >= n.back[0] && col < n.back[1]) void this.history(page, -1);
       else if (col >= n.fwd[0] && col < n.fwd[1]) void this.history(page, 1);
       else if (col >= n.reload[0] && col < n.reload[1]) {
-        if (page.loading) this.cdp.send("Page.stopLoading", {}, page.sessionId).catch(() => {});
+        // What the button shows decides (✕ is held a moment after a fast load: see MIN_STOP_MS).
+        if (this.stopShown) this.cdp.send("Page.stopLoading", {}, page.sessionId).catch(() => {});
         else this.reload(page);
       } else if (col >= n.url[0] && col < n.url[1] && !this.prompt) this.openUrlPrompt(page);
       else if (this.noticeHit && col >= this.noticeHit[0] && col < this.noticeHit[1]) this.openUpdate();

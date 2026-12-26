@@ -120,6 +120,14 @@ describe("click areas", () => {
     c.clear();
     expect(c.click(12, 1, 0)).toBe(false);
   });
+  test("a line drawn over part of a row takes only the areas under it", () => {
+    const c = new ClickAreas();
+    c.add(1, 5, 2, () => {});
+    c.add(1, 30, 2, () => {});
+    c.add(2, 30, 2, () => {});
+    c.clearRow(1, 26);
+    expect([c.click(5, 1, 0), c.click(30, 1, 0), c.click(30, 2, 0)]).toEqual([true, false, true]);
+  });
 });
 
 describe("around", () => {

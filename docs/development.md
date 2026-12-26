@@ -36,6 +36,7 @@ python3 tests/find.py                    # find in page and its marks on the scr
 python3 tests/hints.py                   # link hints: labels on their elements, clicks, ctl hints
 python3 tests/pick.py                    # the element picker (Ctrl+B g, ctl pick / picked)
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
+python3 tests/progress.py                # the loading bar and the stop button, slow and fast loads
 python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
 python3 tests/reopen.py                  # undo close: tabs and spaces come back, with their history
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
