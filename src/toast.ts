@@ -42,7 +42,6 @@ export const TOAST_MAX_LINES = 3;
 export const TOAST_MAX = 5;
 const CLOSE = " ✕ ";
 
-
 export function remaining(t: Toast, now: number): number {
   return t.since === null ? t.left : t.left - (now - t.since);
 }
@@ -128,6 +127,11 @@ export function layoutToasts(toasts: Toast[], area: Rect, margin: number): Toast
     bottom = row - 2; // a blank row between toasts
   }
   return boxes;
+}
+
+/** Both cover the same cells. */
+export function sameBox(a: ToastBox, b: ToastBox): boolean {
+  return a.row === b.row && a.col === b.col && a.rows === b.rows && a.cols === b.cols;
 }
 
 /**

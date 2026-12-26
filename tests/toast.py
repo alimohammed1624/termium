@@ -140,6 +140,18 @@ try:
                    "XDG_STATE_HOME": os.path.join(t.own_root, "state")})
     check("re-attached: the toast is still there", t2.wait_text(OFF, 10), t2.text()[-400:])
     check("...and expires with no pointer over it", t2.wait_for(lambda: OFF not in t2.text(), 8), t2.text()[-400:])
+
+    # Panes too small for a toast (the corner one is 11 columns wide): it goes over
+    # its neighbours, and the borders under it are there again once it's gone.
+    for _ in range(3):
+        t2.key("ctrl+b"); t2.key("v"); time.sleep(0.8); t2.key("escape"); time.sleep(0.2)
+    borders = lambda: [[x for x, c in enumerate(t2.line(y)) if c == "│"] for y in range(4, ROWS)]
+    before = borders()
+    t2.key("ctrl+b"); t2.key("shift+u")
+    check("a toast shows over small panes", t2.wait_for(lambda: OFF in t2.notes(), 5), t2.text()[-600:])
+    during = borders()
+    check("...in the corner", t2.wait_for(lambda: OFF not in t2.notes(), 8) and during != before and during[:20] == before[:20], (before, during))
+    check("...and the panes' borders are back after it", t2.wait_for(lambda: borders() == before, 3), (before, borders()))
 finally:
     if t2: t2.close()
     t.close()

@@ -38,7 +38,7 @@ import {
 } from "./terminal";
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP } from "./select-popup";
-import { TOAST_MAX, layoutToasts, pause, remaining, resume, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
+import { TOAST_MAX, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -2181,7 +2181,7 @@ export class App {
       if (moved) s += placeholderCells(this.phHigh, this.phColour(indexes[i]!), this.phRgb, t.row, t.col, cols, rows);
     });
     // Placeholder cells written over toasts: draw those again.
-    if (moved && this.toastBoxes.length) s += this.drawToasts(true);
+    if (moved) s += this.toastSeq();
     out(this.sync(s + this.cursorSeq()), done);
     page.imageIds = ids;
     page.placed = { ...r };
@@ -2247,9 +2247,9 @@ export class App {
       out(this.sync(s + RESET + this.updateOverlay() + this.cursorSeq()));
       return;
     }
-    s += this.drawPaneChrome();
-    s += this.dialogPanel();
-    s += this.drawToasts(true);
+    // Where toasts were is cleared first: the panes' borders under them are drawn again after.
+    const panel = this.dialogPanel();
+    s += this.placeToasts() + this.drawPaneChrome() + panel + this.toastSeq();
     out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
   }
 
@@ -3088,32 +3088,32 @@ export class App {
       return;
     }
     if (!this.started || this.closingAll || !this.attached || this.covered()) return;
-    const s = this.drawToasts(false);
-    if (s) out(this.sync(s + RESET + this.cursorSeq()));
+    const boxes = this.layToasts();
+    if (boxes.length !== this.toastBoxes.length || boxes.some((b, i) => !sameBox(b, this.toastBoxes[i]!))) return this.queueChrome();
+    this.toastBoxes = boxes;
+    const last = this.toastLast;
+    const s = this.toastSeq();
+    if (s !== last) out(this.sync(s + this.cursorSeq()));
   }
 
-  /**
-   * The toasts' cells: where toasts were and no longer are cleared, then
-   * the toasts drawn. Unless forced, "" when nothing changed.
-   */
-  private drawToasts(force: boolean): string {
+  /** Where toasts go now: the bottom-right corner of the pages (over every pane: one may be too small). */
+  private layToasts(): ToastBox[] {
     this.holdToasts();
+    if (this.toastsHeld) return [];
     const now = Date.now();
-    const area = this.toastArea();
-    const shown = this.toasts.filter((t) => remaining(t, now) > 0);
     // In placeholder cells, a row's cells count on from the one to their
     // left: there toasts keep to the right edge, with nothing after them.
-    const boxes = area && !this.toastsHeld ? layoutToasts(shown, area, this.placeholders ? 0 : 1) : [];
+    return layoutToasts(this.toasts.filter((t) => remaining(t, now) > 0), this.paneArea(), this.placeholders ? 0 : 1);
+  }
+
+  /** Lays the toasts out anew and clears the cells they've left. */
+  private placeToasts(): string {
+    const boxes = this.layToasts();
     // Toasts shift as others come and go: the one under the pointer now waits.
     const p = this.pointer;
     this.hoverToast((p && boxes.find((b) => inRect(b, p.col, p.row))?.toast) ?? null);
+    const gone = this.toastBoxes.filter((old) => !boxes.some((b) => sameBox(b, old)));
     let s = "";
-    const same = (a: ToastBox, b: ToastBox) => a.row === b.row && a.col === b.col && a.rows === b.rows && a.cols === b.cols;
-    // Toasts under an overlay or a dialog's message aren't cleared: that
-    // was drawn over them, and clearing now would cut into it.
-    const pr = this.panelPage && this.geom.get(this.panelPage)?.content;
-    const drawnOver = this.covered() || !!(pr && area && pr.row === area.row && pr.col === area.col && pr.rows === area.rows && pr.cols === area.cols);
-    const gone = drawnOver ? [] : this.toastBoxes.filter((old) => !boxes.some((b) => same(b, old)));
     for (const r of gone) for (let y = 0; y < r.rows; y++) s += at(r.row + y, r.col) + RESET + " ".repeat(r.cols);
     if (gone.length && this.placeholders) {
       // Cleared cells were part of a picture: write its placeholders again.
@@ -3122,7 +3122,15 @@ export class App {
         for (const page of this.geom.keys()) this.paint(page);
       }, 0);
     }
-    for (const b of boxes) {
+    this.toastBoxes = boxes;
+    return s;
+  }
+
+  /** The toasts' cells, where they were last placed. */
+  private toastSeq(): string {
+    const now = Date.now();
+    let s = "";
+    for (const b of this.toastBoxes) {
       const t = b.toast;
       const boxBg = bg(t === this.toastHover ? C.surface1 : C.surface0);
       const { action, close } = b;
@@ -3133,22 +3141,8 @@ export class App {
       });
       s += at(b.row + b.lines.length, b.col) + boxBg + fg(C.peach) + timerBar(remaining(t, now) / t.ms, b.cols) + RESET;
     }
-    this.toastBoxes = boxes;
-    if (!force && s === this.toastLast) return "";
     this.toastLast = s;
     return s;
-  }
-
-  /** Toasts go in the bottom-right pane (the whole page area if there's none). */
-  private toastArea(): Rect | null {
-    let best: Rect | null = null;
-    for (const g of this.geom.values()) {
-      const r = g.content;
-      if (!best || r.col + r.cols > best.col + best.cols || (r.col + r.cols === best.col + best.cols && r.row + r.rows > best.row + best.rows)) best = r;
-    }
-    if (best) return best;
-    const col = this.mainCol();
-    return this.rows > 3 ? { row: 3, col, cols: this.cols - col + 1, rows: this.rows - 2 } : null;
   }
 
   /** A press on a toast: its action (on the label), and it goes. */

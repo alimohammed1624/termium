@@ -429,6 +429,12 @@ class Term:
         with self.lock:
             return self.screen.display[row - 1]
 
+    def notes(self) -> str:
+        """The text under the address line in one line, without toasts' close
+        marks and timer lines: a toast's text may be wrapped over several."""
+        with self.lock:
+            return " ".join("\n".join(self.screen.display[2:]).replace("✕", " ").replace("▂", " ").split())
+
     def wait_for(self, pred, timeout=20.0, interval=0.1) -> bool:
         end = time.time() + timeout
         while time.time() < end:
