@@ -3,7 +3,7 @@
 Helium in a Ghostty-like PTY, driven only by clicks, right-clicks, the wheel
 and drags.
 
-Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, bars, placeholders, update (default: all)
+Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, bars, chromeless, placeholders, update (default: all)
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-mouse-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "bars", "placeholders", "update"]
+PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "bars", "chromeless", "placeholders", "update"]
 profile = tempfile.mkdtemp(prefix="termium-mouse-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -380,6 +380,46 @@ try:
             t.click(600, 400, button=2)
             check("...and the page menu still opens after it", t.wait_text("Copy page address", 5))
             t.key("escape"); time.sleep(0.4)
+        finally:
+            t.close()
+
+    if "chromeless" in PARTS:
+        # No bars: the page's and panes' menus still work, a question's buttons and ≡ are on the line over the top row.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse-cl", "--chromeless", "--profile", profile, f"{BASE}/menu.html"],
+                 cols=120, rows=40, cwd=ROOT)
+        top_clear = lambda: t.wait_for(lambda: not t.line(1).strip(), 10)
+        try:
+            t.wait_frames(1, 30); t.wait_text("menu test", 25); top_clear(); time.sleep(0.5)
+            t.click(400, 300, button=2)
+            check("chromeless: a right-click on the page opens its menu, with a way to the bars", t.wait_text("Copy page address", 5) and find("Show the bars") is not None)
+            t.key("escape"); time.sleep(0.5)
+            t.click(35, 210)
+            check("chromeless: a confirm()'s buttons are on the top row", t.wait_for(lambda: "Cancel  Esc" in t.line(1), 5), t.line(1))
+            click_text("OK  Enter", row=1); time.sleep(0.8)
+            check("chromeless: clicking OK answers it", evaluate("window.answer") == [True], evaluate("window.answer"))
+            top_clear()
+            # Two panes: their titles are on the top row, under that line while it shows.
+            t.key("ctrl+b"); t.key("v"); time.sleep(1); t.wait_text("Go to an address", 5)
+            t.type(f"{BASE}/find.html"); t.key("enter"); time.sleep(1.5); t.wait_for(lambda: t.line(1).count("×") == 2, 10)
+            check("chromeless: pane titles have their ×", t.line(1).count("×") == 2, t.line(1))
+            t.key("ctrl+b"); time.sleep(0.5)
+            check("chromeless: Ctrl+B shows the line with ≡", "≡" in t.line(1) and "^B" in t.line(1), t.line(1))
+            t.click_cell(119, 1); time.sleep(0.8)
+            check("chromeless: a click on that ≡ opens its menu (not the × under it)", find("Edit address") is not None and find("Next tab") is not None)
+            t.key("escape"); time.sleep(0.8)
+            check("chromeless: ...and both panes are still there", t.wait_for(lambda: t.line(1).count("×") == 2, 8), t.line(1))
+            t.click_cell(t.line(1).rfind("×") + 1, 1); time.sleep(1.2)
+            check("chromeless: a pane's × closes it", len(json.loads(subprocess.run(["bun", os.path.join(ROOT, "src/main.ts"), "ctl", "-s", "pr14-mouse-cl", "tabs", "--json"],
+                  cwd=ROOT, capture_output=True, text=True, timeout=30, env=dict(os.environ, XDG_RUNTIME_DIR=t.runtime_dir)).stdout or "[]")) == 1)
+            top_clear()
+            # The top row is the page's: the wheel there scrolls it.
+            evaluate("(() => { document.body.style.height = '4000px'; return 1; })()"); time.sleep(0.5)
+            t.scroll(600, 10, down=True, n=5); time.sleep(0.8)
+            check("chromeless: the wheel on the top row scrolls the page", (evaluate("scrollY") or [0])[0] > 100, evaluate("scrollY"))
+            t.click(600, 300, button=2); t.wait_text("Show the bars", 5)
+            click_text("Show the bars"); time.sleep(1.2)
+            check("chromeless: Show the bars brings them back", "SPACES" in t.text() and t.line(2).rstrip().endswith("≡"), t.line(2))
         finally:
             t.close()
 

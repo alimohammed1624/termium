@@ -11,6 +11,9 @@ All notable changes to termium are documented here. The format follows
   address or search, or filter every action (each with its shortcut), open
   tabs and pages seen in the session; ↑/↓ and Enter or the mouse run them,
   `>` lists only actions and tabs.
+- Chromeless mode hides the tab bar, address bar and sidebar, so the page
+  fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
+  on|off|toggle`. The session keeps it across restarts.
 
 ### Changed
 - The chrome follows the terminal's colors (asked for with OSC 10, 11
