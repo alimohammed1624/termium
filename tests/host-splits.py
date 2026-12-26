@@ -117,13 +117,16 @@ try:
 
     # A URL for the running session is shown in the new pane, even while the
     # person at the terminal attached now is busy (editing the address).
-    tmux("select-pane", "-t", "main.1")
+    # (Focused, that termium sends its pictures again and asks the terminal
+    # whether they arrived; tmux gives the answer to the pane focused by then,
+    # so it's given time to get it before the focus moves on.)
+    tmux("select-pane", "-t", "main.1"); time.sleep(2.5)
     tmux("send-keys", "-t", "main.1", "C-l"); time.sleep(0.5)
     tmux("send-keys", "-t", "main.1", "-l", "a draft"); time.sleep(0.5)
     tmux("select-pane", "-t", "main.0")
     tmux("send-keys", "-t", "main.0", f"clear; bun src/main.ts ctl -s pr4-tmux split right '{PAGE2}'; echo URL_EXIT=$?", "Enter")
     ok = t.wait_for(lambda: re.search(r"URL_EXIT=\d", tmux("capture-pane", "-p", "-t", "main.0").stdout), 60)
-    out0 = tmux("capture-pane", "-p", "-t", "main.0").stdout
+    out0 = tmux("capture-pane", "-p", "-J", "-t", "main.0").stdout
     check("tmux: ctl split right URL, with the person busy, exits 0", ok and "URL_EXIT=0" in out0 and "opening" in out0, out0[-500:])
     check("tmux: ...and the new pane shows that URL's page", t.wait_for(lambda: shows_page(t, f"{OUT}/tmux-ctl-split-url.png", 40, GREEN)[0], 30),
           shows_page(t, f"{OUT}/tmux-ctl-split-url.png", 40, GREEN)[1])
