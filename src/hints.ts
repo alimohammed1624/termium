@@ -256,11 +256,16 @@ const INSTALL = String.raw`(() => {
       css(host, { all: 'initial', display: 'block', position: 'fixed', left: '0', top: '0', width: '0', height: '0',
         margin: '0', padding: '0', border: '0', overflow: 'visible', 'z-index': '2147483647', 'pointer-events': 'none' });
       const root = host.attachShadow({ mode: 'closed' });
+      const corners = [];
       labels.forEach((label, i) => {
         const p = els[i] && place(els[i], targets);
         if (!p) return;
+        // (Beside the label already in that corner, a card's whose first button starts there.)
+        let left = p.left;
+        for (const c of corners) if (Math.abs(c.left - left) < 4 && Math.abs(c.top - p.top) < 4) left = c.right + 1;
+        corners.push({ left, top: p.top, right: left + label.length * fontPx * 0.62 + 8 });
         const s = document.createElement('span');
-        css(s, { position: 'absolute', left: p.left + 'px', top: p.top + 'px', 'box-sizing': 'border-box',
+        css(s, { position: 'absolute', left: left + 'px', top: p.top + 'px', 'box-sizing': 'border-box',
           font: 'bold ' + fontPx + 'px/1 ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", monospace',
           padding: '1px 3px', background: colors.bg, color: colors.text, border: '1px solid ' + colors.text,
           'border-radius': '3px', 'box-shadow': '0 1px 3px rgba(0,0,0,.45)', 'white-space': 'nowrap',

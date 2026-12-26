@@ -411,6 +411,23 @@ try:
     h = by_id(ctl_json(s4, "hints").get("hints") or [], "padded frame button")
     check("more: the padded frame's button is listed where it is", h and frame and abs(h["rect"]["x"] - frame[0]) <= 1 and abs(h["rect"]["y"] - frame[1]) <= 1, (h, frame))
 
+    # Three-letter labels: a capital taken back doesn't count, a letter held is typed once.
+    page(s4, "document.body.insertAdjacentHTML('beforeend', '<div id=grid style=\"position: fixed; inset: 0; background: #fff\">' + "
+             "Array.from({ length: 230 }, (_, i) => `<a id=g${i} href=#g${i} style=\"display: inline-block; width: 60px; height: 24px\">g${i}</a>`).join('') + '</div>'); 1")
+    long = [h for h in ctl_json(s4, "hints").get("hints") or [] if len(h["label"]) == 3]
+    check("more: 230 links get labels of up to three letters", len(long) > 0, len(long))
+    if long:
+        a, b, c = long[-1]["label"]
+        tabs = len(ctl_json(s4, "tabs")); page(s4, "window.clicks = []"); hints_up(t, s4)
+        t.key(a)
+        for _ in range(3):
+            t.write(f"\x1b[{ord(a)};1:2u"); time.sleep(0.05)
+        check("more: a letter held counts once", t.wait_for(lambda: f"HINTS {a.upper()} " in t.line(2), 3), t.line(2))
+        t.key("shift+" + b); t.key("backspace"); t.key(b); t.key(c)
+        check("more: a capital taken back doesn't open a new tab", t.wait_for(lambda: page(s4, "window.clicks") == [long[-1]["text"]], 8)
+              and len(ctl_json(s4, "tabs")) == tabs, (page(s4, "window.clicks"), long[-1]))
+    page(s4, "document.getElementById('grid').remove()")
+
     # A page that goes elsewhere with its labels up, and is come back to, doesn't have them any more.
     page(s4, "window.mark = 1; setTimeout(() => { location.href = 'page.html' }, 2500); 1")
     hints_up(t, s4); up = overlay_count(s4)

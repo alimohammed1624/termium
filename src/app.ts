@@ -494,7 +494,8 @@ export class App {
     hints: PageHints;
     labels: string[];
     typed: string;
-    newTab: boolean;
+    /** Which of those letters were capitals (any: a link opens in a new tab). */
+    capitals: boolean[];
     /** The labels are drawn; keys typed before then wait in `early`. */
     ready: boolean;
     early: KeyEvent[];
@@ -4848,7 +4849,7 @@ export class App {
       hints: new PageHints((m, p, s) => this.cdp.send(m, p, s), page),
       labels: [],
       typed: "",
-      newTab: false,
+      capitals: [],
       ready: false,
       early: [],
       shape: this.hintShape(page),
@@ -4915,17 +4916,18 @@ export class App {
     if (!h.ready) return void h.early.push(ev);
     if (combo === "backspace") {
       h.typed = h.typed.slice(0, -1);
-      if (!h.typed) h.newTab = false;
+      h.capitals.pop();
       void h.hints.narrow(h.typed);
       return void this.queueChrome();
     }
     const ch = ev.key.length === 1 ? ev.key.toLowerCase() : "";
     if (!/^[a-z]$/.test(ch)) return this.endHints();
+    if (ev.event === "repeat") return; // (a letter held isn't typed twice)
     const typed = h.typed + ch;
     const matches = h.labels.filter((l) => l.startsWith(typed));
     if (!HINT_CHARS.includes(ch) || !matches.length) return;
     h.typed = typed;
-    if (ev.key !== ch || ev.mods.shift) h.newTab = true;
+    h.capitals.push(ev.key !== ch || ev.mods.shift);
     if (matches.length === 1 && matches[0] === typed) return void this.followHint(h, h.labels.indexOf(typed));
     void h.hints.narrow(typed);
     this.queueChrome();
@@ -4946,7 +4948,7 @@ export class App {
       // (The labels come down either way.)
       const t = await h.hints.target(i);
       if (!t || page.docGen !== doc) return this.showToast("That element is gone or covered now");
-      const newTab = h.newTab && t.link;
+      const newTab = h.capitals.includes(true) && t.link;
       const modifiers = newTab ? (process.platform === "darwin" ? 4 : 2) : 0;
       if (newTab) this.lastMiddlePress = Date.now();
       // As a click by mouse does (see pageMouse): what it opens is the person's, and the pointer is over this page now.
