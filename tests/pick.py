@@ -136,7 +136,13 @@ try:
     check("Esc cancels pick mode", t.wait_for(lambda: "PICK" not in t.text(), 5), t.text()[:300])
     check("keys in pick mode don't reach the page", js("document.querySelector('input').value") == "ada@example.com",
           js("document.querySelector('input').value"))
-    pick_on(t)
+    look = lambda: [(c.data, c.fg, c.bg) for c in (t.screen.buffer[1][x] for x in range(t.cols))]
+    t.mouse(*at(600, 400), action="move"); time.sleep(0.3); plain = look()
+    t.mouse(24 * 10 - 5, 30, action="move"); time.sleep(0.4)
+    check("(the back button lights up under the pointer)", look() != plain)
+    pick_on(t); t.mouse(*at(600, 400), action="move"); time.sleep(0.4); plain = look()
+    t.mouse(24 * 10 - 5, 30, action="move"); time.sleep(0.4)
+    check("...not in pick mode, where a click there only cancels", look() == plain, (look()[:32], plain[:32]))
     t.click(50, 300)  # the sidebar
     check("a click outside the pages cancels", t.wait_for(lambda: "PICK" not in t.text(), 5), t.text()[:300])
     q = json.loads(ctl("picked", "--json").stdout or "{}")

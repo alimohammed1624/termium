@@ -5255,9 +5255,10 @@ export class App {
       if (this.barDrag) this.endBarDrag();
     }
 
-    // Chrome under the pointer lights up, except while a button drags something (a page, a divider, a scrollbar, a tab).
+    // Chrome under the pointer lights up, except while a button drags something (a page, a divider, a scrollbar, a tab),
+    // and in pick mode, where a click there only cancels.
     if (ev.action === "move") {
-      if (this.drag || this.barDrag || this.mouseCapture || (ev.button !== 3 && (this.reorder || this.paletteHeld.size))) this.hover.leave();
+      if (this.mode === "pick" || this.drag || this.barDrag || this.mouseCapture || (ev.button !== 3 && (this.reorder || this.paletteHeld.size))) this.hover.leave();
       else this.hover.move(col, row);
     }
 
