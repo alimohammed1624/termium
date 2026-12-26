@@ -61,10 +61,11 @@ export function shellQuote(s: string): string {
  * What the new pane runs, for /bin/sh -c: `cmd`, and if it fails (the
  * terminal can't show pictures, say) its message stays on screen until
  * Enter, rather than the pane closing at once. Detaching closes it.
+ * With `cwd`, it goes there first.
  */
-export function holdOnFailure(cmd: string[]): string {
+export function holdOnFailure(cmd: string[], cwd?: string): string {
   return (
-    `${cmd.map(shellQuote).join(" ")} || { s=$?; printf '\\n[termium exited with status %s: press Enter to close this pane]' "$s"; ` +
+    `${cwd === undefined ? "" : `cd -- ${shellQuote(cwd)} && `}${cmd.map(shellQuote).join(" ")} || { s=$?; printf '\\n[termium exited with status %s: press Enter to close this pane]' "$s"; ` +
     `read -r _; exit "$s"; }`
   );
 }
@@ -89,6 +90,9 @@ export function splitPlan(
   const sh = ["/bin/sh", "-c", holdOnFailure(cmd)];
   switch (host.kind) {
     case "tmux":
+      // Not split-window's -c: tmux expands formats in it, so a directory
+      // with #{ or #( in its name would be another one. And a ; ending any
+      // argument would end the command: \; is one that doesn't.
       return {
         argv: [
           o.bin ?? "tmux",
@@ -97,15 +101,15 @@ export function splitPlan(
           ...(o.focus ? [] : ["-d"]),
           "-t",
           host.pane,
-          "-c",
-          o.cwd,
           "-P",
           "-F",
           "#{pane_id}",
           ...passed.flatMap(([k, v]) => ["-e", `${k}=${v}`]),
           "--",
-          ...sh,
-        ],
+          "/bin/sh",
+          "-c",
+          holdOnFailure(cmd, o.cwd),
+        ].map((a) => a.replace(/;$/, "\\;")),
       };
     case "herdr":
       // A herdr pane starts the user's shell (bash, zsh, fish...) and the
@@ -143,7 +147,8 @@ export function splitPlan(
           `--next-to=id:${host.pane}`,
           `--cwd=${o.cwd}`,
           ...(o.focus ? [] : ["--keep-focus"]),
-          ...passed.flatMap(([k, v]) => ["--env", `${k}=${v}`]),
+          // kitty expands $VAR in these; $$ is a plain $.
+          ...passed.flatMap(([k, v]) => ["--env", `${k}=${v.replaceAll("$", "$$$$")}`]),
           "--",
           ...sh,
         ],

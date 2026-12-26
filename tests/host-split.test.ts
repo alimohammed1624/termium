@@ -28,10 +28,16 @@ describe("splitPlan", () => {
   test("tmux: split-window next to this pane, with the session's environment", () => {
     const p = splitPlan({ kind: "tmux", pane: "%3" }, "right", cmd, o);
     expect(p).toEqual({
-      argv: ["tmux", "split-window", "-h", "-t", "%3", "-c", "/w", "-P", "-F", "#{pane_id}",
-        "-e", "PATH=/p", "-e", "TERMIUM_BROWSER=/opt/h b", "-e", "XDG_RUNTIME_DIR=/run/user/1", "--", ...sh],
+      argv: ["tmux", "split-window", "-h", "-t", "%3", "-P", "-F", "#{pane_id}",
+        "-e", "PATH=/p", "-e", "TERMIUM_BROWSER=/opt/h b", "-e", "XDG_RUNTIME_DIR=/run/user/1", "--", "/bin/sh", "-c", holdOnFailure(cmd, "/w")],
     });
     expect(splitPlan({ kind: "tmux", pane: "%3" }, "down", cmd, { ...o, focus: false }).argv.slice(0, 4)).toEqual(["tmux", "split-window", "-v", "-d"]);
+  });
+  test("tmux: no argument is read as tmux's own syntax", () => {
+    const p = splitPlan({ kind: "tmux", pane: "%3" }, "right", cmd, { cwd: "/a #{pane_id}#(x);", focus: true, env: { TERMIUM_SEARCH: "https://x/?q=%s;" } });
+    expect(p.argv).toContain("TERMIUM_SEARCH=https://x/?q=%s\\;");
+    expect(p.argv.filter((a) => a.includes("#{pane_id}#(x)"))).toEqual([p.argv.at(-1)!]);
+    expect(p.argv.at(-1)).toStartWith("cd -- '/a #{pane_id}#(x);' && ");
   });
   test("herdr: pane split, then one line for any shell runs the command from the environment", () => {
     const odd = ["/it's a/bun", "/src\\x/main.ts", "attach", "x"];
@@ -47,6 +53,9 @@ describe("splitPlan", () => {
     expect(p.argv.slice(0, 8)).toEqual(["kitten", "@", "launch", "--type=window", "--location=vsplit", "--match=window_id:7", "--next-to=id:7", "--cwd=/w"]);
     expect(p.argv).toContain("--keep-focus");
     expect(p.argv.slice(-4)).toEqual(["--", ...sh]);
+    // kitty expands $VAR in --env; $$ is a plain $.
+    const d = splitPlan({ kind: "kitty", pane: "7" }, "right", cmd, { ...o, env: { TERMIUM_BROWSER: "/a$HOME/b" } });
+    expect(d.argv).toContain("TERMIUM_BROWSER=/a$$HOME/b");
   });
 });
 
@@ -57,6 +66,8 @@ test("the command survives /bin/sh whatever its arguments hold, and a failure st
   const f = Bun.spawnSync(["/bin/sh", "-c", holdOnFailure(["sh", "-c", "exit 3"])], { stdin: "ignore" });
   expect(f.exitCode).toBe(3);
   expect(f.stdout.toString()).toContain("exited with status 3: press Enter");
+  const c = Bun.spawnSync(["/bin/sh", "-c", holdOnFailure(["pwd"], "/")], { stdin: "ignore" });
+  expect(c.stdout.toString()).toBe("/\n");
 });
 
 test("kittyLayout finds the tab holding the window", () => {

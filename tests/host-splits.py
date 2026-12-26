@@ -132,11 +132,17 @@ try:
 
     # The new pane is a terminal like any other: --chromeless, --theme and
     # --leader reach it, and termium's own splits and palette work in it.
+    # Run from a directory, and with a search URL, that tmux would read as
+    # its own syntax: formats, and a ; ending a command.
+    hashes = os.path.join(tmp, "it's #{pane_id} #(x);"); os.makedirs(hashes)
     tmux("new-window", "-t", "main:1"); prompt("main:1"); time.sleep(0.5)
-    tmux("send-keys", "-t", "main:1", EXPORTS, "Enter")
+    tmux("send-keys", "-t", "main:1", EXPORTS + " && export TERMIUM_SEARCH='https://example.com/?q=%s;' && cd \"$XDG_RUNTIME_DIR/../it's #{pane_id} #(x);\"", "Enter")
     sessions.append("pr4-tmux-opts")
-    tmux("send-keys", "-t", "main:1", f"bun src/main.ts open -s pr4-tmux-opts '{PAGE}' --split right --chromeless --theme catppuccin-latte --leader ctrl-a", "Enter")
+    tmux("send-keys", "-t", "main:1", f"bun {ROOT}/src/main.ts open -s pr4-tmux-opts '{PAGE}' --split right --chromeless --theme catppuccin-latte --leader ctrl-a", "Enter")
     ok = t.wait_for(lambda: shows_page(t, f"{OUT}/tmux-options.png", 80)[0], 60)
+    check("tmux: the split starts in the calling pane's directory, whatever its name",
+          tmux("list-panes", "-t", "main:1", "-F", "#{pane_current_path}").stdout.splitlines() == [hashes] * 2,
+          tmux("capture-pane", "-p", "-t", "main:1.0").stdout.strip()[-400:] + tmux("list-panes", "-t", "main:1", "-F", "#{pane_current_path}").stdout)
     imgs = []
     def fills():  # (once the hint that says how to get the bars back has gone from the first row)
         imgs[:] = t.placeholder_images().values()
