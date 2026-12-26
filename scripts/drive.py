@@ -627,7 +627,13 @@ class Term:
 
     def _cleanup(self):
         if self.own_runtime:
-            self.stop_server()
+            # Every session in it, whatever its name: one detached, or left asking "Quit anyway?", still runs.
+            try:
+                names = [f[:-4] for f in os.listdir(os.path.join(self.runtime_dir, "termium")) if f.endswith(".pid")]
+            except OSError:
+                names = []
+            for name in names:
+                self.stop_server(name)
         if self.own_root:
             shutil.rmtree(self.own_root, ignore_errors=True)
             self.own_root = None
