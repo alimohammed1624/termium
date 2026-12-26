@@ -432,7 +432,7 @@ Chromeless mode (`Ctrl+B F`, the palette's "Toggle chromeless",
 `termium --chromeless` or `termium ctl chromeless on|off|toggle`) gives the
 page every row and column of the terminal (no scrollbar either). Ctrl+L still opens the box above;
 `Ctrl+B n` / `p` / `1`-`9` switch tabs. A line over the top shows
-for a toast, a tab switch, a page loading (a click puts it away), a question or the `Ctrl+B`
+for a toast, a tab switch, a page loading (a click puts it away, and so do 15 seconds), a question or the `Ctrl+B`
 prefix. The session keeps the setting across restarts and updates.
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the

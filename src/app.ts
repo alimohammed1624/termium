@@ -52,7 +52,7 @@ import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } fro
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
-import { bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
+import { LINE_MS, bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -88,7 +88,7 @@ export interface Page {
   frameLoading?: boolean;
   /** The newest navigation asked for (its navSeq: see navigate). */
   navAsked?: number;
-  /** Chromeless: a click put this load's bar away. */
+  /** Chromeless: this load's bar was put away (by a click, or it took too long: LINE_MS). */
   barAway?: boolean;
   crashed: boolean;
   /** A pending JavaScript dialog, and the session (page or iframe) to answer it on. */
@@ -585,8 +585,10 @@ export class App {
     cdp.on("Page.frameStoppedLoading", (p, sid) => this.setLoading(sid, p.frameId, false));
     cdp.on("Page.domContentEventFired", (_p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
-      if (page) page.load = parsed(page.load, Date.now());
+      // (Not the old document's, while another is on its way.)
+      if (page && !page.navigating) page.load = parsed(page.load, Date.now());
     });
+    cdp.on("Page.frameStartedNavigating", (p, sid) => this.replaced(sid, p.frameId, p.navigationType));
     const navigating = (on: boolean) => (p: any, sid?: string) => {
       const page = sid ? this.pages.get(sid) : undefined;
       if (page && (p.frameId ?? p.frame?.id) === page.targetId) page.navigating = on;
@@ -1316,16 +1318,32 @@ export class App {
     return this.spaces.find((s) => s.tabs.includes(tab)) ?? null;
   }
 
+  /**
+   * A navigation starts (once for each: not again for its redirects). While
+   * another load is running, that one's bar says nothing about this one: it
+   * starts from empty. (With none running, its own bar has started, or will.)
+   */
+  private replaced(sid: string | undefined, frameId: string, type: string): void {
+    const page = sid ? this.pages.get(sid) : undefined;
+    if (!page || frameId !== page.targetId || !page.frameLoading || /samedocument/i.test(type)) return;
+    page.load = started(undefined, Date.now());
+    page.barAway = false;
+    this.queueChrome();
+    this.tickProgress();
+  }
+
   private setLoading(sid: string | undefined, frameId: string, loading: boolean): void {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page || frameId !== page.targetId) return;
+    // (A load may say twice that it started: put away, its bar stays away.)
+    if (loading && !page.frameLoading) page.barAway = false;
     page.loading = loading;
     page.frameLoading = loading;
     page.load = loading ? started(page.load, Date.now()) : finished(page.load, Date.now());
-    if (loading) page.crashed = page.barAway = false;
+    if (loading) page.crashed = false;
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
-    if (loading && say) this.navToast("◌ Loading…", 2000);
+    if (loading && say && !page.barAway) this.navToast("◌ Loading…", 2000);
     if (!loading) void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
     this.queueChrome();
     this.tickProgress();
@@ -1362,6 +1380,7 @@ export class App {
       for (const page of this.pages.values()) {
         if (page.load && !bar(page.load, now)) page.load = undefined;
         else if (page.load) moving = true;
+        if (page.load && !page.load.end && now - page.load.start > LINE_MS) page.barAway = true;
       }
       if (!moving || this.closingAll) {
         clearInterval(this.progressTimer!);
@@ -1382,7 +1401,7 @@ export class App {
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
     const cursor = this.promptCursor;
-    this.clicks.clearRow(row);
+    this.clicks.clearRow(row, mainCol);
     let s = this.chromeless ? this.stripLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW);
     // The text cursor is the popup address bar's, if it's up.
     if (this.paletteHits) this.promptCursor = cursor;
@@ -2044,10 +2063,11 @@ export class App {
     const look = this.progressLook(w);
     this.progressDrawn = look.key;
     const text = this.toastShows() ? this.toast!.text : this.focused?.loading ? "◌ Loading…" : "";
-    return underline(at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${text} `, w) + RESET, look.cells, look.hex);
+    const line = at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${text} `, w) + RESET;
+    return this.focused?.barAway ? line : underline(line, look.cells, look.hex);
   }
 
-  /** Chromeless: the focused page's loading bar shows (until a click puts the line away). */
+  /** Chromeless: the focused page's loading bar shows (until a click puts the line away, or LINE_MS). */
   private barShows(): boolean {
     const page = this.focused;
     return !!page && !page.barAway && !!bar(page.load, Date.now());
@@ -2799,7 +2819,7 @@ export class App {
     }
     // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
     const stripLine = () => {
-      this.clicks.clearRow(1);
+      this.clicks.clearRow(1, mainCol);
       this.padHits = this.padHits.filter((h) => h.row !== 1);
       return this.stripLine(mainCol, mainW);
     };

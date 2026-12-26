@@ -7,7 +7,7 @@ split tabs, chromeless mode, a light theme.
     python3 tests/progress.py
 """
 import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from drive import Term
@@ -31,7 +31,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             n = q.get("n", "page")
             imgs = "".join(f"<img src='/img?s={float(q['slow']) * i / 5}&{n}{i}'>" for i in range(1, 6)) if "slow" in q else ""
             guard = "<script>addEventListener('beforeunload', e => e.preventDefault())</script>" if "guard" in q else ""
-            body, kind = f"<title>{n} title</title>{guard}<h1>{n}</h1>{imgs}<p id=end>end".encode(), "text/html"
+            link = f"<a href='{q['link']}' style='position:fixed;inset:0'>link</a>" if "link" in q else ""
+            body, kind = f"<title>{n} title</title>{guard}<h1>{n}</h1>{link}{imgs}<p id=end>end".encode(), "text/html"
         try:
             self.send_response(200)
             self.send_header("Content-Type", kind); self.send_header("Cache-Control", "no-store")
@@ -155,6 +156,21 @@ try:
     t.click_cell(at, 2); clicked = time.time()
     check("a click on ✕ stops the load, and the bar goes", quiet(t) and time.time() - clicked < 4 and "⟳" in t.line(2), (time.time() - clicked, t.line(2)))
 
+    # ---------------------------------------------------- another page over a load
+    late = "/?n=over&late=3"
+    for name, first, go in (("another address", f"{BASE}/?n=under&slow=12", lambda: goto(t, BASE + late)),
+                            ("a link", f"{BASE}/?n=under&slow=12&link={quote(late)}", lambda: t.click_cell(left + 40, 20))):
+        goto(t, first)
+        t.wait_for(lambda: (bar(t) or (0, 0))[1] > full * 0.85, 10, 0.02)
+        w = Watch(t); go()
+        came = t.wait_for(lambda: "n=over" in t.line(2) and bar(t) is None and "⟳" in t.line(2), 12, 0.05); seen = w.stop()
+        sizes = [b[1] if b else 0 for _, b, _, _ in seen]
+        low = min(range(len(sizes)), key=lambda i: sizes[i] if seen[i][2] else full)  # (✕: still loading)
+        after = sizes[low:sizes.index(full, low)] if full in sizes[low:] else []
+        check(f"{name} over a running load: its bar starts from empty", came and sizes[low] < full * 0.15, (came, sizes[low]))
+        check("...and grows in small steps, short of the end until the page is there", after == sorted(after) and len(set(after)) > 25
+              and after[-1] < full * 0.8, sorted(set(after)))
+
     # ---------------------------------------------------- navigations that load nothing
     for name, url in (("an answer without a page (204)", f"{BASE}/204"), ("another place in the same page", f"{BASE}/?n=stopped&slow=12#end")):
         goto(t, url); time.sleep(0.5)
@@ -230,6 +246,18 @@ try:
     t.click_cell(50, 1)
     check("a click on the line puts it away for that load", t.wait_for(lambda: placed() == FULL, 3) and (time.sleep(0.5) or placed() == FULL)
           and ctl(t, SESSION, "tabs")[0].get("loading"), (placed(), t.line(1)))
+    w = Watch(t, 1); titled = t.wait_for(lambda: "again title" in t.line(1), 10, 0.02); time.sleep(0.8); seen = w.stop()
+    check("...to its end: the title comes without it", titled and not any(b for _, b, _, _ in seen), [b for _, b, _, _ in seen if b][:3])
+    goto(t, f"{BASE}/?n=long&slow=40"); began = time.time()
+    t.wait_for(lambda: (bar(t, 1) or (0, 0))[1] > 100, 8, 0.02)
+    t.key("ctrl+b"); t.key("w")
+    shut = t.wait_for(lambda: "«" in t.line(1), 5) and (time.sleep(0.5) or t.line(1).index("«") + 1)
+    if shut:
+        t.click_cell(shut, 1)
+    check("the sidebar's « works during a load", shut and t.wait_for(lambda: "«" not in t.line(1), 3), (shut, t.line(1)))
+    t.key("escape")
+    check("a load that goes on and on gives the row back by itself", t.wait_for(lambda: placed() == FULL, 20) and time.time() - began > 12
+          and ctl(t, SESSION, "tabs")[0].get("loading"), (time.time() - began, placed(), t.line(1)))
     goto(t, f"{BASE}/?n=last&slow=2")
     check("...and the next one shows it", t.wait_for(lambda: bar(t, 1) is not None, 5, 0.02) and t.wait_for(lambda: placed() == FULL, 12), placed())
     t.key("ctrl+b"); t.key("v"); time.sleep(1.5); t.key("escape")

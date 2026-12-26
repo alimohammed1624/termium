@@ -17,6 +17,8 @@ export const HOLD_MS = 200;
 export const FADE_MS = 250;
 /** The stop button stays up at least this long after a load starts, so a fast load doesn't flicker it. */
 export const MIN_STOP_MS = 250;
+/** Chromeless, the line over the top row goes this long into a load that doesn't end: the page gets its row back. */
+export const LINE_MS = 15_000;
 
 export interface Load {
   /** When the load started. */
@@ -56,7 +58,8 @@ export function bar(l: Load | undefined, now: number): Bar | null {
 }
 
 /**
- * A load starts at `now`. One already running carries on. One that ended
+ * A load starts at `now`. One already running carries on (a navigation
+ * that replaces it starts a new bar: see App.replaced). One that ended
  * so recently its bar is still filling (a redirect, or a stop and start of
  * the same navigation) picks up from where the bar is (no further than the
  * cap: it is still loading), rather than jumping back to empty; otherwise
