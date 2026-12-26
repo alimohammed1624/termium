@@ -356,7 +356,7 @@ termium --skill                # a SKILL.md that teaches an agent all this
 
 - **`termium ctl`** speaks to the session over its socket (no terminal
   needed) and acts through the session's own DevTools connection:
-  `tabs`, `open`, `select`, `close`, `snapshot`, `text`, `click`, `type`,
+  `tabs`, `open`, `select`, `close`, `snapshot`, `hints`, `text`, `click`, `type`,
   `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `show`, `pick`,
   `picked`, `mute`, `unmute`
   (`termium ctl --help`).
@@ -418,6 +418,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | `N` / `W` / `D` | new / rename / close space |
 | `u` | reopen the last closed tab or space (also the toast's Undo) |
 | `b` | show or hide the sidebar |
+| `o` | link hints: label the links and buttons in view; type a label to click it (a capital: a link opens in a background tab), Esc cancels; frames from other sites get none |
 | `m` | mute or unmute the tab |
 | `g` | pick an element for an agent: hover outlines it, a click copies its description (Esc cancels) |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
