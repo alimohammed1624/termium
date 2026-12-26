@@ -235,6 +235,22 @@ try:
     t.resize(64, 20); time.sleep(0.8); ctl("chromeless", "off"); ctl("chromeless", "on")
     check("the hint isn't cut in a small terminal", t.wait_for(lambda: "Ctrl+B F shows the bars" in t.line(1), 4), t.line(1))
     t.resize(COLS, ROWS); wait_placed(t, FULL, 8)
+    # A click on the Ctrl+B line ends the prefix: what's typed next is text, not commands.
+    n = len(ctl("tabs")); t.key("ctrl+b"); t.wait_for(lambda: "^B" in t.line(1), 4); t.click_cell(60, 1)
+    check("a click on the address in the Ctrl+B line opens the box", t.wait_for(lambda: "Go to an address" in t.text() and "^B" not in t.line(1), 4), t.line(1))
+    t.type("xyz"); time.sleep(0.6)
+    check("...and typing goes into it", "› xyz" in t.text() and len(ctl("tabs")) == n, t.text()[:400])
+    t.key("escape"); wait_placed(t, FULL, 5)
+    # A zoomed pane fills the terminal, header and all; tabs opening say so.
+    t.key("ctrl+b"); t.key("v"); t.wait_for(lambda: "Go to an address" in t.text(), 6); t.key("escape"); t.wait_for(lambda: len(placed(t)) == 2, 6)
+    t.key("ctrl+b"); t.key("z")
+    check("a zoomed pane fills the terminal", wait_placed(t, FULL, 6), placed(t))
+    t.key("ctrl+b"); t.key("z")
+    check("...and unzoomed, both panes are back under their headers", t.wait_for(lambda: len(placed(t)) == 2 and all(p[0] == 2 for p in placed(t)), 6), placed(t))
+    t.key("ctrl+b"); t.key("x"); wait_placed(t, FULL, 8); time.sleep(1.8)
+    at = ev("(() => { const r = document.getElementById('popmid').getBoundingClientRect(); return [(r.x + r.width / 2) * 1600 / innerWidth, (r.y + r.height / 2) * 900 / innerHeight]; })()")
+    t.click(int(at[0]), int(at[1]), button=1)
+    check("a link opened behind says so", t.wait_for(lambda: re.search(r"Opened tab \d in the background", t.line(1)), 6), t.line(1))
     # Taken over by another terminal of another size with --chromeless, bars showing before: one picture, no leftovers.
     ctl("chromeless", "off"); wait_placed(t, BARS, 8)
     b = Term(["bun", os.path.join(ROOT, "src/main.ts"), "attach", SESSION, "--chromeless"], cols=100, rows=30, cwd=ROOT, env=ENV)
@@ -277,6 +293,7 @@ try:
     clients.append(fresh)
     check("termium --chromeless: a new session starts chromeless", fresh.wait_for(lambda: fresh.frames > 0, 40) and wait_placed(fresh, FULL, 20), placed(fresh))
     check("...the bars are never drawn (no tab bar or sidebar)", b"space 1" not in bytes(fresh.raw))
+    check("...and it says how to get them", fresh.wait_for(lambda: "termium test page · Ctrl+B F shows the bars".encode() in bytes(fresh.raw), 10), fresh.line(1))
     fresh.close(); clients.remove(fresh)
     # Update news (from a fake release): said once over the top, then in the Ctrl+B line.
     import http.server, threading

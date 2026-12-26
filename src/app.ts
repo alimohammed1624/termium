@@ -981,9 +981,12 @@ export class App {
       // An agent's tab opens in the background while the person is busy (checked as it arrives).
       if (placement.background || (placement.agent && this.humanBusy())) {
         if (space.active >= index && space.tabs.length > 1) space.active++;
+        // (An agent's says so itself.)
+        if (this.chromeless && this.ready && !placement.agent) this.showToast(`Opened tab ${index + 1} in the background`, 2000);
       } else {
         space.active = index;
         this.activeSpace = Math.max(0, this.spaces.indexOf(space));
+        if (this.ready && space.tabs.length > 1 && !placement.editUrl) this.sayTab();
       }
     } else {
       const tab = placement.tab;
@@ -1137,7 +1140,7 @@ export class App {
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
     if (loading && say) this.navToast("◌ Loading…", 2000);
-    if (!loading) void this.refreshInfo(page).then(() => say && page === this.focused && this.navToast(pageTitle(page), 1500));
+    if (!loading) void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
     this.queueChrome();
   }
 
@@ -1678,10 +1681,24 @@ export class App {
       if (redraw) this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
       if (next) this.navToast(CHROMELESS_HINT, 2500);
+      if (next) this.hinted = true;
       else if (this.toast?.text === CHROMELESS_HINT) this.toast = null;
       if (redraw) this.relayoutAndRedraw();
     }
     return this.chromeless;
+  }
+
+  /** The hint was shown since this session started (termium --chromeless: with the first page's title). */
+  private hinted = false;
+
+  /** Chromeless: a page finished loading. */
+  private sayTitle(page: Page): void {
+    const title = pageTitle(page);
+    if (this.hinted) return this.navToast(title, 1500);
+    // (Not a blank page's, which the first address may replace at once.)
+    this.hinted = !!displayUrl(page);
+    const hint = " · Ctrl+B F shows the bars";
+    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
   }
 
   /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
@@ -1733,7 +1750,8 @@ export class App {
     const tab = this.tab;
     const visible = new Set<Page>();
     if (tab && this.attached) {
-      const multi = leaves(tab.root).length > 1;
+      // (A zoomed pane keeps its header, except chromeless: there it fills the terminal.)
+      const multi = leaves(tab.root).length > 1 && !(tab.zoomed && this.chromeless);
       const root = tab.zoomed ? leaf(tab.focused) : tab.root;
       const { panes, seps } = computeLayout(root, this.paneArea(), multi);
       for (const p of panes) {
@@ -4265,8 +4283,14 @@ export class App {
     this.pageMouse(g.item, ev, px, py);
   }
 
-  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. */
+  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key. */
   private chromeClick(ev: MouseEvent, col: number, row: number): boolean {
+    const taken = this.barClick(ev, col, row);
+    if (taken && this.mode === "prefix") this.setMode("normal");
+    return taken;
+  }
+
+  private barClick(ev: MouseEvent, col: number, row: number): boolean {
     const mainCol = this.mainCol();
     if (col < mainCol) {
       if (ev.button !== 0) return true;
@@ -4274,7 +4298,10 @@ export class App {
       if (hit) {
         if (this.mode === "spaces") this.mode = "normal";
         this.switchSpace(hit.index);
-      } else if (row === this.newSpaceRow) this.newSpace();
+      } else if (row === this.newSpaceRow) {
+        if (this.mode === "spaces") this.mode = "normal";
+        this.newSpace();
+      }
       return true;
     }
     if (row === 1 && !this.chromeless) {
