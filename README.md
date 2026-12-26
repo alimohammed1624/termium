@@ -357,7 +357,8 @@ termium --skill                # a SKILL.md that teaches an agent all this
 - **`termium ctl`** speaks to the session over its socket (no terminal
   needed) and acts through the session's own DevTools connection:
   `tabs`, `open`, `select`, `close`, `snapshot`, `text`, `click`, `type`,
-  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `pick`, `picked`
+  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `show`, `pick`,
+  `picked`
   (`termium ctl --help`).
   Tabs are numbered (one per pane); element ids are `TAB:NODE@DOC`, good
   while the element exists in that document (a new document makes them
