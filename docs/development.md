@@ -31,6 +31,7 @@ python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks,
 python3 tests/find.py                    # find in page and its marks on the scrollbar
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
 python3 tests/progress.py                # the loading bar and the stop button, slow and fast loads
+python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 ```
 
