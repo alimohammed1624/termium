@@ -221,7 +221,8 @@ termium --help
 | `--search <url-with-%s>` | search URL (or `$TERMIUM_SEARCH`) |
 
 They apply when a session starts. `--no-update-check` turns off the
-[update check](#updates).
+[update check](#updates). `--chromeless` turns on chromeless mode (see
+below), in a new session or one that's running.
 
 The chrome (sidebar, tabs, address bar, dialogs and `<select>` menus)
 takes its colors from the terminal it's attached to, so it's light in a
@@ -383,7 +384,7 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 
 | Key | Action |
 | --- | --- |
-| Ctrl+L, F6, Alt+D | edit the address (Enter goes, Esc cancels) |
+| Ctrl+L, F6, Alt+D | address bar and command palette (Enter goes, Esc cancels) |
 | Ctrl+T / Ctrl+W | new tab / close pane |
 | Alt+← / Alt+→, mouse back/forward | back / forward (the mouse: in the pane under the pointer) |
 | Ctrl+R, F5 (Ctrl+Shift+R hard) | reload |
@@ -404,10 +405,26 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
+| `F` | chromeless: hide the tab bar, address bar and sidebar |
 | `Ctrl+B` | send Ctrl+B to the page |
 | `d` | detach (the session keeps running; `termium attach` resumes) |
 | `U` | update termium, or restart the session into an installed update |
 | `q` / `?` | quit / show keys |
+
+Ctrl+L opens a box over the page with the address selected: type an
+address or a search, or a few letters of an action (split, new space,
+zoom, sidebar…), a tab or a page seen earlier in the session. Every action
+shows its shortcut. ↑/↓ (or Ctrl+P/N, the wheel) pick a row, Enter or a
+click runs it; the first row (go to or search for what's typed) is picked
+until you move, so Enter always goes. Start with `>` to list only actions
+and tabs.
+
+Chromeless mode (`Ctrl+B F`, the palette's "Toggle chromeless",
+`termium --chromeless` or `termium ctl chromeless on|off|toggle`) gives the
+page every row and column of the terminal (no scrollbar either). Ctrl+L still opens the box above;
+`Ctrl+B n` / `p` / `1`-`9` switch tabs. A line over the top shows briefly
+for a tab switch, a page loading, the zoom, a question or the `Ctrl+B`
+prefix. The session keeps the setting across restarts and updates.
 
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
 `Ctrl+B` prefix still work, and Ctrl+W closes the focused pane (the tab too

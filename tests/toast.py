@@ -184,6 +184,21 @@ try:
     check("...in the corner", t2.wait_for(lambda: OFF not in t2.notes(), 8) and during != before and during[:20] == before[:20], (before, during))
     check("...and the panes' borders are back after it", t2.wait_for(lambda: borders() == before, 3), (before, borders()))
 
+    # Chromeless: in the corner too, over the page (its line over the top is for what the bars would say).
+    t2.key("ctrl+b"); t2.key("shift+f"); time.sleep(4)
+    top = t2.line(1)
+    t2.key("ctrl+b"); t2.key("shift+u")
+    check("chromeless: a toast shows in the corner", t2.wait_for(lambda: OFF in t2.notes(), 5) and t2.wait_for(lambda: t2.line(1) == top, 3), t2.text()[-600:])
+    # Ctrl+L's box is drawn over it; it waits, and a click there is the box's.
+    t2.key("ctrl+l"); t2.wait_text("Go to an address", 5)
+    check("the Ctrl+L box hides it", t2.wait_for(lambda: OFF not in t2.notes(), 3), t2.text()[-600:])
+    time.sleep(5.5); t2.key("escape")
+    check("...and it's back after", t2.wait_for(lambda: OFF in t2.notes() and "Go to an address" not in t2.text(), 4), t2.text()[-600:])
+    y = next(i for i, l in enumerate(t2.screen.display) if "Update news" in l); x = t2.screen.display[y].index("Update news")
+    t2.click_cell(x + 3, y + 1)
+    check("...and a click dismisses it", t2.wait_for(lambda: OFF not in t2.notes(), 2), t2.text()[-600:])
+    t2.key("ctrl+b"); t2.key("shift+f"); t2.wait_text("SPACES", 5)
+
     # What was noted while no terminal was attached, long over, isn't shown in the next.
     # (Help, open as the terminal went, had it waiting.)
     t2.key("ctrl+b"); t2.key("shift+u"); t2.wait_for(lambda: OFF in t2.notes(), 5)
