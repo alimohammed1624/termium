@@ -184,6 +184,23 @@ try:
     goto(t, f"{BASE}/?n=away"); t.wait_for(lambda: "Leave this page?" in t.line(2), 8); t.key("enter")
     check("...and \"Leave\" loads the page", t.wait_for(lambda: "n=away" in t.line(2) and "Leave" not in t.line(2), 8) and quiet(t), t.line(2))
 
+    # ---------------------------------------------------- the pointer on a button of the line
+    def shade(col, row=2):
+        with t.lock:
+            return t.screen.buffer[row - 1][col - 1].bg
+    goto(t, f"{BASE}/?n=hover&slow=6")
+    t.wait_for(lambda: (bar(t) or (0, 0))[1] > 10, 8, 0.02)
+    plain = shade(left + 7); t.mouse((left + 6) * t.cell_w + 4, t.cell_h + 8, action="move")
+    lit = t.wait_for(lambda: shade(left + 7) != plain, 2, 0.02) and shade(left + 7)
+    before = bar(t); shades = set()
+    for _ in range(40):
+        shades.add(shade(left + 7)); time.sleep(0.02)
+    after = bar(t)
+    check("a button under the pointer stays lit while the bar moves past", lit and shades == {lit} and before and after and after[1] > before[1], (plain, lit, shades, before, after))
+    t.mouse(80 * t.cell_w, 20 * t.cell_h, action="move")
+    check("...and goes back once it leaves", t.wait_for(lambda: shade(left + 7) == plain, 2, 0.02), (plain, shade(left + 7)))
+    quiet(t)
+
     # ---------------------------------------------------- under a menu and the popup address bar
     goto(t, f"{BASE}/?n=menu&slow=7")
     t.wait_for(lambda: (bar(t) or (0, 0))[1] > 10, 8, 0.02)

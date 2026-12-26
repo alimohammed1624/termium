@@ -1,6 +1,6 @@
 ---
 name: termium
-description: Drive a termium browser session (headless Chromium shown live in a person's terminal) from the shell - open pages, read an accessibility snapshot, click, type, wait, screenshot, eval - or attach Puppeteer, Playwright or chrome-devtools-mcp to it. Use when asked to browse, test or check a web page with termium, or to use a browser while a person watches it in their terminal (tmux, herdr).
+description: Drive a termium browser session (headless Chromium shown live in a person's terminal) from the shell - open pages, read an accessibility snapshot, click, type, wait, screenshot, eval, show an HTML plan or report you wrote - or attach Puppeteer, Playwright or chrome-devtools-mcp to it. Use when asked to browse, test or check a web page with termium, or to use a browser while a person watches it in their terminal (tmux, herdr).
 ---
 
 # termium for agents
@@ -67,6 +67,8 @@ then on (after `--no-wait`, look in `tabs`).
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
 | `wait load\|selector CSS\|text TEXT\|url PART [--gone]` | wait until it's there (or gone) |
 | `dialog accept\|dismiss [TEXT]` | answer an alert/confirm/prompt/"Leave page?" |
+| `picked [--wait]` | the element the person last picked (see below); `--wait`: the next one |
+| `pick` | ask the person to pick an element in their terminal, and wait for it |
 | `chromeless [on\|off\|toggle]` | hide or show termium's bars in the terminal (no argument: say which) |
 
 Options: `--tab N` (`-t N`) for commands that act on a tab, `--json` for
@@ -74,6 +76,71 @@ machine-readable output, `--timeout SEC` (default 30). Exit status: 0 done,
 1 failed (stale id, no such tab, page error, dialog in the way), 2 usage,
 3 no such session, 4 timed out, 5 partly done (a `shot --full` of a page
 over 40 megapixels: the top part saved). Errors go to stderr in one line.
+
+## Showing your own HTML (plans, reports)
+
+Write a plan, a diff summary or a report as HTML and show it to the person
+in a pane beside the one they're on; their focus and keys stay where they
+are:
+
+```sh
+termium ctl -s default show plan.html            # opens a pane beside the focused one
+termium ctl -s default show plan.html            # again: updates that same pane
+generate-report | termium ctl show - --name report   # HTML from stdin
+```
+
+- `show FILE` reuses the pane it opened for that file; `--name NAME` names
+  the pane instead (the default name is the file, `stdin` for `-`), so
+  `show v2.html --name plan` replaces what the `plan` pane showed.
+- A shown file is reloaded whenever it changes: rewrite it and the pane
+  updates (not while the person is typing in it or it shows a dialog; a
+  reload loses whatever they typed into the page). It stops following the
+  file if the pane goes elsewhere: `show` it again. A file the browser
+  would download (a zip, say) isn't shown: exit 1. Relative links, images and stylesheets load next to the file;
+  piped HTML (UTF-8) has no directory of its own, so inline them.
+- Later panes go below the first, so the person's pane keeps its width;
+  once they'd get too short, in a tab behind (the reply says so). Reuse a
+  name rather than piling them up. A zoomed pane is unzoomed to show the
+  new one beside it. `--down` puts the first one below instead of beside;
+  `--new-tab` opens it in a tab behind the person's (`select TAB` shows it).
+- The reply is the pane's tab (`--json`: plus `name` and `reused`); act on
+  it with `--tab N` like any other. Close it with `close TAB`.
+- The person's own session (`default`) is usually the one they're
+  looking at: show there, unless you were asked to use another.
+
+## Elements the person points at: pick, picked
+
+The person can hand you an element: `Ctrl+B g` in their terminal turns on
+pick mode (the element under the mouse is outlined; Esc cancels), and a
+click picks it. That click never reaches the page. Its description goes to
+their clipboard, to paste to you, and to `picked`:
+
+```sh
+termium ctl -s agent picked              # the last pick; --json for every field
+termium ctl -s agent picked --wait       # wait for the next pick (--timeout SEC)
+termium ctl -s agent pick --timeout 120  # turn pick mode on for them, wait for their click
+termium ctl -s agent click 3:142@2       # its id works like a snapshot's
+```
+
+```text
+Picked in termium: button "Sign in" [3:142@2]
+page: https://example.com/login
+selector: #login > button:nth-of-type(2)
+text: Sign in
+html: <button class="primary" type="submit">Sign in</button>
+act on it: termium ctl -s agent click 3:142@2 (or type 3:142@2 TEXT)
+```
+
+The id works with `click`, `type` and `scroll` as a snapshot's does, until
+the page loads a new document (then `picked` adds `stale`: take a
+snapshot). `--json` gives `tab`, `ref`, `url`, `title`, `role`, `name`,
+`tag`, `selector`, `text`, `html` (both trimmed; a field's value is never
+included) and `at`, plus `frame` (the frame's address) for an element in
+an iframe and `shadow` when the selector is inside a shadow root. `pick`
+needs an attached terminal; the person pressing Esc is exit 1, and its
+`--timeout` turns pick mode off again (exit 4). Nothing picked yet is exit 1.
+Elements in a cross-site frame can't be picked (as in a snapshot). While
+the person is picking they count as busy (see Limits).
 
 ## The DevTools endpoint (Puppeteer, Playwright, chrome-devtools-mcp)
 
@@ -131,7 +198,8 @@ The port changes each time the session starts: ask `termium devtools`.
   devicePixelRatio]"` rather than assuming. When a person attaches, pages
   take their pane sizes.
 - The person at the terminal comes first. While they're busy (editing
-  the address, answering a prompt or dialog, reading help, or typing: for
+  the address, answering a prompt or dialog, reading help, picking an
+  element, or typing: for
   a moment after each key), `select` waits, and `open` (navigating),
   `click`, `type`, `key`, `scroll`, `close` and `dialog` wait if they'd
   act on the tab they're on; past `--timeout` that's exit 4 and nothing
@@ -142,7 +210,7 @@ The port changes each time the session starts: ask `termium devtools`.
   Every command takes `--tab N` to act on another tab without showing it.
   `eval` isn't held back: it runs in the page as is, so don't use it to
   act on the person's tab while they're busy.
-- Commands that act (open, select, close, click, type, key, scroll) run
+- Commands that act (open, select, close, click, type, key, scroll, show) run
   one at a time per session, in order: several agents (or parallel calls)
   never interleave their typing. `--timeout` counts from when the session
   gets the command, waiting included; one whose time runs out while it

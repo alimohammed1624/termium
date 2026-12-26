@@ -7,6 +7,12 @@ All notable changes to termium are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `termium ctl show FILE|-` shows an HTML file an agent wrote (a plan, a
+  report), or HTML piped to it, in a pane beside the person's, whose focus
+  stays put. Showing it again with the same `--name` (default: the file)
+  updates that pane instead of opening another, and a shown file reloads
+  whenever it changes. `--down` stacks it below, `--new-tab` opens it in a
+  background tab. Documented in the skill.
 - Ctrl+L opens a popup address bar that is also a command palette: type an
   address or search, or filter every action (each with its shortcut), open
   tabs and pages seen in the session; ↑/↓ and Enter or the mouse run them,
@@ -14,6 +20,10 @@ All notable changes to termium are documented here. The format follows
 - Chromeless mode hides the tab bar, address bar and sidebar, so the page
   fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
   on|off|toggle`. The session keeps it across restarts.
+- Element picker: Ctrl+B g outlines the element under the mouse, and a
+  click copies a description of it for an agent (the click never reaches
+  the page). `termium ctl picked [--wait]` reads the last or next pick,
+  `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 - A loading page shows a thin progress bar along the bottom edge of the

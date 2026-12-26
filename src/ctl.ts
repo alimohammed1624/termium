@@ -4,12 +4,13 @@
 // (The server side is src/agent.ts.)
 
 import { spawn } from "node:child_process";
-import { chmodSync, closeSync, constants, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EXIT, type CtlRequest } from "./agent";
 import { lockHolder } from "./browser";
+import { pickedText } from "./pick";
 import { sessionInfo } from "./client";
 import type { Hello } from "./server";
 import { DEFAULT_SESSION, FrameReader, PROTOCOL, dial, jsonFrame, sessionPaths, sweepErrFiles, validSessionName } from "./session";
@@ -46,8 +47,18 @@ ID is an element id from \`snapshot\`, like 3:142@2):
                                 wait until the page has loaded, or the element / text /
                                 address appears (--gone: disappears)
   dialog accept|dismiss [TEXT]  answer a JavaScript dialog (TEXT for a prompt)
+  picked [--wait]               the element the person last picked (Ctrl+B g, then a click):
+                                its ID, selector, text, HTML and page; --wait: the next one
+  pick                          ask the person to pick one: turns pick mode on in their
+                                terminal and waits for the click (Esc there: exit 1)
   chromeless [on|off|toggle]    hide or show the tab bar, address bar and sidebar in the
                                 terminal (the session keeps it); without an argument, say which
+  show FILE|- [--name NAME] [--new-tab] [--down]
+                                show a local file (an HTML plan or report), or HTML from
+                                stdin (-), in a pane beside the focused one (--down: below
+                                it; --new-tab: in a tab behind). Again with the same NAME
+                                (default: the file), it updates that pane; a file is
+                                reloaded whenever it changes
 
 Options:
   -s, --session NAME   the session (default: "${DEFAULT_SESSION}")
@@ -90,6 +101,7 @@ export function parseCtl(argv: string[]): Parsed {
   let session = DEFAULT_SESSION;
   let json = false;
   let out: string | undefined;
+  let name: string | undefined;
   let timeoutMs: number | undefined;
   const flags = new Set<string>();
   let tab: number | undefined;
@@ -126,6 +138,9 @@ export function parseCtl(argv: string[]): Parsed {
       case "--output":
         out = value();
         break;
+      case "--name":
+        name = value();
+        break;
       case "--timeout": {
         const s = num(value(), "--timeout");
         if (s <= 0) fail("--timeout must be more than 0");
@@ -152,6 +167,8 @@ export function parseCtl(argv: string[]): Parsed {
       case "--middle":
       case "--gone":
       case "--full":
+      case "--down":
+      case "--wait":
         flags.add(a);
         break;
       default:
@@ -171,10 +188,14 @@ export function parseCtl(argv: string[]): Parsed {
     click: ["--double", "--right", "--middle"],
     wait: ["--gone"],
     shot: ["--full"],
+    show: ["--new-tab", "--down"],
+    picked: ["--wait"],
+    pick: ["--wait"], // (it always waits)
   };
   for (const f of flags) if (!allowed[cmd]?.includes(f)) fail(`${f} doesn't apply to ${cmd}`);
   if (xy && cmd !== "click") fail(`--xy only applies to click`);
   if (out && cmd !== "shot") fail(`-o only applies to shot`);
+  if (name !== undefined && cmd !== "show") fail(`--name only applies to show`);
   const maxArgs = (n: number) => {
     if (pos.length > n) fail(`too many arguments for ${cmd}: ${pos.slice(n).join(" ")}`);
   };
@@ -268,6 +289,13 @@ export function parseCtl(argv: string[]): Parsed {
       maxArgs(0);
       break;
     }
+    case "picked":
+      maxArgs(0);
+      req.wait = flags.has("--wait");
+      break;
+    case "pick":
+      maxArgs(0);
+      break;
     case "chromeless": {
       const v = pos.shift();
       if (v !== undefined && !["on", "off", "toggle"].includes(v)) fail(`chromeless on, off or toggle, not "${v}"`);
@@ -283,11 +311,43 @@ export function parseCtl(argv: string[]): Parsed {
       maxArgs(0);
       break;
     }
+    case "show": {
+      const what = pos.shift();
+      if (!what) fail("show needs a FILE, or - for HTML from stdin");
+      maxArgs(0);
+      if (tab !== undefined) fail("--tab doesn't apply to show (it opens its own pane; --name reuses one)");
+      if (flags.has("--new-tab") && flags.has("--down")) fail("--new-tab and --down can't be used together");
+      if (name !== undefined && !name.trim()) fail("--name can't be empty");
+      if (what === "-") req.html = readStdin();
+      else req.path = resolve(what);
+      req.name = name;
+      req.newTab = flags.has("--new-tab");
+      req.down = flags.has("--down");
+      break;
+    }
     default:
       fail(`unknown ctl command "${cmd}" (see termium ctl --help)`);
   }
   req.timeoutMs = timeoutMs;
   return { session, json, out, timeoutMs, req };
+}
+
+/** All of stdin, as text (for `show -`). */
+function readStdin(): string {
+  const chunks: Buffer[] = [];
+  const buf = Buffer.alloc(1 << 16);
+  for (;;) {
+    try {
+      const n = readSync(0, buf);
+      if (!n) return Buffer.concat(chunks).toString("utf8");
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    } catch (e: any) {
+      // A non-blocking stdin with nothing in it yet: more may come.
+      if (e?.code === "EAGAIN") Bun.sleepSync(20);
+      else if (e?.code === "EOF") return Buffer.concat(chunks).toString("utf8");
+      else fail(`can't read stdin: ${e?.message ?? e}`);
+    }
+  }
 }
 
 /** Sends one request to session `name`; exits with a message if that can't be done. */
@@ -387,6 +447,10 @@ export async function runCtl(argv: string[]): Promise<never> {
     console.log(JSON.stringify(r));
     process.exit(0);
   }
+  if (p.req.cmd === "pick" || p.req.cmd === "picked") {
+    console.log(pickedText(r, p.session) + (r.stale ? "\n(stale: the page has changed since; take a snapshot for a fresh id)" : ""));
+    process.exit(0);
+  }
   console.log(human(p.req, r));
   process.exit(0);
 }
@@ -429,6 +493,10 @@ function human(req: CtlRequest, r: any): string {
       return `scrolled to ${r.scrollX},${r.scrollY}`;
     case "wait":
       return `${r.waited}${r.value !== undefined ? ` ${JSON.stringify(r.value)}` : ""}${r.gone ? " gone" : ""} after ${(r.ms / 1000).toFixed(1)}s`;
+    case "show":
+      return `${r.reused ? "updated" : "showing"} tab ${r.id}${r.pane > 1 ? ` (pane ${r.pane})` : ""}: ${r.title || "(untitled)"}  ${r.url}` +
+        (r.noRoom ? "\n(in a tab behind: no room for another pane)" : "") +
+        (r.dialog ? `\nthe page shows a ${r.dialog.type} dialog${r.dialog.type === "beforeunload" ? " (not updated unless that's accepted)" : ""}: ${r.dialog.message}` : "");
     case "dialog":
       return `${r.accepted ? "accepted" : "dismissed"} the ${r.type} dialog: ${r.message}`;
     case "chromeless":
