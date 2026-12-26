@@ -312,6 +312,24 @@ try:
     hit = js(f"[...document.getElementById('shadow-host').shadowRoot.querySelectorAll({json.dumps(q['selector'])})].map((e) => e.textContent).join()")
     check("shadow root: the selector matches only the element", q.get("shadow") is True and hit == "target", (q.get("selector"), hit))
 
+    # What ::before draws stands for its element.
+    pick_on(t); t.click(*center("#icon")); time.sleep(0.8)
+    q = json.loads(ctl("picked", "--json").stdout)
+    check("an icon drawn by ::before picks its element", q.get("selector") == "#icon", q)
+    # A form's fields hide its own properties (name=children, name=labels): its buttons still pick, and say which.
+    pick_on(t); t.click(*center("form button:last-of-type")); time.sleep(0.8)
+    q = json.loads(ctl("picked", "--json").stdout)
+    hit = js(f"[...document.querySelectorAll({json.dumps(q['selector'])})].map((e) => e.textContent).join()")
+    check("a button in a form with fields called children and labels", q.get("text") == "BBB" and hit == "BBB", (q, hit))
+    # The text of something with a field in it is what's shown of it.
+    c = js("(() => { const r = document.createRange(); r.selectNode(document.getElementById('mixed').firstChild); const b = r.getBoundingClientRect(); return [b.x + 5, b.y + b.height / 2]; })()")
+    pick_on(t); t.click(*at(int(c[0]), int(c[1]))); time.sleep(0.8)
+    r = ctl("picked", "--json")
+    check("hidden text and field contents stay out of a container's text", json.loads(r.stdout).get("text") == "shown words" and "mixed-secret" not in r.stdout, r.stdout)
+    pick_on(t); t.click(*center("#self")); time.sleep(0.8)
+    r = ctl("picked", "--json")
+    check("a field labelled by itself: no name", json.loads(r.stdout).get("selector") == "#self" and "self-secret" not in r.stdout, r.stdout)
+
     # 15i. A question that comes up ends pick mode, and gets the keys; the agent is told.
     w = ctl_bg("pick", "--timeout", "20")
     t.wait_text("PICK", 10)
@@ -327,6 +345,13 @@ try:
     check("ctl pick started", t.wait_text("PICK", 10))
     os.killpg(w.pid, 9); w.communicate()
     check("ctl pick killed: pick mode ends", t.wait_for(lambda: "PICK" not in t.text(), 5), t.text()[:300])
+
+    # ...nor asks the person after all, if it was still waiting for them.
+    t.key("ctrl+l"); time.sleep(0.3)
+    w = ctl_bg("pick", "--timeout", "30"); time.sleep(1.0)
+    os.killpg(w.pid, 9); w.communicate(); time.sleep(0.3)
+    t.key("escape"); time.sleep(2.5)
+    check("ctl pick killed while the person was busy: they aren't asked", "PICK" not in t.text() and "pick an element" not in t.text(), t.text()[:300])
 
     # 15k. In a narrow terminal the address line keeps to its row.
     t.resize(80, 24); time.sleep(1.0)
@@ -350,6 +375,15 @@ try:
     check("picked after a new document: stale", q.get("stale") is True, q)
     r = ctl("click", ref)
     check("stale picked id refused", r.returncode == 1 and "stale" in r.stderr, r.stderr)
+
+    # 16b. The page changes as the click is read: the agent is told that, not that the person cancelled.
+    w = ctl_bg("pick", "--timeout", "20")
+    t.wait_text("PICK", 10)
+    ctl("eval", "setTimeout(() => { location.reload(); const end = Date.now() + 800; while (Date.now() < end); }, 200); 1")
+    time.sleep(0.4); t.click(*at(260, 85))
+    out, err = w.communicate(timeout=30)
+    check("a page that changes under the click: said so, or picked anew", ("page changed" in err or "nothing to pick" in err) if w.returncode else "Big button" in out, (w.returncode, out, err))
+    t.wait_idle(0.8, 10)
 
     # 17. A divider held before pick mode: its release ends the drag.
     t.key("ctrl+b"); t.key("v"); time.sleep(1.5); t.key("escape"); time.sleep(1.0)

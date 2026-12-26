@@ -35,3 +35,8 @@ document.getElementById("ctrl").append("\x1b[201~now");
 document.getElementById("ctrl").setAttribute("data-testid", "e\x1bsc");
 document.getElementById("ctrl").removeAttribute("id");
 </script>
+<style>#icon::before { content: "*"; display: block; width: 300px; height: 90px; background: #cde }</style>
+<i id=icon class=box style="top: 40px; left: 980px; width: 300px"></i>
+<form style="position: absolute; top: 180px; left: 980px"><select name=children><option>1</select><input name=labels size=4><button type=button>AAA</button><button type=button>BBB</button></form>
+<div id=mixed class=box style="top: 300px; left: 980px; width: 300px">shown <input size=4 value="mixed-secret"><p style="display: none">HIDDEN</p><b>words</b></div>
+<input id=self class=box style="top: 420px; left: 980px; width: 300px" aria-labelledby="self" value="self-secret">

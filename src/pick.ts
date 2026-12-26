@@ -38,12 +38,23 @@ const HIGHLIGHT = {
   marginColor: { r: 246, g: 178, b: 107, a: 0.4 },
 };
 
-/** Run on the element (a text node gives its parent): what describes it, never a field's typed value. */
+/** Run on the element: what describes it, never a field's typed value. */
 const DESCRIBE = `function () {
-  const el = this.nodeType === 1 ? this : this.parentElement;
-  if (!el) return null;
+  const el = this;
+  // A form's fields hide its own properties of the same name (<input name=children>):
+  // everything is read through the DOM's own getters and methods.
+  const own = (proto, name) => {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    return d.get ? (n) => d.get.call(n) : (n, ...args) => d.value.apply(n, args);
+  };
+  const N = (name) => own(Node.prototype, name), E = (name) => own(Element.prototype, name);
+  const H = (name) => { const f = own(HTMLElement.prototype, name); return (n) => (n instanceof HTMLElement ? f(n) : undefined); };
+  const up = N("parentElement"), childNodes = N("childNodes"), content = N("textContent"), clone = N("cloneNode"), rootOf = N("getRootNode"), docOf = N("ownerDocument");
+  const idOf = E("id"), tagOf = E("localName"), attr = E("getAttribute"), is = E("matches"), closest = E("closest"), all = E("querySelectorAll"),
+    kids = E("children"), shadowOf = E("shadowRoot"), empty = E("replaceChildren"), outer = E("outerHTML");
+  const editableIn = H("isContentEditable"), shown = H("innerText");
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-  const root = el.getRootNode();
+  const root = rootOf(el);
   // Unique, and that one is the element itself.
   const unique = (sel, e) => { try { const all = root.querySelectorAll(sel); return all.length === 1 && all[0] === e; } catch { return false; } };
   const hex = (c) => "\\\\" + c.charCodeAt(0).toString(16) + " ";
@@ -51,32 +62,31 @@ const DESCRIBE = `function () {
   // A CSS string (not JSON: "\\n" means "n" in CSS).
   const str = (v) => '"' + v.replace(/[\\\\"]/g, "\\\\$&").replace(/[\\x00-\\x1f\\x7f-\\x9f]/g, hex) + '"';
   const part = (e) => {
-    const tag = esc(e.localName);
-    if (e.id && unique("#" + esc(e.id), e)) return { sel: "#" + esc(e.id), done: true };
+    const tag = esc(tagOf(e));
+    if (idOf(e) && unique("#" + esc(idOf(e)), e)) return { sel: "#" + esc(idOf(e)), done: true };
     for (const a of ["data-testid", "data-test", "data-qa", "name", "aria-label"]) {
-      const v = e.getAttribute(a);
+      const v = attr(e, a);
       if (v && v.length < 80) {
         const s = tag + "[" + a + "=" + str(v) + "]";
         if (unique(s, e)) return { sel: s, done: true };
       }
     }
     let s = tag;
-    const p = e.parentNode;
-    if (p && p.children) {
-      const same = [...p.children].filter((c) => c.localName === e.localName);
-      if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(e) + 1) + ")";
-    }
+    const p = up(e);
+    const beside = p ? kids(p) : root.nodeType === 11 ? root.children : [];
+    const same = [...beside].filter((c) => tagOf(c) === tagOf(e));
+    if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(e) + 1) + ")";
     return { sel: s, done: false };
   };
   const parts = [];
-  for (let e = el; e && e.nodeType === 1; e = e.parentElement) {
+  for (let e = el; e; e = up(e)) {
     const p = part(e);
     parts.unshift(p.sel);
     if (p.done || unique(parts.join(" > "), el)) break;
     // At the top of a shadow root (no element above): said so, or it could match elements deeper in it too.
-    if (!e.parentElement && root !== el.ownerDocument) parts[0] += ":not(* > *)";
+    if (!up(e) && root !== docOf(el)) parts[0] += ":not(* > *)";
   }
-  const doc = el.ownerDocument;
+  const doc = docOf(el);
   // Nothing typed into a field (its value, an editable's content) ever leaves
   // the page: not in the HTML (inputs lose their value, textareas and
   // editables their content, also inside the element), nor in the text.
@@ -84,32 +94,41 @@ const DESCRIBE = `function () {
   // Inside an editable (also a contenteditable=false part of one, a rich-text
   // widget), all of it may have been typed: only the tag, no text, no name.
   const EDITABLE = "[contenteditable]:not([contenteditable=false])";
-  const inEditable = el.isContentEditable || !!(el.parentElement && el.parentElement.closest(EDITABLE));
-  const clean = el.cloneNode(!inEditable);
-  for (const f of [clean, ...clean.querySelectorAll(FIELDS)]) {
-    if (!f.matches || !f.matches(FIELDS)) continue;
-    if (f.localName === "input") f.removeAttribute("value");
-    else f.replaceChildren();
+  const inEditable = editableIn(el) || !!(up(el) && closest(up(el), EDITABLE));
+  const clean = clone(el, !inEditable);
+  for (const f of [clean, ...all(clean, FIELDS)]) {
+    if (!is(f, FIELDS)) continue;
+    if (tagOf(f) === "input") f.removeAttribute("value");
+    else empty(f);
   }
-  const html = clean.outerHTML;
+  const html = outer(clean);
+  // What's shown of an element with fields in it, without theirs.
+  const read = (n) => {
+    if (n.nodeType === 3) return n.data;
+    if (!(n instanceof Element)) return "";
+    if (is(n, FIELDS + ", select, script, style, template, noscript, br")) return " ";
+    const css = getComputedStyle(n);
+    if (css.display === "none") return "";
+    const text = [...childNodes(n)].map((c) => (c.nodeType === 3 && css.visibility !== "visible" ? "" : read(c))).join("");
+    return css.display === "inline" || css.display === "contents" ? text : " " + text + " ";
+  };
   let text = "";
-  if (inEditable || ["input", "textarea", "select"].includes(el.localName)) text = "";
-  else if (el.querySelector(FIELDS)) {
-    for (const s of clean.querySelectorAll("script, style, template, noscript")) s.remove();
-    text = clean.textContent ?? "";
-  } else text = el.innerText ?? el.textContent ?? "";
+  if (inEditable || ["input", "textarea", "select"].includes(tagOf(el))) text = "";
+  else if (all(el, FIELDS).length) text = read(el);
+  else text = shown(el) ?? content(el) ?? "";
   text = String(text).replace(/\\s+/g, " ").trim();
   // Its accessible name may be made of field contents (its own, as inside an
-  // editable, or of what it's labelled by): then it's left out.
+  // editable, or of what it's labelled by, itself included): then it's left out.
   // (In open shadow roots too; for closed ones, see fieldInside.)
-  const inside = (n) => [...n.querySelectorAll("*")].some((f) => (f !== el && f.matches(FIELDS)) || (f.shadowRoot && inside(f.shadowRoot)));
-  const hasField = (n) => !!n && (n !== el || !el.matches(FIELDS)) &&
-    (n.isContentEditable || n.matches(FIELDS) || inside(n) || (!!n.shadowRoot && inside(n.shadowRoot)));
-  const by = (el.getAttribute("aria-labelledby") || "").split(/\\s+/).filter(Boolean).map((id) => (root.getElementById ? root.getElementById(id) : doc.getElementById(id)));
-  const nameSafe = !inEditable && ![el, ...by, ...(el.labels || [])].some(hasField);
+  const inside = (list) => [...list].some((f) => (f !== el && is(f, FIELDS)) || (shadowOf(f) && inside(shadowOf(f).querySelectorAll("*"))));
+  const hasField = (n) => !!editableIn(n) || is(n, FIELDS) || inside(all(n, "*")) || (!!shadowOf(n) && inside(shadowOf(n).querySelectorAll("*")));
+  const by = (attr(el, "aria-labelledby") || "").split(/\\s+/).filter(Boolean).map((id) => (root.getElementById ? root.getElementById(id) : doc.getElementById(id)));
+  // (A form has no labels, though a field of it may be called that.)
+  const labels = tagOf(el) === "form" ? [] : [...(el.labels || [])];
+  const nameSafe = !inEditable && (is(el, FIELDS) || !hasField(el)) && ![...by, ...labels].some((n) => n && hasField(n));
   return {
     nameSafe,
-    tag: el.localName,
+    tag: tagOf(el),
     selector: parts.join(" > "),
     frame: doc.defaultView && doc.defaultView !== doc.defaultView.top ? String(doc.location.href) : undefined,
     shadow: root !== doc || undefined,
@@ -136,6 +155,8 @@ export function fieldInside(node: any): boolean {
 export class Picker {
   private enabled = new Map<string, Promise<boolean>>();
   private busy = false;
+  /** Bumped with every position outlined, and when picking stops: an outline that comes late isn't drawn. */
+  private turn = 0;
   /** The latest pointer position to outline at (sid null: outline nothing). */
   private next: { sid: string | null; x: number; y: number } | null = null;
 
@@ -179,10 +200,17 @@ export class Picker {
           for (const other of this.enabled.keys()) {
             if (other !== sid) this.cdp.send("Overlay.hideHighlight", {}, other).catch(() => {});
           }
-          if (!sid || !(await this.enable(sid))) continue;
-          const node = await this.nodeAt(sid, x, y);
-          if (node) await this.cdp.send("Overlay.highlightNode", { highlightConfig: HIGHLIGHT, backendNodeId: node }, sid).catch(() => {});
-          else await this.cdp.send("Overlay.hideHighlight", {}, sid).catch(() => {});
+          const turn = ++this.turn;
+          if (!sid) continue;
+          const outline = async () => {
+            if (!(await this.enable(sid))) return;
+            const node = await this.nodeAt(sid, x, y);
+            if (turn !== this.turn) return;
+            if (node) await this.cdp.send("Overlay.highlightNode", { highlightConfig: HIGHLIGHT, backendNodeId: node }, sid).catch(() => {});
+            else await this.cdp.send("Overlay.hideHighlight", {}, sid).catch(() => {});
+          };
+          // (A page that doesn't answer, held by its dialog say, mustn't take the outline from the others.)
+          await Promise.race([outline(), Bun.sleep(1000)]);
         }
       } finally {
         this.busy = false;
@@ -204,10 +232,10 @@ export class Picker {
     const group = "termium-pick";
     try {
       const { object } = await this.cdp.send("DOM.resolveNode", { backendNodeId: hit, objectGroup: group }, sid);
-      // (A text node stands for its element.)
+      // (A text node stands for its element, and what ::before or ::after draws for the one it's on.)
       const el = await this.cdp.send(
         "Runtime.callFunctionOn",
-        { objectId: object.objectId, functionDeclaration: "function () { return this.nodeType === 1 ? this : this.parentElement; }", objectGroup: group },
+        { objectId: object.objectId, functionDeclaration: "function () { return this instanceof Element ? this : this instanceof Node ? this.parentElement : this.element ?? null; }", objectGroup: group },
         sid,
       );
       const elId = el?.result?.objectId;
@@ -236,6 +264,7 @@ export class Picker {
   /** Takes the outline down and turns DOM and Overlay off again, on every page picked from. */
   stop(): void {
     this.next = null;
+    this.turn++;
     for (const [sid, on] of this.enabled) {
       void on.then((ok) => {
         if (!ok) return;

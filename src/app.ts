@@ -46,7 +46,7 @@ import {
   transmitVirtual,
 } from "./terminal";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
-import { Picker, pickedLine, pickedText, type Picked } from "./pick";
+import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
@@ -5985,7 +5985,7 @@ export class App {
   }
 
   /** Why pick mode last ended without a pick (for the agent that asked). */
-  pickEnded: "person" | "question" | "detached" = "person";
+  pickEnded: "person" | "question" | "detached" | "nothing" | "changed" = "person";
 
   /** Turns pick mode off, unanswered. */
   cancelPick(say: boolean, why: App["pickEnded"] = "person"): void {
@@ -6010,7 +6010,7 @@ export class App {
     const pos = g && this.pageXY(g.item, px, py);
     if (ev.action === "move") {
       this.chromeHover(0, 0); // (split arrows and dividers don't answer meanwhile)
-      if (g && pos) this.picker.hover(g.item.sessionId, pos.x, pos.y);
+      if (g && pos && !g.item.dialog) this.picker.hover(g.item.sessionId, pos.x, pos.y);
       else this.picker.hover(null);
       return;
     }
@@ -6047,6 +6047,7 @@ export class App {
     this.picker.stop();
     this.setMode("normal");
     if (!found || !this.pages.has(page.sessionId) || (page.docGen ?? 0) !== gen) {
+      this.pickEnded = found ? "changed" : "nothing";
       this.showToast(found ? `The page changed; pick again (${this.leaderLabel()} g)` : "Nothing to pick there", 3000);
       return;
     }
@@ -6058,7 +6059,7 @@ export class App {
       tab: page.num,
       ref: `${page.num}:${found.node}@${gen}`,
       url: page.url,
-      title: page.title,
+      title: plain(page.title),
       role: found.role,
       name: found.name,
       tag: String(info.tag ?? ""),

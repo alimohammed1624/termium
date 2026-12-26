@@ -452,7 +452,7 @@ class Agent {
   /** Waits for the next pick (after `seq`), whenever it's made. */
   private async waitPick(seq: number): Promise<unknown> {
     while (this.app.pickSeq === seq) {
-      if (Date.now() >= this.deadline - 100) throw new CtlError("timed out waiting for a pick", EXIT.timeout);
+      if (this.ctx.gone?.() || Date.now() >= this.deadline - 100) throw new CtlError("timed out waiting for a pick", EXIT.timeout);
       await Bun.sleep(50);
     }
     return this.lastPick();
@@ -463,6 +463,7 @@ class Agent {
     if (!this.app.attached) throw new CtlError("no terminal is attached to this session: nobody to pick an element");
     // While the person is busy, wait; but pick mode they turn on meanwhile is joined.
     while (!this.app.picking() && this.app.humanBusy()) {
+      if (this.ctx.gone?.()) throw new CtlError("the agent hung up; pick mode not turned on");
       if (Date.now() >= this.deadline - 100) {
         throw new CtlError("the person at the terminal is busy (typing, or editing the address, a prompt or help); pick mode not turned on. Try again", EXIT.timeout);
       }
@@ -484,6 +485,8 @@ class Agent {
           throw new CtlError(
             this.app.pickEnded === "question" ? "pick mode ended: something in the person's terminal needs an answer first (a page's dialog, a file, a question of termium's). Try again after that" :
             this.app.pickEnded === "detached" ? "pick mode ended: the terminal detached" :
+            this.app.pickEnded === "nothing" ? "the person clicked, but there was nothing to pick there. Try again" :
+            this.app.pickEnded === "changed" ? "the page changed as the person clicked. Try again" :
             "the person cancelled the pick (Esc, or a click outside the page)",
           );
         }
