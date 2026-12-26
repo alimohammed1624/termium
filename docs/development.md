@@ -24,6 +24,7 @@ python3 tests/lifecycle.py               # second instances, kill -9 recovery, b
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
+python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks, drags, dialogs
 python3 tests/find.py                    # find in page and its marks on the scrollbar
 python3 tests/update.py                  # update check and self-update, with a fake GitHub

@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><title>menu test</title></head>
+<body style="margin:0; font:16px sans-serif">
+<a id="link" href="/page.html?step=2" style="position:absolute; left:20px; top:20px">a link</a>
+<div id="own" style="position:absolute; left:20px; top:80px; width:200px; height:80px; background:#ddd"
+     oncontextmenu="event.preventDefault(); window.own = (window.own || 0) + 1">has its own menu</div>
+<button id="ask" style="position:absolute; left:20px; top:200px" onclick="window.answer = confirm('Really?')">ask</button>
+<button id="name" style="position:absolute; left:100px; top:200px" onclick="window.answer = prompt('What is your name please?', 'bob')">name</button>
+<input id="pw" type="password" value="secret" style="position:absolute; left:300px; top:260px; width:120px">
+<button id="soon" style="position:absolute; left:180px; top:200px" onclick="alert('Hi')">alert</button>
+<input id="file" type="file" style="position:absolute; left:20px; top:260px" oncancel="window.cancelled = true">
+<svg style="position:absolute; left:300px; top:20px" width="60" height="40"><a href="/page.html?svg=1"><rect width="60" height="40" fill="#fc8"/></a></svg>
+<iframe id="frame" srcdoc="<body style='margin:0;height:200px;background:#cef'>inside a frame</body>" style="position:absolute; left:400px; top:20px; width:300px; height:200px; border:0"></iframe>
+<script>window.answer = null; window.own = 0;</script>
+</body></html>
