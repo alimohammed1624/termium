@@ -38,6 +38,7 @@ import {
 } from "./terminal";
 import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
+import { HIDE_PAGE_SCROLLBAR, barCells, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -127,6 +128,14 @@ export interface Page {
   foreignTries?: number;
   loadingTries?: number;
   foreignPolls?: number;
+  /** How far it's scrolled, for its scrollbar (see trackScroll). */
+  scroll?: ScrollMetrics;
+  /** Document positions (CSS px from the top) marked in its scrollbar. */
+  scrollMarks?: number[];
+  /** A scroll query is running ("again": run another after it). */
+  scrollQuery?: "busy" | "again";
+  /** What its scrollbar shows now, to skip redrawing the same. */
+  barDrawn?: string;
 }
 
 /** A page as `termium ctl tabs` lists it. */
@@ -394,6 +403,8 @@ export class App {
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
   private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
+  private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
   private chromeQueued = false;
   private started = false;
@@ -832,6 +843,9 @@ export class App {
       this.ua ? this.cdp.send("Emulation.setUserAgentOverride", this.ua, sid) : null,
       this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SELECT_POPUP, worldName: "termium", runImmediately: true }, sid),
       this.themeDocument(sid),
+      // termium draws the page's scrollbar itself (TERMIUM_NATIVE_SCROLLBAR=1 keeps the browser's too).
+      process.env.TERMIUM_NATIVE_SCROLLBAR === "1" ? null :
+        this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: HIDE_PAGE_SCROLLBAR, worldName: "termium", runImmediately: true }, sid),
       this.cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }, sid),
       // Cross-site iframes and dedicated workers are separate targets.
       this.cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid),
@@ -1192,6 +1206,12 @@ export class App {
       return;
     }
     page.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt ?? "", sessionId: sid };
+    // A dialog ends a drag of its page's scrollbar, and drops the scroll it
+    // had waiting (it would only run once the dialog is answered).
+    if (this.barDrag?.page === page) {
+      this.barDrag = null;
+      this.pendingMoves.delete(page);
+    }
     const loc = this.locate(page);
     // A page termium is closing asks "leave?": show it. Otherwise a dialog in
     // a page you're not looking at waits (marked "!") instead of grabbing focus.
@@ -1609,6 +1629,7 @@ export class App {
     }
     this.releaseMouse();
     this.drag = null;
+    this.barDrag = null;
     this.hoverPage = null;
     this.pageKeysDown.clear();
     this.syntheticDown.clear();
@@ -1685,7 +1706,7 @@ export class App {
     if (tab && this.attached) {
       const multi = leaves(tab.root).length > 1;
       const root = tab.zoomed ? leaf(tab.focused) : tab.root;
-      const { panes, seps } = computeLayout(root, this.paneArea(), multi);
+      const { panes, seps } = computeLayout(root, this.paneArea(), multi, true);
       for (const p of panes) {
         this.geom.set(p.item, p);
         if (p.content.cols > 0 && p.content.rows > 0) visible.add(p.item);
@@ -2082,6 +2103,9 @@ export class App {
   private onFrame(p: any, sid: string | undefined): void {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page) return;
+    // Any frame may mean it scrolled, even one that isn't painted (at HiDPI,
+    // one with the same picture as the last).
+    if (this.geom.get(page)?.bar) this.trackScroll(page);
     const m = p.metadata;
     // Just after a resize or a restarted screencast (until a frame of the new
     // shape comes, for 2 s at most), a frame of the viewport as it was can
@@ -2517,11 +2541,66 @@ export class App {
       const text = ` ${flag}${title}${title && host ? " — " : ""}${host}`;
       s += at(g.header.row, g.header.col) + style + clip(text, g.header.cols, ink, on, true) + RESET;
     }
+    for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
     for (const sep of this.seps) {
       if (sep.split.dir !== "h") continue;
       for (let r = 0; r < sep.rect.rows; r++) {
         s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.line) + "│";
       }
+    }
+    return s + RESET;
+  }
+
+  /**
+   * Reads how far the page is scrolled and redraws its scrollbar if that
+   * changed. Runs as frames are painted (scrolling repaints the page), at
+   * most one query at a time per page.
+   */
+  private trackScroll(page: Page): void {
+    if (page.scrollQuery) {
+      page.scrollQuery = "again";
+      return;
+    }
+    page.scrollQuery = "busy";
+    const sid = page.sessionId;
+    // A busy page answers late: its answer still counts, but the next query doesn't wait for it.
+    const answer = this.cdp.send("Page.getLayoutMetrics", {}, sid)
+      .then((m: any) => {
+        const v = m?.cssLayoutViewport;
+        const total = m?.cssContentSize?.height;
+        if (!v || typeof total !== "number") return;
+        page.scroll = { y: v.pageY, view: v.clientHeight, total };
+        this.redrawScrollbar(page);
+      })
+      .catch(() => {});
+    void Promise.race([answer, Bun.sleep(1000)])
+      .finally(() => {
+        const again = page.scrollQuery === "again";
+        page.scrollQuery = undefined;
+        if (again && this.pages.has(sid) && this.geom.get(page)?.bar) this.trackScroll(page);
+      });
+  }
+
+  /** Draws the page's scrollbar now, unless it already shows the same. */
+  private redrawScrollbar(page: Page): void {
+    const bar = this.geom.get(page)?.bar;
+    if (!bar || !this.started || !this.attached || this.closingAll || this.covered()) return;
+    const s = this.scrollbarSeq(page, bar, false);
+    if (s) out(this.sync(s + this.cursorSeq()));
+  }
+
+  /** The page's scrollbar (an empty column when it doesn't scroll); "" if unchanged and not `always`. */
+  private scrollbarSeq(page: Page, bar: Rect, always = true): string {
+    const cells = barCells(page.scroll, bar.rows, page.scrollMarks);
+    const dragged = this.barDrag?.page === page;
+    const key = `${bar.row},${bar.col},${bar.rows}:${dragged}:${cells?.map((c) => c.ch + c.fg + c.bg).join() ?? ""}`;
+    if (!always && key === page.barDrawn) return "";
+    page.barDrawn = key;
+    const colour = { thumb: dragged ? C.muted : C.dim, track: C.backdrop, mark: C.yellow };
+    let s = "";
+    for (let r = 0; r < bar.rows; r++) {
+      const c = cells?.[r];
+      s += at(bar.row + r, bar.col) + (c ? bg(colour[c.bg]) + fg(colour[c.fg]) + c.ch : bg(C.backdrop) + " ");
     }
     return s + RESET;
   }
@@ -3750,6 +3829,17 @@ export class App {
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
 
+    // A thumb drag ends when the button is let go, wherever (a move without
+    // it held means the release went elsewhere).
+    if (this.barDrag) {
+      const p = this.barDrag.page;
+      const inert = this.covered() || !!p.dialog || p === this.panelPage;
+      if (ev.action === "move" && ev.button === 0 && !inert) return this.dragBar(py);
+      // Other buttons' presses and releases go where they always do.
+      if (ev.action === "move" || (ev.action !== "wheel" && ev.button === 0)) this.endBarDrag();
+      if (ev.action === "release" && ev.button === 0) return;
+    }
+
     if (this.mode === "help") {
       if (ev.action === "press") {
         this.mode = "normal";
@@ -3786,7 +3876,8 @@ export class App {
 
     if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
 
-    const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
+    const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
+    const g = barPane ?? [...this.geom.values()].find((p) => inRect(p.content, col, row));
     if (!g) return;
     if (ev.action === "press") {
       if (this.prompt?.kind === "url" || this.prompt?.kind === "rename") {
@@ -3795,6 +3886,16 @@ export class App {
       }
       if (this.mode !== "normal") this.setMode("normal");
       this.focusPage(g.item);
+    }
+    if (barPane) {
+      const page = g.item;
+      // Inert while a dialog is up (a scroll would wait for it, then jump).
+      if (page.dialog || page === this.panelPage) return;
+      // The wheel scrolls the document (whatever is under the page's right edge).
+      if (ev.action === "wheel" && (ev.wheel === "up" || ev.wheel === "down")) {
+        this.scrollPage(page, scrollScript("by", ev.wheel === "up" ? -60 : 60));
+      } else if (ev.action === "press" && ev.button === 0) this.pressBar(page, barPane.bar!, py);
+      return;
     }
     this.pageMouse(g.item, ev, px, py);
   }
@@ -3880,6 +3981,58 @@ export class App {
     if (same) d.sep = same;
   }
 
+  /** A click on a scrollbar: above or below the thumb scrolls a page, on it starts a drag. */
+  private pressBar(page: Page, bar: Rect, py: number): void {
+    const m = page.scroll;
+    const t = thumb(m, bar.rows);
+    if (!m || !t) return;
+    const e = ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8;
+    if (e < t.top) this.scrollPage(page, scrollScript("pages", -1));
+    else if (e >= t.top + t.len) this.scrollPage(page, scrollScript("pages", 1));
+    else {
+      this.barDrag = { page, grab: e - topFor(m, bar.rows) };
+      this.redrawScrollbar(page);
+    }
+  }
+
+  private endBarDrag(): void {
+    const page = this.barDrag!.page;
+    this.barDrag = null;
+    this.flushMove(page); // where it was let go, before other input replaces it
+    this.redrawScrollbar(page);
+    this.trackScroll(page);
+  }
+
+  private dragBar(py: number): void {
+    const d = this.barDrag!;
+    const { page, grab } = d;
+    const bar = this.geom.get(page)?.bar;
+    const m = page.scroll;
+    if (!bar || !m) return;
+    const y = offsetFor(m, bar.rows, ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8 - grab);
+    if (y === (d.sent ?? Math.round(m.y))) return;
+    d.sent = y;
+    // The thumb moves when the page has (see trackScroll): a page that
+    // locked scrolling keeps it where it is.
+    // Only the latest position matters: coalesced like pointer motion.
+    const expression = scrollScript("to", y);
+    this.queueMove(page, () => this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {}));
+  }
+
+  /** Runs a relative scroll (scrollScript) in the page; each one counts, so none is coalesced. */
+  private scrollPage(page: Page, expression: string): void {
+    // A drag position still waiting goes first: it came first.
+    this.flushMove(page);
+    this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {});
+  }
+
+  /** Sends the page's waiting motion (see queueMove) now. */
+  private flushMove(page: Page): void {
+    const waiting = this.pendingMoves.get(page);
+    this.pendingMoves.delete(page);
+    if (waiting && this.pages.has(page.sessionId)) void waiting();
+  }
+
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
     const g = this.geom.get(page);
     if (!g || !page.css) return;
@@ -3918,8 +4071,9 @@ export class App {
     if (name === "none" || !name) return;
     // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
     if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
-    // A press or release supersedes motion still waiting to be sent.
-    this.pendingMoves.delete(page);
+    // A press or release supersedes motion still waiting to be sent (but not where its scrollbar was dragged).
+    if (this.barDrag?.page === page) this.flushMove(page);
+    else this.pendingMoves.delete(page);
     if (ev.action === "press") {
       const now = Date.now();
       if (ev.button === 1 || (ev.button === 0 && ev.mods.ctrl)) {
