@@ -47,6 +47,7 @@ import {
 } from "./terminal";
 import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
+import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
@@ -219,7 +220,7 @@ type Prompt =
 // text in `selFor`; `first` the first row shown.
 type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; picked: string | null; selFor: string | null; first: number };
 
-type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update";
+type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update" | "pick";
 
 /**
  * The update box: the offer (update now, later, skip), the update's
@@ -262,6 +263,8 @@ export interface AppOptions {
   /** The version this session runs. */
   version: string;
   update?: UpdateHooks;
+  /** The session's name (for the `termium ctl -s NAME` a picked element's description gives). */
+  session?: string;
 }
 
 // ---------------------------------------------------------------- style
@@ -390,6 +393,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
   ["b", "toggle sidebar"],
+  ["g", "pick an element for an agent (Esc cancels)"],
   ["f", "find in page"],
   ["F", "chromeless (hide tab & address bars)"],
   [leader, `send ${leader} to the page`],
@@ -1824,6 +1828,8 @@ export class App {
   private resetInput(): void {
     this.hover.reset();
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
+    if (this.mode === "pick") this.cancelPick(false, "detached");
+    this.pickRelease = null;
     // Where that terminal's pointer was means nothing in the next one.
     this.pointer = null;
     this.toastPressed = false;
@@ -1975,7 +1981,7 @@ export class App {
     // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
     const spaces = this.mode === "spaces" && this.mainCol() === 1;
     // (A crashed page's picture looks alive: the line, with its ✖, stays.)
-    return this.saidShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
+    return this.saidShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || this.mode === "pick" || spaces || !!this.focused?.crashed;
   }
 
   private saidShows(): boolean {
@@ -1985,7 +1991,7 @@ export class App {
   /** The chromeless line shows only for something said: it came by itself, so it has nothing to click (see chromeClick). */
   private stripIsSaid(): boolean {
     const p = this.prompt;
-    return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && !this.focused?.crashed;
+    return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && this.mode !== "pick" && !this.focused?.crashed;
   }
 
   /** Chromeless: what's said, with the whole top row to itself. */
@@ -2702,13 +2708,15 @@ export class App {
   private paletteShown = false;
   /** Mouse buttons pressed on the popup address bar (or just after it closed) and still down: their moves and releases go nowhere. */
   private paletteHeld = new Set<number>();
-  /** The last click that ran a row of it, or of a menu, or answered a prompt. */
+  /** The last click that ran a row of it, or of a menu, answered a prompt, or picked an element. */
   private rowClick = { time: 0, col: 0, row: 0 };
 
   private drawChrome(): void {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    // Nor does pick mode keep the keys from a question.
+    if (this.mode === "pick" && this.prompt) this.cancelPick(false, "question");
     // A question that comes up under a menu (a dialog, "Quit anyway?") is what to answer now: the menu goes.
     if (this.menu && this.prompt && this.prompt !== this.menuPrompt) {
       this.menu = null;
@@ -2999,6 +3007,7 @@ export class App {
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
       case "update": return " UPDATE ";
+      case "pick": return this.cols - this.mainCol() < 70 ? " PICK " : " PICK · Esc cancels ";
       default: return "";
     }
   }
@@ -3660,6 +3669,7 @@ export class App {
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
       { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
+      { label: "Pick an element for an agent", keys: `${L} g`, keywords: "element picker select inspect copy", run: b("g") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
         label: "Copy page address", keys: "", keywords: "url link clipboard",
@@ -4435,6 +4445,11 @@ export class App {
     }
     if (this.mode === "resize") return this.resizeKey(combo);
     if (this.mode === "spaces") return this.spacesKey(combo);
+    if (this.mode === "pick") {
+      // Only Esc (and Ctrl+Q, above): keys never reach the page while picking.
+      if (combo === "escape") this.cancelPick(true);
+      return;
+    }
     if (combo === this.leader) {
       this.mode = "prefix";
       this.queueChrome();
@@ -4537,6 +4552,7 @@ export class App {
     }
     switch (combo) {
       case "c": return this.newTab();
+      case "g": return void this.startPick();
       case "n": return this.selectTab((space?.active ?? 0) + 1, true);
       case "p": return this.selectTab((space?.active ?? 0) - 1, true);
       case "shift+x": if (tab) this.closeTab(tab); return;
@@ -5239,9 +5255,10 @@ export class App {
       if (this.barDrag) this.endBarDrag();
     }
 
-    // Chrome under the pointer lights up, except while a button drags something (a page, a divider, a scrollbar, a tab).
+    // Chrome under the pointer lights up, except while a button drags something (a page, a divider, a scrollbar, a tab),
+    // and in pick mode, where a click there only cancels.
     if (ev.action === "move") {
-      if (this.drag || this.barDrag || this.mouseCapture || (ev.button !== 3 && (this.reorder || this.paletteHeld.size))) this.hover.leave();
+      if (this.mode === "pick" || this.drag || this.barDrag || this.mouseCapture || (ev.button !== 3 && (this.reorder || this.paletteHeld.size))) this.hover.leave();
       else this.hover.move(col, row);
     }
 
@@ -5316,6 +5333,11 @@ export class App {
       return;
     }
 
+    // The release of the click that picked an element (or cancelled picking): the page never saw its press.
+    if (this.pickRelease === ev.button && (ev.action === "press" || ev.action === "release")) {
+      this.pickRelease = null; // (pressed again: that release got lost)
+      if (ev.action === "release") return;
+    }
     if (this.menu) return this.menuMouse(ev, col, row);
 
     if (this.reorder) {
@@ -5325,6 +5347,18 @@ export class App {
       this.queueChrome();
       if (ev.action === "release") return this.hover.move(col, row);
     }
+
+    // (A button held since before pick mode, on a page or a divider: its release still goes there.)
+    const heldRelease = ev.action === "release" && (this.drag || (this.mouseCapture && this.mouseButtons));
+    // (Toasts keep their clicks: what's under one isn't what was pointed at. See below.)
+    const toasts = this.mode === "pick" && ev.action !== "wheel" &&
+      (this.toastBoxes.some((b) => inRect(b, col, row)) || (this.toastPressed && ev.action !== "press" && ev.button !== 3));
+    if (this.mode === "pick" && !heldRelease && !toasts) {
+      this.pointer = null;
+      if (this.hoverToast(null)) this.queueChrome();
+      return this.pickMouse(ev, col, row, px, py);
+    }
+    if (toasts && ev.action === "move") this.picker.hover(null);
 
     if (this.drag) {
       const d = this.drag;
@@ -5461,17 +5495,19 @@ export class App {
       this.focusPage(g.item);
       if (moves) return;
     }
-    if (barPane) {
-      const page = g.item;
-      // Inert while a dialog is up (a scroll would wait for it, then jump).
-      if (page.dialog || page === this.panelPage) return;
-      // The wheel scrolls the document (whatever is under the page's right edge).
-      if (ev.action === "wheel" && (ev.wheel === "up" || ev.wheel === "down")) {
-        this.scrollPage(page, scrollScript("by", ev.wheel === "up" ? -60 : 60));
-      } else if (ev.action === "press" && ev.button === 0) this.pressBar(page, barPane.bar!, py);
-      return;
-    }
+    if (barPane) return this.barMouse(barPane, ev, py);
     this.pageMouse(g.item, ev, px, py);
+  }
+
+  /** The wheel or a press on a pane's scrollbar. */
+  private barMouse(g: PaneGeom<Page>, ev: MouseEvent, py: number): void {
+    const page = g.item;
+    // Inert while a dialog is up (a scroll would wait for it, then jump).
+    if (page.dialog || page === this.panelPage) return;
+    // The wheel scrolls the document (whatever is under the page's right edge).
+    if (ev.action === "wheel" && (ev.wheel === "up" || ev.wheel === "down")) {
+      this.scrollPage(page, scrollScript("by", ev.wheel === "up" ? -60 : 60));
+    } else if (ev.action === "press" && ev.button === 0) this.pressBar(page, g.bar!, py);
   }
 
   /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key, and the address line's any mode that takes keys. */
@@ -6173,15 +6209,23 @@ export class App {
     if (waiting && this.pages.has(page.sessionId)) void waiting();
   }
 
-  private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
+  /** A pointer position on the grid (pixels) in CSS px of the page's viewport; null if it isn't shown. */
+  private pageXY(page: Page, px: number, py: number): { x: number; y: number } | null {
     const g = this.geom.get(page);
-    if (!g || !page.css) return;
+    if (!g || !page.css) return null;
     const devW = g.content.cols * this.cellW;
     const devH = g.content.rows * this.cellH;
     // The page's real size: another DevTools client may hold it at its own (see onFrame).
     const size = page.actual ?? page.css;
     const x = Math.max(0, Math.min(size.w - 1, ((px - (g.content.col - 1) * this.cellW) * size.w) / devW));
     const y = Math.max(0, Math.min(size.h - 1, ((py - (g.content.row - 1) * this.cellH) * size.h) / devH));
+    return { x, y };
+  }
+
+  private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
+    const pos = this.pageXY(page, px, py);
+    if (!pos) return;
+    const { x, y } = pos;
     const modifiers = modBits(ev.mods);
     const sid = page.sessionId;
     const send = (params: object) => this.cdp.send("Input.dispatchMouseEvent", params, sid).catch(() => {});
@@ -6278,6 +6322,168 @@ export class App {
 
   private movesInFlight = new Set<Page>();
   private pendingMoves = new Map<Page, () => Promise<unknown>>();
+
+  // ---------------------------------------------------------- the element picker
+  //
+  // Ctrl+B g (or `termium ctl pick`): what's under the pointer is outlined,
+  // and a click hands that element to an agent (see src/pick.ts), on the
+  // clipboard and to `termium ctl picked`. Esc, or a click outside the
+  // pages, cancels. Keys and clicks never reach the page meanwhile.
+
+  private pickerOf?: Picker;
+  private get picker(): Picker {
+    return (this.pickerOf ??= new Picker(this.cdp));
+  }
+  /** The button of the click that picked (or cancelled): its release is swallowed, as its press was. */
+  private pickRelease: number | null = null;
+  /** Pick mode's own toast: how to pick, then what was picked. */
+  private pickToast = 0;
+  /** Outlines anew what's under the pointer, a moment after the wheel turned. */
+  private pickScrolled: ReturnType<typeof setTimeout> | null = null;
+  /** A pick being read from the page (further clicks wait for it). */
+  private pickBusy = false;
+  /** Bumped whenever pick mode starts or ends: a pick still being read from an earlier one is dropped. */
+  pickRun = 0;
+  /** The last few picks, by the pick mode (pickRun) they were made in. */
+  picksByRun = new Map<number, Picked>();
+  /** Pick mode was turned on by an agent (`termium ctl pick`): its timeout may turn it off. */
+  pickByAgent = false;
+  /** `termium ctl pick` commands waiting on pick mode now. */
+  pickWaiters = 0;
+  /** The element last picked, and how many picks there have been (an agent waits for this to change). */
+  picked: Picked | null = null;
+  pickSeq = 0;
+
+  /** Whether pick mode is on. */
+  picking(): boolean {
+    return this.mode === "pick";
+  }
+
+  /** Turns pick mode on (a terminal must be attached): false if it can't be now. */
+  startPick(byAgent = false): boolean {
+    if (!this.attached || this.pages.size === 0) return false;
+    if (this.mode === "pick") return true;
+    const p = this.prompt;
+    if (p?.kind === "url" || p?.kind === "rename" || p?.kind === "find") this.prompt = null;
+    else if (p) {
+      this.showToast(`Answer the question first, then pick (${this.leaderLabel()} g)`);
+      return false;
+    }
+    if (this.mode !== "normal") this.setMode("normal");
+    this.pickRun++;
+    this.pickBusy = false;
+    this.pickByAgent = byAgent;
+    this.setMode("pick");
+    // (One of its own at a time: they lie over the page picked from.)
+    this.dismissToast(this.pickToast);
+    this.pickToast = this.showToast(byAgent ? "An agent asks: click an element (Esc cancels)" : "Click an element (Esc cancels)", 4000);
+    return true;
+  }
+
+  /** Why pick mode last ended without a pick (for the agent that asked). */
+  pickEnded: "person" | "question" | "detached" | "nothing" | "changed" = "person";
+
+  /** Turns pick mode off, unanswered. */
+  cancelPick(say: boolean, why: App["pickEnded"] = "person"): void {
+    if (this.mode !== "pick") return;
+    this.pickEnded = why;
+    this.pickRun++;
+    this.pickBusy = false;
+    this.picker.stop();
+    this.dismissToast(this.pickToast);
+    this.setMode("normal");
+    if (say) this.showToast("Pick cancelled", 1500);
+  }
+
+  private pickMouse(ev: MouseEvent, col: number, row: number, px: number, py: number): void {
+    const bar = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
+    const g = [...this.geom.values()].find((p) => this.onPage(p, col, row));
+    // Once it has scrolled, something else is under the pointer.
+    if (ev.action === "wheel" && g) {
+      if (this.pickScrolled) clearTimeout(this.pickScrolled);
+      this.pickScrolled = setTimeout(() => this.mode === "pick" && this.pickMouse({ ...ev, action: "move", button: 3 }, col, row, px, py), 250);
+    } else if (this.pickScrolled) {
+      clearTimeout(this.pickScrolled);
+      this.pickScrolled = null;
+    }
+    // The wheel and the scrollbar still scroll the page (to bring an element into view).
+    if (bar && ev.action !== "move") return this.barMouse(bar, ev, py);
+    if (ev.action === "wheel") {
+      if (g) this.pageMouse(g.item, ev, px, py);
+      return;
+    }
+    const pos = g && this.pageXY(g.item, px, py);
+    if (ev.action === "move") {
+      this.chromeHover(0, 0); // (split arrows and dividers don't answer meanwhile)
+      if (g && pos && !g.item.dialog) this.picker.hover(g.item.sessionId, pos.x, pos.y);
+      else this.picker.hover(null);
+      return;
+    }
+    if (ev.action !== "press" || this.pickBusy) return;
+    this.pickRelease = ev.button;
+    // (A double-click's second click isn't for the page either.)
+    this.rowClick = { time: Date.now(), col, row };
+    if (!g || !pos || ev.button !== 0) return this.cancelPick(true);
+    void this.pickAt(g.item, pos.x, pos.y);
+  }
+
+  private async pickAt(page: Page, x: number, y: number): Promise<void> {
+    // (It can't be read meanwhile, in a pane whose question isn't the one showing.)
+    if (page.dialog) return void this.showToast("That page is waiting for an answer: pick another, or Esc", 4000);
+    if (page.crashed) return void this.showToast("That page crashed: pick another, or Esc", 4000);
+    this.pickBusy = true;
+    const run = this.pickRun;
+    const gen = page.docGen ?? 0;
+    const found = await Promise.race([
+      this.picker.pick(page.sessionId, x, y).catch(() => null),
+      Bun.sleep(8000).then((): "slow" => "slow"),
+    ]);
+    // Pick mode ended meanwhile (Esc, the terminal went), even if it's on again since.
+    if (run !== this.pickRun || this.mode !== "pick") return;
+    this.pickBusy = false;
+    if (found === "slow") {
+      this.showToast("The page isn't answering: click again, or Esc", 4000);
+      return;
+    }
+    if (found === "cross-site") {
+      this.showToast("That's in a cross-site frame: termium can't pick inside it. Pick something else, or Esc", 4000);
+      return;
+    }
+    this.pickRun++;
+    this.picker.stop();
+    this.dismissToast(this.pickToast);
+    this.setMode("normal");
+    if (!found || !this.pages.has(page.sessionId) || (page.docGen ?? 0) !== gen) {
+      this.pickEnded = found ? "changed" : "nothing";
+      this.showToast(found ? `The page changed; pick again (${this.leaderLabel()} g)` : "Nothing to pick there", 3000);
+      return;
+    }
+    // Its id works with `termium ctl click` / `type`, as a snapshot's would.
+    if (page.agentIds?.gen === gen) page.agentIds.nodes.add(found.node);
+    else page.agentIds = { gen, nodes: new Set([found.node]) };
+    const { info } = found;
+    const picked: Picked = {
+      tab: page.num,
+      ref: `${page.num}:${found.node}@${gen}`,
+      url: page.url,
+      title: plain(page.title),
+      role: found.role,
+      name: found.name,
+      tag: String(info.tag ?? ""),
+      selector: String(info.selector ?? ""),
+      ...(info.frame ? { frame: String(info.frame) } : {}),
+      ...(info.shadow ? { shadow: true } : {}),
+      text: String(info.text ?? ""),
+      html: String(info.html ?? ""),
+      at: Date.now(),
+    };
+    this.picked = picked;
+    this.pickSeq++;
+    this.picksByRun.set(run, picked);
+    for (const r of this.picksByRun.keys()) if (this.picksByRun.size > 8) this.picksByRun.delete(r);
+    if (this.attached) out(setClipboard(pickedText(picked, this.opts.session)));
+    this.pickToast = this.showToast(`Picked ${pickedLine(picked)}: copied for your agent`, 5000);
+  }
 
   // ---------------------------------------------------------- agents
   //
