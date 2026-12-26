@@ -60,17 +60,15 @@ def blue_pixels():
     return sum(1 for (r, g, b) in img.get_flattened_data() if abs(r - 203) < 25 and abs(g - 166) < 30 and abs(b - 247) < 30)
 
 def frame_matches_pane():
-    """The newest image is exactly the size of the pane it's drawn in (cells x cell size)."""
+    """What the newest image shows (less the pixels cut off at a fractional scale) is exactly
+    the size of the pane it's drawn in (cells x cell size)."""
     with t.lock:
         frames = {i: p for i, p in t.placements.items() if t.zindex.get(i, 0) == 0}
         if not frames:
             return None
         i = max(frames)
         row, col, c, r = frames[i]
-        data = t.images[i]
-    from PIL import Image
-    import io
-    w, h = Image.open(io.BytesIO(data)).size
+        w, h = t._picture(i).size
     return (w, h) == (c * t.cell_w, r * t.cell_h), (w, h), (c * t.cell_w, r * t.cell_h)
 
 def click_el(id_, x0=220, y0=40, only=None):
