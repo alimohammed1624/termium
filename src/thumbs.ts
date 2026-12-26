@@ -90,14 +90,12 @@ export function frame(r: Raster, rgb: [number, number, number], px = 2): Raster 
   return r;
 }
 
-/** Border of thumbnails (the UI's surface1). */
-const FRAME: [number, number, number] = [0x45, 0x47, 0x5a];
-
-/** A framed thumbnail of a base64 PNG frame, or null if it can't be decoded. */
-export function makeThumb(base64Png: string, maxW = THUMB_MAX_W, maxH = THUMB_MAX_H): { png: string; w: number; h: number } | null {
+/** A thumbnail of a base64 PNG frame, with a border of color `line` (6-digit hex), or null if it can't be decoded. */
+export function makeThumb(base64Png: string, line: string, maxW = THUMB_MAX_W, maxH = THUMB_MAX_H): { png: string; w: number; h: number } | null {
   const r = decodePng(Buffer.from(base64Png, "base64"));
   if (!r) return null;
-  const s = frame(downscale(r, maxW, maxH), FRAME);
+  const n = parseInt(line, 16);
+  const s = frame(downscale(r, maxW, maxH), [n >> 16, (n >> 8) & 0xff, n & 0xff]);
   return { png: encodeRegion(s, 0, 0, s.width, s.height).toString("base64"), w: s.width, h: s.height };
 }
 
@@ -134,6 +132,11 @@ export class ThumbCache<K> {
     if (!t) return;
     this.map.delete(k);
     this.size -= t.png.length;
+  }
+
+  clear(): void {
+    this.map.clear();
+    this.size = 0;
   }
 
   get entries(): number {

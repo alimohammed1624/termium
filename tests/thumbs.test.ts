@@ -28,7 +28,7 @@ describe("downscale", () => {
 
 test("makeThumb turns a big frame into a small PNG", () => {
   const frame = encodeRegion(solid(2560, 1440, [10, 20, 30, 255]), 0, 0, 2560, 1440).toString("base64");
-  const t = makeThumb(frame)!;
+  const t = makeThumb(frame, "45475a")!;
   expect(t.w).toBeLessThanOrEqual(THUMB_MAX_W);
   expect(t.h).toBeLessThanOrEqual(THUMB_MAX_H);
   const back = decodePng(Buffer.from(t.png, "base64"))!;
@@ -36,7 +36,7 @@ test("makeThumb turns a big frame into a small PNG", () => {
   expect([...back.data.subarray(0, 3)]).toEqual([0x45, 0x47, 0x5a]); // the frame
   const mid = (Math.floor(t.h / 2) * t.w + Math.floor(t.w / 2)) * 3;
   expect([...back.data.subarray(mid, mid + 3)]).toEqual([10, 20, 30]);
-  expect(makeThumb("bm90IGEgcG5n")).toBeNull();
+  expect(makeThumb("bm90IGEgcG5n", "45475a")).toBeNull();
 });
 
 describe("ThumbCache", () => {
@@ -70,7 +70,7 @@ test("the cache holds two whole sheets of the largest thumbnails", () => {
   // Noise doesn't compress: the biggest a thumbnail gets.
   const noise: Raster = { width: 1920, height: 1200, channels: 3, data: new Uint8Array(1920 * 1200 * 3) };
   for (let i = 0; i < noise.data.length; i++) noise.data[i] = (i * 2654435761) >>> 24 ^ (i * 40503) & 0xff;
-  const t = makeThumb(encodeRegion(noise, 0, 0, 1920, 1200).toString("base64"))!;
+  const t = makeThumb(encodeRegion(noise, 0, 0, 1920, 1200).toString("base64"), "45475a")!;
   expect([t.w, t.h]).toEqual([THUMB_MAX_W, THUMB_MAX_H]);
   expect(t.png.length).toBeGreaterThan(THUMB_WORST_BYTES * 0.8); // really incompressible
   expect(t.png.length).toBeLessThanOrEqual(THUMB_WORST_BYTES);

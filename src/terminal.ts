@@ -2,6 +2,7 @@
 // graphics frame placement.
 
 import { writeSync } from "node:fs";
+import { ANSI_QUERIED } from "./theme";
 
 const ESC = "\x1b";
 const ST = `${ESC}\\`;
@@ -29,7 +30,7 @@ export function setTmuxPassthrough(on: boolean): void {
  */
 export function wrapGraphics(data: string): string {
   if (!tmuxPassthrough || !data.includes(`${ESC}_G`)) return data;
-  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, (m) => `${ESC}Ptmux;${m.replaceAll(ESC, ESC + ESC)}${ST}`);
+  return data.replace(/\x1b_G[^\x1b]*\x1b\\/g, throughTmux);
 }
 
 /**
@@ -131,15 +132,21 @@ export function restoreTerminal(): void {
  * Queries whose replies the input parser understands. Device attributes go
  * last: every terminal answers it, so its reply means the others are done.
  */
-export function queryCapabilities(graphics = true): void {
+export function queryCapabilities(graphics = true, colors = true): void {
   out(
     (graphics ? `${ESC}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA${ST}` : "") + // kitty graphics support
+      (colors ? queryColors() : "") +
       `${ESC}[?u` + // kitty keyboard flags
       `${ESC}[?1016$p` + // is SGR-pixel mouse supported?
       `${ESC}[16t` + // cell size in pixels
       `${ESC}[14t` + // text area size in pixels
       `${ESC}[c`, // primary device attributes
   );
+}
+
+/** Asks for the terminal's text and background colors and the palette entries the chrome uses (OSC 10, 11, 4). */
+export function queryColors(): string {
+  return `${ESC}]10;?${ST}${ESC}]11;?${ST}` + ANSI_QUERIED.map((i) => `${ESC}]4;${i};?${ST}`).join("");
 }
 
 export function querySizes(): void {
@@ -151,7 +158,8 @@ const CHUNK = 4096;
 /**
  * Transmits a base64 PNG as image `id`, places it at (row, col) scaled to
  * cols x rows cells, then frees the image `replaces` so the swap has no
- * visible gap. A higher `z` stacks it above pictures placed at a lower one.
+ * visible gap. With `skipY`, the image's top `skipY` pixels are left out. A
+ * higher `z` stacks it above pictures placed at a lower one.
  */
 export function drawImage(
   base64Png: string,
@@ -161,16 +169,44 @@ export function drawImage(
   col: number,
   cols: number,
   rows: number,
+  skipY = 0,
   z = 0,
 ): string {
   const parts: string[] = [`${ESC}[${row};${col}H`];
+  const crop = skipY > 0 ? `,y=${skipY}` : "";
   for (let i = 0; i < base64Png.length; i += CHUNK) {
     const chunk = base64Png.slice(i, i + CHUNK);
     const more = i + CHUNK < base64Png.length ? 1 : 0;
     const ctrl =
-      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${z ? `,z=${z}` : ""},m=${more}` : `m=${more}`;
+      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${crop}${z ? `,z=${z}` : ""},m=${more}` : `m=${more}`;
     parts.push(`${ESC}_G${ctrl};${chunk}${ST}`);
   }
+  if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
+  return parts.join("");
+}
+
+/**
+ * Like drawImage, but shows only some pieces of the picture: each piece is
+ * a cell rectangle and the part of the picture (in pixels) drawn there.
+ * Used to leave a hole for text drawn over a page (an open menu): text
+ * under a picture would be hidden.
+ */
+export function drawImagePieces(
+  base64Png: string,
+  id: number,
+  replaces: number | null,
+  pieces: { row: number; col: number; cols: number; rows: number; x: number; y: number; w: number; h: number }[],
+): string {
+  const parts: string[] = [];
+  for (let i = 0; i < base64Png.length; i += CHUNK) {
+    const chunk = base64Png.slice(i, i + CHUNK);
+    const more = i + CHUNK < base64Png.length ? 1 : 0;
+    parts.push(`${ESC}_G${i === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`};${chunk}${ST}`);
+  }
+  pieces.forEach((p, k) => {
+    parts.push(`${ESC}[${p.row};${p.col}H`);
+    parts.push(`${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`);
+  });
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
   return parts.join("");
 }
@@ -192,6 +228,18 @@ export function deleteImage(id: number): string {
 /** OSC 52: put text on the system clipboard. */
 export function setClipboard(text: string): string {
   return `${ESC}]52;c;${Buffer.from(text, "utf8").toString("base64")}${ST}`;
+}
+
+/** Takes the clipboard escapes (OSC 52) out of `data`: tmux needs them sent another way (see throughTmux). */
+export function takeCopies(data: string): { data: string; copies: string[] } {
+  const copies: string[] = [];
+  data = data.replace(/\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g, (m) => (copies.push(m), ""));
+  return { data, copies };
+}
+
+/** Wraps escapes in one of tmux's passthrough sequences: all of them reach the outer terminal, or none does. */
+export function throughTmux(data: string): string {
+  return `${ESC}Ptmux;${data.replaceAll(ESC, ESC + ESC)}${ST}`;
 }
 
 // ------------------------------------------------- unicode placeholders
@@ -261,12 +309,29 @@ export function transmitVirtual(base64Png: string, id: number, cols: number, row
   return parts.join("");
 }
 
+/** Places image `id`, which the terminal already has, where drawImage would (in place of where it was). */
+export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0): string {
+  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+}
+
+/**
+ * Placeholder text for part of one row of an image: `n` cells at (row,
+ * col) showing its row `imgRow` from column `imgCol` on. The first cell
+ * carries all its marks, so it doesn't depend on the cell to its left (text
+ * drawn over the image's cells, a menu, breaks that chain).
+ */
+export function placeholderSpan(high: number, colour: number, rgb: boolean, row: number, col: number, imgRow: number, imgCol: number, n: number): string {
+  if (n <= 0 || imgRow >= PLACEHOLDER_MAX || imgCol >= PLACEHOLDER_MAX) return "";
+  const fg = rgb ? `38;2;${(colour >> 16) & 0xff};${(colour >> 8) & 0xff};${colour & 0xff}` : `38;5;${colour & 0xff}`;
+  const bare = "\u{10EEEE}".repeat(Math.max(0, Math.min(n, PLACEHOLDER_MAX - imgCol) - 1));
+  return `${ESC}[0m${ESC}[${fg}m${ESC}[${row};${col}H\u{10EEEE}${DIACRITICS[imgRow]}${DIACRITICS[imgCol]}${DIACRITICS[high & 0xff]}${bare}${ESC}[0m`;
+}
+
 /**
  * Placeholder text showing image placeholderImageId(high, index) in the
- * cols x rows cells at (row, col); from row r0, column c0 of the image
- * (for part of one, the rest of a row after a cell drawn over, say).
+ * cols x rows cells at (row, col); the first `skip` rows are left as they are.
  */
-export function placeholderCells(high: number, colour: number, rgb: boolean, row: number, col: number, cols: number, rows: number, r0 = 0, c0 = 0): string {
+export function placeholderCells(high: number, colour: number, rgb: boolean, row: number, col: number, cols: number, rows: number, skip = 0): string {
   const c = Math.min(cols, PLACEHOLDER_MAX);
   const r = Math.min(rows, PLACEHOLDER_MAX);
   const top = DIACRITICS[high & 0xff];
@@ -279,6 +344,6 @@ export function placeholderCells(high: number, colour: number, rgb: boolean, row
   // tmux lets queue for the terminal: it then discards and redraws again,
   // dropping passthrough (our pictures) all the while.
   const bare = "\u{10EEEE}".repeat(Math.max(0, c - 1));
-  for (let y = 0; y < r; y++) s += `${ESC}[${row + y};${col}H\u{10EEEE}${DIACRITICS[r0 + y]}${DIACRITICS[c0]}${top}${bare}`;
+  for (let y = skip; y < r; y++) s += `${ESC}[${row + y};${col}H\u{10EEEE}${DIACRITICS[y]}${DIACRITICS[0]}${top}${bare}`;
   return s + `${ESC}[0m`;
 }

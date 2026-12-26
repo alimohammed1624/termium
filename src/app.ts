@@ -10,18 +10,24 @@ import type { InputEvent, KeyEvent, MouseEvent, Mods } from "./input";
 import {
   computeLayout,
   enclosingSplit,
+  equalize,
   inRect,
   leaf,
   leaves,
   neighbor,
   removeLeaf,
   replaceLeaf,
+  rowOf,
+  sideDir,
   splitLeaf,
+  splitPreview,
   type Dir,
   type Node,
   type PaneGeom,
   type Rect,
   type SepGeom,
+  type Side,
+  type Split,
 } from "./layout";
 import {
   PLACEHOLDER_IDS,
@@ -30,16 +36,25 @@ import {
   SYNC_START,
   deleteImage,
   drawImage,
+  drawImagePieces,
   out,
   placeholderCells,
   placeholderImageId,
+  placeholderSpan,
+  placeImage,
   setClipboard,
   transmitVirtual,
 } from "./terminal";
-import { decodePng, encodeRegion, type Raster } from "./png";
+import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { HOVER_DWELL_MS, PREVIEW_COLS, THUMB_Z, ThumbCache, fitCells, makeThumb, sheetLayout, thumbsMode, type Thumb } from "./thumbs";
-import { SELECT_POPUP } from "./select-popup";
-import { DEFAULT_SEARCH, LineEdit, fit, splitPaths, toUrl, truncate, width } from "./text";
+import { SELECT_POPUP, selectPopupColors } from "./select-popup";
+import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
+import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
+import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
+import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
+import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
+import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
+import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
 
@@ -54,6 +69,10 @@ export interface Page {
   agentIds?: { gen: number; nodes: Set<number> };
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
+  /** The fresh page now in its place, once it crashed or hung (see recover). */
+  replacedBy?: Page;
+  /** That fresh page while it's on its way (its `placement.url` is where it will go). */
+  recovering?: { placement: { url?: string }; placed: Promise<Page | null> };
   /** An agent is closing it (see agentClose): "refused" once the page said it has unsaved changes. */
   agentClosing?: "yes" | "force" | "refused";
   /** Its browser context (another DevTools client's newContext() makes others). */
@@ -97,6 +116,8 @@ export interface Page {
   phIds: number[];
   /** Where its image currently sits, so a stale placement can be redrawn. */
   placed: Rect | null;
+  /** The height in pixels of the picture placed. */
+  placedHeight: number;
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -123,6 +144,16 @@ export interface Page {
   foreignTries?: number;
   loadingTries?: number;
   foreignPolls?: number;
+  /** How far it's scrolled, for its scrollbar (see trackScroll). */
+  scroll?: ScrollMetrics;
+  /** Document positions (CSS px from the top) marked in its scrollbar. */
+  scrollMarks?: number[];
+  /** The selected one of those (the current find match). */
+  scrollCurrent?: number;
+  /** A scroll query is running ("again": run another after it). */
+  scrollQuery?: "busy" | "again";
+  /** What its scrollbar shows now, to skip redrawing the same. */
+  barDrawn?: string;
 }
 
 /** A page as `termium ctl tabs` lists it. */
@@ -161,15 +192,31 @@ interface Space {
 
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
-  | { kind: "split"; tab: Tab; next: Page; dir: Dir; editUrl: boolean; url?: string }
-  | { kind: "replace"; old: Page; url: string };
+  | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string }
+  | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
-  | { kind: "url"; edit: LineEdit; page: Page }
+  | UrlPrompt
   | { kind: "file"; edit: LineEdit; page: Page; sessionId: string; backendNodeId: number; multiple: boolean }
   | { kind: "rename"; edit: LineEdit; space: Space }
   | { kind: "dialog"; edit: LineEdit; page: Page }
+  /**
+   * Find in page: `query` is the text last searched for, `result` its latest
+   * answer. One search runs at a time (`busy`); of those asked for meanwhile
+   * only the last is run (`next`). `target` is the match asked for while its
+   * answer is on its way, `steps` the Enters (+1) and Shift+Enters (-1)
+   * pressed before a new search answered, `scrolledAt` when find last scrolled.
+   */
+  | {
+      kind: "find"; edit: LineEdit; page: Page; query: string; result?: FindResult; target?: number; steps?: number;
+      busy?: boolean; next?: { mode: FindMode; index: number }; scrolledAt?: number;
+    }
   | { kind: "confirm"; tag: "quit" | "close" | "restart"; edit: LineEdit; message: string; onYes: () => void };
+
+// The popup address bar and command palette (see paletteOverlay): `sel` is
+// the highlighted row (-1: none) and `picked` its entry's id, chosen for the
+// text in `selFor`; `first` the first row shown.
+type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; picked: string | null; selFor: string | null; first: number };
 
 type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update";
 
@@ -218,29 +265,40 @@ export interface AppOptions {
 
 // ---------------------------------------------------------------- style
 
-const C = {
-  crust: "11111b",
-  mantle: "181825",
-  base: "1e1e2e",
-  surface0: "313244",
-  surface1: "45475a",
-  overlay: "6c7086",
-  subtext: "a6adc8",
-  text: "cdd6f4",
-  mauve: "cba6f7",
-  blue: "89b4fa",
-  green: "a6e3a1",
-  red: "f38ba8",
-  yellow: "f9e2af",
-  peach: "fab387",
-};
+/**
+ * The chrome's colors (src/theme.ts): set from the attached terminal's
+ * palette, or the theme it asked for, on every attach.
+ */
+let C: Palette = CATPPUCCIN_MOCHA;
 const rgb = (hex: string) => `${parseInt(hex.slice(0, 2), 16)};${parseInt(hex.slice(2, 4), 16)};${parseInt(hex.slice(4, 6), 16)}`;
 const fg = (hex: string) => `\x1b[38;2;${rgb(hex)}m`;
 const bg = (hex: string) => `\x1b[48;2;${rgb(hex)}m`;
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
+/** The split arrows in a pane header, in order. */
+const SIDES: [Side, string][] = [["left", "←"], ["up", "↑"], ["down", "↓"], ["right", "→"]];
+/** Their width: " ← ↑ ↓ → ". */
+const PAD_W = 1 + SIDES.length * 2;
+/** Two presses this close together are a double-click (as on pages). */
+const DOUBLE_CLICK_MS = 450;
+type SepPress = { split: Split<any> | null; time: number; col: number; row: number; undo?: Map<Split<any>, number> };
+const NO_SEP_PRESS: SepPress = { split: null, time: 0, col: 0, row: 0 };
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
 
+/** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
+let TRUECOLOR = false;
+/** `s` (in `from` on `on`) cut to `n` columns, fading out or with an ellipsis; `pad` fills the rest with spaces. */
+const clip = (s: string, n: number, from: string, on: string, pad = false) =>
+  TRUECOLOR ? (pad ? fadeFit : fade)(s, n, from, on) : (pad ? fit : truncate)(s, n);
+/** How a piece of text in a box is drawn. */
+interface Ink {
+  color: string;
+  bold?: boolean;
+}
+const inked = (i: Ink) => fg(i.color) + (i.bold ? BOLD : "");
+
+/** Shortcuts that open the address bar (also from the find bar, which stays up while you read). */
+const ADDRESS_KEYS = new Set(["ctrl+l", "f6", "alt+d"]);
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
   "ctrl+t", "ctrl+w", "ctrl+r", "f5", "shift+f5", "ctrl+shift+r", "alt+arrowleft", "alt+arrowright",
@@ -268,28 +326,58 @@ const BROWSER_SHORTCUTS = new Set([
   "alt+shift+p", "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8", "ctrl+9",
 ]);
 
+/** The key behind a palette or menu action that wants one (only the leader's own action reads it, see leaderKey). */
+const PALETTE_KEY: KeyEvent = {
+  type: "key", key: "", code: "", vk: 0, text: "", event: "press", location: 0, legacy: false,
+  mods: { shift: false, alt: false, ctrl: false, meta: false },
+};
+/** The key press the leader `combo` is ("ctrl+b", "ctrl+space"), to send it to a page. */
+function leaderKey(combo: string): KeyEvent {
+  const name = combo.replace(/^ctrl\+/, "");
+  const letter = name.toUpperCase();
+  const [key, code, vk] = name === "space" ? [" ", "Space", 32] : [name, `Key${letter}`, letter.charCodeAt(0)];
+  return { ...PALETTE_KEY, key, code, vk, mods: { ...PALETTE_KEY.mods, ctrl: true } };
+}
+/** A plain letter key, for a click that does what that key does. */
+const letterKey = (k: string): KeyEvent => ({ ...PALETTE_KEY, key: k, code: `Key${k.toUpperCase()}`, vk: k.toUpperCase().charCodeAt(0), text: k });
+
 /** While a page is blocked on a JavaScript dialog, only these make sense. */
 const DIALOG_GLOBALS = new Set(["ctrl+t", "alt+=", "alt++", "alt+-", "alt+0"]);
 
-/** The viewport of a page opened while no terminal is attached (until one is). */
+/** The viewport of a page opened while no terminal is attached (until one is), at --scale if given (see detachedViewport). */
 const DETACHED_VIEWPORT = { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false, screenWidth: 1920, screenHeight: 1080 };
+
+/** How menus look, in the colors of now (see setPalette). */
+const menuStyle = (): MenuStyle => ({
+  panel: bg(C.surface) + fg(C.text),
+  active: bg(C.accent) + fg(C.onAccent),
+  key: fg(C.muted),
+  disabled: fg(C.dim),
+  separator: fg(C.dim),
+  title: fg(C.accent) + BOLD,
+});
+
+/** A clickable answer to a prompt: its label, the key that gives it, and what that does. */
+type Answer = [label: string, key: string, run: () => void];
 
 const SIDEBAR_W = 22;
 const TOP_ROWS = 2;
 /** URL fragment that marks pages termium created; random so real URLs never match. */
 const MARKER = `#termium-${crypto.randomUUID().slice(0, 8)}-`;
 
-const HELP: [string, string][] = [
-  ["Ctrl+L / F6 / Alt+D", "edit address"],
+/** The key reference, for the leader shown as `leader` ("Ctrl+B", "Ctrl+Space"). */
+const helpTable = (leader: string): [string, string][] => [
+  ["Ctrl+L / F6 / Alt+D", "address & commands"],
   ["Ctrl+T", "new tab"],
   ["Ctrl+W", "close pane"],
   ["Alt+← / Alt+→", "back / forward"],
   ["Ctrl+R / F5", "reload"],
   ["Alt+= / Alt+- / Alt+0", "zoom in / out / reset"],
   ["Ctrl+C", "copy selection to clipboard"],
+  ["Ctrl+F", "find in page (Enter / Shift+Enter, Esc)"],
   ["Ctrl+Q", "quit"],
   ["", ""],
-  ["Ctrl+B then…", ""],
+  [`${leader} then…`, ""],
   ["c", "new tab"],
   ["n / p / 1-9", "next / previous / go to tab"],
   ["X", "close tab"],
@@ -301,7 +389,9 @@ const HELP: [string, string][] = [
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
   ["b", "toggle sidebar"],
-  ["Ctrl+B", "send Ctrl+B to the page"],
+  ["f", "find in page"],
+  ["F", "chromeless (hide tab & address bars)"],
+  [leader, `send ${leader} to the page`],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
   ["q", "quit"],
@@ -327,6 +417,8 @@ export class App {
   cwd = process.cwd();
   /** Draw pages with unicode placeholders (inside tmux) rather than placing images at cells. */
   placeholders = false;
+  /** The key that starts key commands, for the attached terminal (a combo, "ctrl+b"; see src/leader.ts). */
+  leader = DEFAULT_LEADER;
   /** Whether a terminal is attached; detached, nothing is drawn and screencasts stop. */
   attached = false;
   private phInUse = new Set<number>();
@@ -352,11 +444,16 @@ export class App {
 
   private zoom = 1;
   sidebar = true;
+  /** No tab bar, address bar or sidebar: the pages fill the terminal (Ctrl+B F). */
+  chromeless = false;
+  /** Chromeless: the address line shows over the top row for now (a toast, a question, a key prefix). */
+  private strip = false;
 
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
-  private toast: { text: string; until: number } | null = null;
+  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. `hint`: says how to get the bars, since then. */
+  private toast: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -366,6 +463,21 @@ export class App {
   private navHits: { back: [number, number]; fwd: [number, number]; reload: [number, number]; url: [number, number] } | null = null;
   private spaceHits: { row: number; index: number }[] = [];
   private newSpaceRow = -1;
+  /** Clickable chrome registered as it's drawn (buttons, the × on tabs and panes...). */
+  private clicks = new ClickAreas();
+  /** An open context menu or dropdown: it has the mouse and keyboard until it closes. */
+  private menu: Menu | null = null;
+  /** The tab shown when the menu opened. */
+  private menuTab: Tab | undefined;
+  /** The prompt under the menu when it opened. */
+  private menuPrompt: Prompt | null = null;
+  /** The tab under the pointer (it shows its ×), or -1. */
+  private tabHover = -1;
+  /** First tab shown when the tab bar was scrolled by hand (wheel, ‹ ›); null: keep the active tab in view. */
+  private tabScroll: number | null = null;
+  private tabRange = { first: 0, last: -1 };
+  /** A tab or space being dragged to a new place (pressed on it, button still down). */
+  private reorder: { kind: "tab"; tab: Tab } | { kind: "space"; space: Space } | null = null;
 
   private nextImage = 100;
   private nextTabId = 1;
@@ -377,12 +489,49 @@ export class App {
   private pageKeysDown = new Map<string, { page: Page; ev: KeyEvent }>();
   /** iframe (out-of-process) and worker sessions, mapped to the page they belong to. */
   private frameOwner = new Map<string, Page>();
+  /**
+   * Document session -> its script giving <select> popups the chrome's
+   * colors, the palette in it, and the queue its updates run in (one at a
+   * time, so a replaced script is always removed).
+   */
+  private themeScripts = new Map<string, { id: string | null; palette: Palette | null; queue: Promise<void> }>();
   private downloads = new Map<string, string>(); // guid -> suggested file name
   private lastMiddlePress = 0;
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  /**
+   * A divider being dragged: where it was pressed, whether the pointer left
+   * that cell, whether that was its `=`, and whether it's a double-click's second press.
+   */
+  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean; undo?: SepPress["undo"] } | null = null;
+  /** Where the `=` of the divider pointed at is, from the last draw. */
+  private equalHit: Rect | null = null;
+  /** Where the last press was. */
+  private clickedAt = { col: 0, row: 0 };
+  /** The last split arrow clicked: a double-click's second press there does nothing (the panes moved under it). */
+  private arrowPress: { col: number; row: number; time: number } | null = null;
+  /**
+   * The last click (press and release in one cell) on a divider: a second one there soon after resets it to
+   * 50/50. `undo`: the sizes before that click, on `=`, made the row equal (only the divider is reset).
+   */
+  private sepPress: SepPress = NO_SEP_PRESS;
+  /** The divider under the pointer: it shows a grip and an equalize button. */
+  private sepHover: Split<Page> | null = null;
+  /** The pane whose header shows the four split arrows (the pointer went to its ⊞), and the arrow pointed at. */
+  private splitPad: { page: Page; side: Side | null } | null = null;
+  /** Where the panes and dividers were at the last relayout. */
+  private layoutKey = "";
+  /** Each header's title area (left of its buttons), from the last draw: where a divider's grip can go. */
+  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string }>();
+  /** Where the ⊞ buttons and split arrows are, from the last draw. */
+  private padHits: { page: Page; side: Side | null; row: number; col: number; cols: number }[] = [];
+  /** The split being pointed at (an arrow or a menu item): its new divider is drawn over the pane. */
+  private preview: { page: Page; side: Side; menu: boolean } | null = null;
+  /** Menu items that split a pane, for the preview while one is highlighted. */
+  private menuSplits = new WeakMap<MenuItem, { page: Page; side: Side }>();
+  /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
+  private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
   private chromeQueued = false;
   private started = false;
@@ -406,6 +555,7 @@ export class App {
       // Commands still waiting on that session will never be answered.
       this.cdp.failSession(p.sessionId);
       this.frameOwner.delete(p.sessionId);
+      this.themeScripts.delete(p.sessionId);
       this.onGone(this.pages.get(p.sessionId));
     });
     cdp.on("Target.targetDestroyed", (p) => this.onGone(this.byTarget.get(p.targetId)));
@@ -414,6 +564,7 @@ export class App {
       if (!page) return;
       page.url = targetInfo.url;
       page.title = targetInfo.title;
+      this.remember(page);
       this.queueChrome();
     });
     cdp.on("Page.screencastFrame", (p, sid) => this.onFrame(p, sid));
@@ -431,9 +582,21 @@ export class App {
     cdp.on("Page.frameStartedNavigating", navigating(true));
     cdp.on("Page.frameNavigated", navigating(false));
     // A new document (in the page or one of its frames): element ids handed out before are void.
-    cdp.on("Page.frameNavigated", (_p, sid) => {
+    cdp.on("Page.frameNavigated", (p, sid) => {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
+      if (!page || p.frame?.id !== page.targetId) return;
+      // A new document in the page: what find found there is gone.
+      if (this.prompt?.kind === "find" && this.prompt.page === page) {
+        this.prompt = null;
+        this.queueChrome();
+      }
+      // One come back to as it was left may still have its highlights.
+      if (p.type === "BackForwardCacheRestore") this.evalApart(page, CLEAR_FIND).catch(() => {});
+    });
+    // A page from the back/forward cache missed any change of colors since.
+    cdp.on("Page.frameNavigated", (p, sid) => {
+      if (p.type === "BackForwardCacheRestore" && sid && this.themeScripts.has(sid)) void this.themeDocument(sid, true);
     });
     cdp.on("Page.frameStoppedLoading", navigating(false));
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
@@ -461,7 +624,7 @@ export class App {
       if (!page || !sid || p.backendNodeId === undefined) return;
       page.fileChooser = { sessionId: sid, backendNodeId: p.backendNodeId, multiple: p.mode === "selectMultiple" };
       if (page === this.focused) {
-        if (this.prompt?.kind === "url" || this.prompt?.kind === "file") this.prompt = null;
+        if (this.prompt?.kind === "url" || this.prompt?.kind === "find" || this.prompt?.kind === "file") this.prompt = null;
         this.syncPrompt();
       } else {
         this.showToast("A page in another tab wants a file; it will ask when you switch to it", 4000);
@@ -607,13 +770,13 @@ export class App {
       });
       return { name: s.name, active, tabs };
     });
-    return { spaces, activeSpace: this.activeSpace, sidebar: this.sidebar, zoom: this.zoom, notKept };
+    return { spaces, activeSpace: this.activeSpace, sidebar: this.sidebar, chromeless: this.chromeless, zoom: this.zoom, notKept };
   }
 
   /** The person at the terminal is in the middle of something (address bar, a prompt, help, a key prefix...). */
-  /** The person has something open that takes their keys (address bar, a prompt, a dialog, help, the update box, a key prefix). */
+  /** The person has something open that takes their keys (address bar, a prompt, a dialog, a menu, help, the update box, a key prefix). */
   humanEditing(): boolean {
-    return this.attached && (this.mode !== "normal" || !!this.prompt);
+    return this.attached && (this.mode !== "normal" || !!this.prompt || !!this.menu);
   }
 
   /**
@@ -626,11 +789,13 @@ export class App {
     const own = !!dialogOf && this.prompt?.kind === "dialog" && this.prompt.page === dialogOf;
     const edited = own && !!dialogOf.dialog?.edit && !["", dialogOf.dialog.defaultPrompt].includes(dialogOf.dialog.edit.text);
     const prompt = this.prompt && (!own || edited);
-    return this.attached && (this.mode !== "normal" || !!prompt || Date.now() - this.lastKeyAt < 1500);
+    return this.attached && (this.mode !== "normal" || !!prompt || !!this.menu || Date.now() - this.lastKeyAt < 1500);
   }
 
   /** When the person last pressed a key (typing into a page counts: it's busy for a moment after). */
   private lastKeyAt = 0;
+  /** The page that press or click went to; null if termium itself took it (address bar, a prompt, help). */
+  private lastInputPage: Page | null = null;
 
   /** A page address is termium's own placeholder for a blank page (not a real #termium-... fragment). */
   isPlaceholder(url: string): boolean {
@@ -699,6 +864,7 @@ export class App {
     this.activeSpace = clampInt(saved.activeSpace, 0, this.spaces.length - 1);
     if (!this.space?.tabs.length) this.activeSpace = Math.max(0, this.spaces.findIndex((s) => s.tabs.length > 0));
     this.sidebar = saved.sidebar !== false;
+    this.chromeless = saved.chromeless === true;
     const z = Number(saved.zoom);
     if (Number.isFinite(z) && z !== 1) this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     this.relayout();
@@ -813,10 +979,43 @@ export class App {
       this.cdp.send("Inspector.enable", {}, sid),
       this.ua ? this.cdp.send("Emulation.setUserAgentOverride", this.ua, sid) : null,
       this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SELECT_POPUP, worldName: "termium", runImmediately: true }, sid),
+      this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: CONTEXT_PROBE, worldName: "termium", runImmediately: true }, sid),
+      this.themeDocument(sid),
+      // termium draws the page's scrollbar itself (TERMIUM_NATIVE_SCROLLBAR=1 keeps the browser's too).
+      process.env.TERMIUM_NATIVE_SCROLLBAR === "1" ? null :
+        this.cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: HIDE_PAGE_SCROLLBAR, worldName: "termium", runImmediately: true }, sid),
       this.cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }, sid),
       // Cross-site iframes and dedicated workers are separate targets.
       this.cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
+  }
+
+  /**
+   * Gives a document session's <select> popups the chrome's colors (in its
+   * documents now and those it loads later), replacing what it had. `again`:
+   * even if it has the current ones.
+   */
+  private themeDocument(sid: string, again = false): Promise<void> {
+    let doc = this.themeScripts.get(sid);
+    if (!doc) this.themeScripts.set(sid, (doc = { id: null, palette: null, queue: Promise.resolve() }));
+    const d = doc;
+    d.queue = d.queue
+      .then(async () => {
+        // Already in these colors, or the session is gone.
+        if ((d.palette === C && !again) || this.themeScripts.get(sid) !== d) return;
+        const palette = C;
+        if (d.id) await this.cdp.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: d.id }, sid).catch(() => {});
+        d.id = null;
+        const { identifier } = await this.cdp.send(
+          "Page.addScriptToEvaluateOnNewDocument",
+          { source: selectPopupColors(palette), worldName: "termium", runImmediately: true },
+          sid,
+        );
+        d.id = identifier;
+        d.palette = palette;
+      })
+      .catch((e) => this.opts.log(`theme ${sid}: ${e}`));
+    return d.queue;
   }
 
   private async onAttached(p: any, parent?: string): Promise<void> {
@@ -875,6 +1074,7 @@ export class App {
       imageIds: [],
       phIds: [],
       placed: null,
+      placedHeight: 0,
     };
 
     const markerIdx = targetInfo.url.indexOf(MARKER);
@@ -900,12 +1100,13 @@ export class App {
       const middle = Date.now() - this.lastMiddlePress < 1500;
       if (middle) this.lastMiddlePress = 0; // one middle click, one background tab
       // A popup from a page you aren't looking at doesn't take focus either.
-      // A page another DevTools client opens (no opener in termium) waits in the
-      // background while the person is busy (editing the address, a prompt or
-      // help, or typing a moment ago): their draft and keys stay where they are.
-      // Popups and links from pages keep opening in front, as ever (the
-      // person's own clicks and keys open those).
-      const background = middle || (!!opener && opener !== this.focused) || (!opener && this.humanBusy());
+      // A page another DevTools client opens waits in the background while the
+      // person is busy (editing the address, a prompt or help, or typing a
+      // moment ago): their draft and keys stay where they are. Popups and links
+      // from the page they're on open in front if they just clicked or typed in
+      // it (that's what opens those), or have nothing open to lose.
+      const theirs = !!opener && opener === this.lastInputPage && Date.now() - this.lastKeyAt < 1500;
+      const background = middle || (opener ? opener !== this.focused || (this.humanEditing() && !theirs) : this.humanBusy());
       placement = { kind: "tab", space, index, editUrl: false, background };
     }
 
@@ -923,7 +1124,7 @@ export class App {
       this.cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }, sid),
       // No terminal to size it to (a session an agent started): a desktop-sized
       // page rather than the small headless window. A terminal attaching resizes it.
-      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", DETACHED_VIEWPORT, sid),
+      this.attached ? null : this.cdp.send("Emulation.setDeviceMetricsOverride", this.detachedViewport, sid),
     ]).catch((e) => this.opts.log(`setup ${sid}: ${e}`));
 
     // Put it into the model before applying metrics so it gets the right size.
@@ -932,6 +1133,7 @@ export class App {
       const old = placement.old;
       replacing.tab.root = replaceLeaf(replacing.tab.root, old, page);
       if (replacing.tab.focused === old) replacing.tab.focused = page;
+      old.replacedBy = page;
       this.pages.delete(old.sessionId);
       this.byTarget.delete(old.targetId);
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
@@ -947,14 +1149,17 @@ export class App {
       // An agent's tab opens in the background while the person is busy (checked as it arrives).
       if (placement.background || (placement.agent && this.humanBusy())) {
         if (space.active >= index && space.tabs.length > 1) space.active++;
+        // (An agent's says so itself.)
+        if (this.chromeless && this.ready && !placement.agent) this.showToast(`Opened tab ${index + 1} in the background`, 2000);
       } else {
         space.active = index;
         this.activeSpace = Math.max(0, this.spaces.indexOf(space));
+        if (this.ready && space.tabs.length > 1) this.sayTab();
       }
     } else {
       const tab = placement.tab;
       if (this.locateTab(tab)) {
-        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir);
+        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir, placement.before);
         tab.focused = page;
         tab.zoomed = false;
       } else {
@@ -970,11 +1175,10 @@ export class App {
     placed?.(page);
     await run();
     await setup;
-    const target = placement.kind === "replace" ? (placement.url === "about:blank" ? undefined : placement.url) : placement.url;
     // A new page stays on about:blank#termium-N (shown as an empty address)
     // until something navigates it; navigating it away here would race the
-    // user's first navigation.
-    if (target) this.navigate(page, target);
+    // user's first navigation. (One that came during the setup is newer: it stands.)
+    if (placement.url && page.navSeq === 0) this.navigate(page, placement.url);
     if (placement.kind !== "replace" && placement.editUrl && this.focused === page) this.openUrlPrompt(page, "");
     this.fullRedraw();
     this.onFirstPage?.();
@@ -984,6 +1188,7 @@ export class App {
   private onGone(page: Page | undefined): void {
     if (!page) return;
     this.clearForeign(page);
+    this.phTiles.delete(page);
     if (this.hoverPage === page) this.hoverPage = null;
     this.thumbs.delete(page);
     this.pages.delete(page.sessionId);
@@ -998,8 +1203,11 @@ export class App {
     }
 
     const loc = this.locate(page);
+    const shown = this.tab;
     if (loc) {
       const { space, tab } = loc;
+      // An open menu may be about this page, its tab, or a space that goes with it (redrawn away below).
+      if (tab === this.menuTab || (leaves(tab.root).length === 1 && space.tabs.length === 1)) this.menu = null;
       const root = removeLeaf(tab.root, page);
       if (root) {
         tab.root = root;
@@ -1031,6 +1239,7 @@ export class App {
       this.activeSpace = this.spaces.indexOf(space);
       void this.createPage({ kind: "tab", space, index: 0, editUrl: true });
     }
+    if (this.tab !== shown) this.sayTab();
     this.relayout();
     this.fullRedraw();
   }
@@ -1100,7 +1309,10 @@ export class App {
     if (!page || frameId !== page.targetId) return;
     page.loading = loading;
     if (loading) page.crashed = false;
-    else void this.refreshInfo(page);
+    // Chromeless, a brief line over the top says the focused page is loading, then what it is.
+    const say = this.chromeless && page === this.focused;
+    if (loading && say) this.navToast("◌ Loading…", 2000);
+    if (!loading) void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
     this.queueChrome();
   }
 
@@ -1116,6 +1328,7 @@ export class App {
         if (!page || (page.title === info.title && page.url === info.url)) continue;
         page.title = info.title;
         page.url = info.url;
+        this.remember(page);
         changed = true;
       }
       if (changed) this.queueChrome();
@@ -1129,6 +1342,7 @@ export class App {
       const { targetInfo } = await this.cdp.send("Target.getTargetInfo", { targetId: page.targetId });
       page.url = targetInfo.url;
       page.title = targetInfo.title;
+      this.remember(page);
       this.queueChrome();
     } catch {}
   }
@@ -1145,6 +1359,12 @@ export class App {
       return;
     }
     page.dialog = { type: p.type, message: p.message, defaultPrompt: p.defaultPrompt ?? "", sessionId: sid };
+    // A dialog ends a drag of its page's scrollbar, and drops the scroll it
+    // had waiting (it would only run once the dialog is answered).
+    if (this.barDrag?.page === page) {
+      this.barDrag = null;
+      this.pendingMoves.delete(page);
+    }
     const loc = this.locate(page);
     // A page termium is closing asks "leave?": show it. Otherwise a dialog in
     // a page you're not looking at waits (marked "!") instead of grabbing focus.
@@ -1222,9 +1442,9 @@ export class App {
     }
   }
 
-  /** Crashed. (A hung renderer is found by `responsive`; a slow server is neither.) */
+  /** Crashed, or being replaced. (A hung renderer is found by `responsive`; a slow server is neither.) */
   private wedged(page: Page): boolean {
-    return page.crashed;
+    return page.crashed || !!page.recovering;
   }
 
   /** Whether the page's renderer answers at all (a hung one never does). */
@@ -1237,13 +1457,15 @@ export class App {
 
   /** Navigates; a crashed page, or one whose renderer is hung, is replaced by a fresh one. */
   private go(page: Page, url: string): void {
-    if (this.wedged(page)) return this.recover(page, url);
+    if (this.wedged(page)) return void this.recover(page, url);
     this.navigate(page, url);
     this.watchHang(page, page.navSeq, url);
   }
 
   private reload(page: Page, ignoreCache = false): void {
-    if (this.wedged(page)) return this.recover(page, page.url);
+    if (this.wedged(page)) return void this.recover(page, page.url);
+    // Blocked on a dialog, it would reload without asking about unsaved changes.
+    if (page.dialog) return;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -1272,20 +1494,32 @@ export class App {
       await Bun.sleep(2000);
       if (page.navSeq !== seq || page.dialog || !this.pages.has(page.sessionId)) return;
       if (await this.responsive(page, 3000)) return;
-      if (page.navSeq === seq && !page.dialog && this.pages.has(page.sessionId)) {
+      if (page.navSeq === seq && !page.dialog && !page.recovering && this.pages.has(page.sessionId)) {
         this.showToast("The page stopped responding; opened it again");
-        this.recover(page, url);
+        void this.recover(page, url);
       }
     }, 8000);
   }
 
   /**
    * A crashed page (especially one that crashed mid-navigation) may not
-   * come back from a reload, so it's replaced in place by a fresh page.
+   * come back from a reload, so it's replaced in place by a fresh page
+   * (null: it never came). Asked again meanwhile, that page goes to the
+   * newer address.
    */
-  private recover(page: Page, url: string): void {
-    const target = url && !url.includes(MARKER) ? url : "about:blank";
-    void this.createPage({ kind: "replace", old: page, url: target });
+  private recover(page: Page, url: string): Promise<Page | null> {
+    const target = this.isPlaceholder(url) ? undefined : url;
+    if (page.recovering) {
+      page.recovering.placement.url = target;
+      return page.recovering.placed;
+    }
+    const placement: Placement = { kind: "replace", old: page, url: target };
+    const placed = this.placePage(placement).then((p) => {
+      if (!p) page.recovering = undefined;
+      return p;
+    });
+    page.recovering = { placement, placed };
+    return placed;
   }
 
   /** Closes a page the way a browser does: its beforeunload handler may ask first. */
@@ -1446,18 +1680,23 @@ export class App {
    * A terminal attached: draw everything for it from scratch, at its size.
    * Image ids and positions from an earlier terminal mean nothing to it.
    */
-  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string }): void {
+  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean; leader?: string }): void {
     if (t.cwd) this.cwd = t.cwd;
+    TRUECOLOR = !!t.truecolor;
+    this.setPalette(resolvePalette(t.theme, t.colors));
+    this.noteHint();
+    this.leader = t.leader ?? DEFAULT_LEADER;
     // Nothing half-typed on the previous terminal carries over (a pending
-    // Ctrl+B prefix would turn this one's first key into a command), nor
+    // leader key would turn this one's first key into a command), nor
     // anything it had open that takes keys (the update box, help, address
     // editing, a yes/no question): this terminal starts typing into the
     // page. (A page's own dialog or file chooser stays: the page waits on it.)
     this.resetInput();
     if (this.mode === "update" || this.mode === "help") this.mode = "normal";
-    if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "confirm")) this.prompt = null;
+    if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "find" || this.prompt.kind === "confirm")) this.prompt = null;
     this.terminalGen++;
     this.attached = true;
+    this.newsSaid = "";
     this.pixelMouse = t.pixelMouse;
     this.placeholders = t.placeholders;
     const shown = new Set(this.tab ? leaves(this.tab.root) : []);
@@ -1491,6 +1730,7 @@ export class App {
     this.rows = t.rows;
     this.cellW = t.cellW;
     this.cellH = t.cellH;
+    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     if (this.started) {
       this.relayoutAndRedraw();
       this.repaintSoon();
@@ -1520,7 +1760,15 @@ export class App {
     if (this.sheetSpace()) return this.drawChrome();
     if (this.covered()) return;
     for (const page of this.geom.keys()) if (page.imageIds.length) this.paint(page);
-    if (this.preview) out(this.sync(this.previewDraw() + this.cursorSeq()));
+    if (this.tabPreview) out(this.sync(this.drawOverlays() + this.cursorSeq()));
+  }
+
+  /** Draws the chrome (and <select> popups) in `p` from now on. */
+  private setPalette(p: Palette): void {
+    if (JSON.stringify(p) === JSON.stringify(C)) return;
+    C = p;
+    this.thumbs.clear(); // (their frames are in its colors)
+    for (const sid of this.themeScripts.keys()) void this.themeDocument(sid);
   }
 
   /** The terminal went away: stop drawing and stop the screencasts until one attaches again. */
@@ -1528,6 +1776,8 @@ export class App {
     this.terminalGen++;
     this.attached = false;
     this.resetInput();
+    if (this.prompt?.kind === "find") this.prompt = null;
+    this.syncFind();
     if (this.started) this.relayout();
   }
 
@@ -1538,31 +1788,52 @@ export class App {
    */
   private resetInput(): void {
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
+    this.menu = null;
+    this.reorder = null;
+    this.tabHover = -1;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
+    this.forgetThumbs();
+    this.sepPress = NO_SEP_PRESS;
     for (const { page, ev } of this.pageKeysDown.values()) {
       if (this.pages.has(page.sessionId)) this.sendKey(page, { ...ev, event: "release" });
     }
     for (const { page, ev } of this.syntheticDown.values()) {
       if (this.pages.has(page.sessionId)) this.domKey(page, { ...ev, event: "release" }, "keyup");
     }
+    this.releaseMouse();
+    this.paletteHeld.clear();
+    this.enterHeld = false;
+    this.drag = null;
+    this.barDrag = null;
+    this.hoverPage = null;
+    this.pageKeysDown.clear();
+    this.syntheticDown.clear();
+  }
+
+  /**
+   * Lets go of the mouse buttons held on a page (the terminal or the page's
+   * tab went away: their release won't come), telling the page. With
+   * `offPage` they're let go well off it, as outside a window: a drag ends,
+   * but a button or link pressed isn't clicked (unless it captures the pointer).
+   */
+  private releaseMouse(offPage = false): void {
     const at = this.mousePressedAt;
     if (this.mouseButtons && at && this.pages.has(at.page.sessionId)) {
+      this.pendingMoves.delete(at.page);
       let buttons = this.mouseButtons;
       for (const [bit, name] of [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]] as const) {
         if (!(buttons & bit)) continue;
         buttons &= ~bit;
         this.cdp
-          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
+          .send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at.x, y: offPage ? -100_000 : at.y, button: name, buttons, clickCount: 1 }, at.page.sessionId)
           .catch(() => {});
       }
     }
     this.mousePressedAt = null;
     this.mouseCapture = null;
     this.mouseButtons = 0;
-    this.drag = null;
-    this.hoverPage = null;
-    this.forgetThumbs();
-    this.pageKeysDown.clear();
-    this.syntheticDown.clear();
   }
 
   /** Drops input queued (before the app was ready) by a terminal that's gone. */
@@ -1575,6 +1846,7 @@ export class App {
     this.rows = rows;
     this.cellW = cellW;
     this.cellH = cellH;
+    this.menu = null; // placed for the old size
     if (this.started) {
       this.relayout();
       this.fullRedraw();
@@ -1588,17 +1860,120 @@ export class App {
     return Math.round(base * this.zoom * 100) / 100;
   }
 
+  private get detachedViewport() {
+    return { ...DETACHED_VIEWPORT, deviceScaleFactor: this.opts.scale ?? DETACHED_VIEWPORT.deviceScaleFactor };
+  }
+
   private mainCol(): number {
-    return (this.sidebar || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
+    return ((this.sidebar && !this.chromeless) || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
   }
 
   private paneArea(): Rect {
     const col = this.mainCol();
-    return { col, row: TOP_ROWS + 1, cols: Math.max(1, this.cols - col + 1), rows: Math.max(1, this.rows - TOP_ROWS) };
+    const top = this.chromeless ? 0 : TOP_ROWS;
+    return { col, row: top + 1, cols: Math.max(1, this.cols - col + 1), rows: Math.max(1, this.rows - top) };
+  }
+
+  /** The address line's row (chromeless: over the top row, while it shows). */
+  private barRow(): number {
+    return this.chromeless ? 1 : 2;
+  }
+
+  /**
+   * Turns chromeless mode on or off (null: the other way round); says so in
+   * a toast.
+   */
+  setChromeless(on: boolean | null = null): boolean {
+    const next = on ?? !this.chromeless;
+    if (next !== this.chromeless) {
+      this.chromeless = next;
+      // (The bars showed any update news so far.)
+      this.newsSaid = this.newsKey();
+      // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
+      // (With no terminal attached, the next one gets it.)
+      if (next) this.hintedFor = "";
+      if (next) this.navToast(this.chromelessHint(), 2500, true);
+      else if (this.toast?.hint) this.toast = null;
+      this.relayoutAndRedraw();
+    }
+    return this.chromeless;
+  }
+
+  /** Chromeless from the start for a terminal about to attach (termium --chromeless), which draws it and shows the hint. */
+  startChromeless(): void {
+    if (this.chromeless) return;
+    this.chromeless = true;
+    this.hintedFor = "";
+  }
+
+  private chromelessHint(): string {
+    const full = `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
+    return width(full) + 2 <= this.cols ? full : `Ctrl+L: address · ${this.leaderLabel(true)} F: bars`;
+  }
+
+  /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
+  private noteHint(): void {
+    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hintedFor = this.leader;
+  }
+
+  /** The leader the hint last named (termium --chromeless: with the first page's title, or its first address box): another terminal's may be another key. */
+  private hintedFor = "";
+
+  /** Chromeless: a page finished loading (a blank one has nothing to say). */
+  private sayTitle(page: Page): void {
+    if (!displayUrl(page)) return;
+    if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
+    const title = pageTitle(page);
+    this.noteHint();
+    if (this.hintedFor === this.leader) return void this.navToast(title, 1500);
+    const hint = ` · ${this.leaderLabel()} F shows the bars`;
+    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
+  }
+
+  /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
+  private stripWanted(): boolean {
+    const p = this.prompt;
+    // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
+    const spaces = this.mode === "spaces" && this.mainCol() === 1;
+    // (A crashed page's picture looks alive: the line, with its ✖, stays.)
+    return this.toastShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
+  }
+
+  private toastShows(): boolean {
+    return !!this.toast && this.toast.until > Date.now();
+  }
+
+  /** The chromeless line shows only for a toast: it came by itself, so it has nothing to click (see chromeClick). */
+  private stripIsToast(): boolean {
+    const p = this.prompt;
+    return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && !this.focused?.crashed;
+  }
+
+  /** Chromeless: a toast, with the whole top row to itself. */
+  private toastLine(col: number, w: number): string {
+    return at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${this.toast?.text ?? ""} `, w) + RESET;
+  }
+
+  /** The update news (and what it was about) the chromeless line last showed. */
+  private newsSaid = "";
+
+  private newsKey(): string {
+    return this.updateBox && this.updatesShown ? `${this.updateBox.state} ${this.updateBox.tag}` : "";
+  }
+
+  /** Chromeless, update news has no bar to stay in: a toast says it once (then it's in the Ctrl+B line). */
+  private sayNews(): void {
+    const key = this.newsKey();
+    if (!this.chromeless || key === this.newsSaid || (key && (this.toastShows() || this.mode !== "normal" || this.prompt))) return;
+    this.newsSaid = key;
+    const text = this.notice(this.cols - this.mainCol() - 1).text.trim();
+    if (text) this.showToast(text, 6000);
   }
 
   /** Recomputes pane geometry and fixes every page's viewport and screencast. */
   relayout(): void {
+    // A menu is about what was shown when it opened (a tab, its panes): another tab now, it goes.
+    if (this.menu && this.menuTab !== this.tab) this.menu = null;
     this.syncPrompt();
     this.noteShown();
     this.geom.clear();
@@ -1606,15 +1981,37 @@ export class App {
     const tab = this.tab;
     const visible = new Set<Page>();
     if (tab && this.attached) {
-      const multi = leaves(tab.root).length > 1;
+      // (A zoomed pane keeps its header, except chromeless: there it fills the terminal. No scrollbar then either.)
+      const multi = leaves(tab.root).length > 1 && !(tab.zoomed && this.chromeless);
       const root = tab.zoomed ? leaf(tab.focused) : tab.root;
-      const { panes, seps } = computeLayout(root, this.paneArea(), multi);
+      const { panes, seps } = computeLayout(root, this.paneArea(), multi, !this.chromeless);
       for (const p of panes) {
         this.geom.set(p.item, p);
         if (p.content.cols > 0 && p.content.rows > 0) visible.add(p.item);
       }
       this.seps = tab.zoomed ? [] : seps;
     }
+    // Panes or dividers moved: what the pointer was on (an arrow, a divider) may be elsewhere now; it shows again on the next move.
+    const key = [...[...this.geom.values()].map((g) => g.rect), ...this.seps.map((x) => x.rect)]
+      .map((r) => `${r.col},${r.row},${r.cols},${r.rows}`).join(";");
+    if (key !== this.layoutKey) {
+      this.layoutKey = key;
+      const shown = !!this.preview && !this.preview.menu;
+      if (this.splitPad || this.sepHover) this.queueChrome();
+      this.splitPad = null;
+      this.sepHover = null;
+      if (shown) {
+        this.preview = null;
+        setTimeout(() => this.fullRedraw(), 0);
+      }
+    }
+    // (Another tab may be laid out just the same: its panes and dividers aren't the ones pointed at.)
+    if (this.preview && !this.geom.has(this.preview.page)) this.preview = null;
+    if (this.splitPad && !this.geom.has(this.splitPad.page)) this.splitPad = null;
+    if (this.sepHover && !this.seps.some((x) => x.split === this.sepHover)) this.sepHover = null;
+    if (this.drag && !this.seps.some((x) => x.split === this.drag!.sep.split)) this.drag = null;
+    // The page a button is held on isn't shown any more, so it wouldn't get the release either.
+    if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
@@ -1752,7 +2149,7 @@ export class App {
     const css = page.css;
     // (A background tab never shown yet has no size of its own: it gets one when shown.)
     if (!css && this.attached) return;
-    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : DETACHED_VIEWPORT;
+    const want = css ? { width: css.w, height: css.h, deviceScaleFactor: css.dsf } : this.detachedViewport;
     const size = await this.pageSize(page);
     if (!size || (this.attached && this.geom.has(page)) || (Math.abs(size.w - want.width) <= 1 && Math.abs(size.h - want.height) <= 1)) return;
     // Put back at most once a second; a change meanwhile (a client letting go
@@ -1761,9 +2158,40 @@ export class App {
     if (since < 1000) return void this.trailingSizeCheck(page, 1000 - since);
     page.reassertedAt = Date.now();
     this.opts.log(`page ${page.num}: resized to ${size.w}x${size.h} while detached; restoring ${want.width}x${want.height}`);
-    await this.cdp
-      .send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId)
-      .catch(() => {});
+    const put = () =>
+      this.cdp.send("Emulation.setDeviceMetricsOverride", { ...DETACHED_VIEWPORT, ...want, mobile: false }, page.sessionId).catch(() => {});
+    await put();
+    if (!(await this.lostPixelRatio(page, size, want)) || page.css !== css || (this.attached && this.geom.has(page))) return;
+    void this.cdp.send("Emulation.clearDeviceMetricsOverride", {}, page.sessionId).catch(() => {});
+    await put();
+  }
+
+  /**
+   * Put back after another client let go, an override the browser already
+   * has gives the page its size but not its pixel ratio (until it's cleared
+   * and set anew). Clearing would take a viewport from a client still
+   * connected, so only a page nobody holds counts: one that was at its own
+   * window's size (`was`), less the frame, and took the size it was given.
+   */
+  private async lostPixelRatio(
+    page: Page,
+    was: { w: number; h: number },
+    want: { width: number; height: number; deviceScaleFactor: number },
+  ): Promise<boolean> {
+    // (The size can take most of a second to land on a tab behind another one, or on a busy page.)
+    for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(50)) {
+      const probe = this.cdp
+        .send("Runtime.evaluate", { expression: "[innerWidth, innerHeight, devicePixelRatio, outerWidth, outerHeight]", returnByValue: true }, page.sessionId)
+        .then((r) => (r?.result?.value ?? []) as number[])
+        .catch((): number[] => []);
+      const [w = 0, h = 0, dpr = 0, outerW, outerH] = await Promise.race([probe, Bun.sleep(1000).then((): number[] => [])]);
+      if (outerW === undefined || outerH === undefined) continue; // busy
+      const frame = { w: outerW - was.w, h: outerH - was.h };
+      if (frame.w < 0 || frame.w > 40 || frame.h < 0 || frame.h > 160) return false;
+      if (Math.abs(w - want.width) <= 1 && Math.abs(h - want.height) <= 1) return Math.abs(dpr - want.deviceScaleFactor) >= 0.02;
+      if (w !== was.w || h !== was.h) return false; // another client's size by now
+    }
+    return false;
   }
 
   /** Looks at a page's size again in `ms` (once, however many changes come meanwhile). */
@@ -1972,6 +2400,9 @@ export class App {
   private onFrame(p: any, sid: string | undefined): void {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page) return;
+    // Any frame may mean it scrolled, even one that isn't painted (at HiDPI,
+    // one with the same picture as the last).
+    if (this.geom.get(page)?.bar) this.trackScroll(page);
     const m = p.metadata;
     // Just after a resize or a restarted screencast (until a frame of the new
     // shape comes, for 2 s at most), a frame of the viewport as it was can
@@ -2047,10 +2478,76 @@ export class App {
     if (this.nextImage > 0xfffffff0) this.nextImage = 1;
     // New picture placed first, old one deleted after, in one synchronized update.
     const replaces = page.imageIds[0] ?? null;
-    out(this.sync(drawImage(page.lastFrame, id, replaces, r.row, r.col, r.cols, r.rows) + this.takeStale() + this.cursorSeq()), done);
+    // Under the chromeless address line, the picture's top row is left out (the rest stays where it was).
+    const skip = this.underStrip(r) ? 1 : 0;
+    if (r.rows - skip < 1) {
+      // A one-row pane: nothing of it shows meanwhile.
+      this.staleImages.push(...page.imageIds);
+      page.imageIds = [];
+      page.placed = null;
+      out(this.sync(this.takeStale() + this.cursorSeq()));
+      return false;
+    }
+    // An open menu or a split preview over the pane: the picture goes around it (it would hide the text).
+    const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
+    let pieces = [whole];
+    for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
+    const size = pieces.length === 1 && pieces[0] === whole ? null : pngSize(page.lastFrame);
+    const draw = size
+      ? drawImagePieces(page.lastFrame, id, replaces, pieces.map((p) => {
+          const x = Math.round(((p.col - r.col) * size.w) / r.cols);
+          const y = Math.round(((p.row - r.row) * size.h) / r.rows);
+          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * size.w) / r.cols) - x);
+          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * size.h) / r.rows) - y);
+          return { ...p, x, y, w, h };
+        }))
+      : drawImage(page.lastFrame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(pngHeight(page.lastFrame) / r.rows) : 0);
+    out(this.sync(draw + this.takeStale() + this.cursorSeq()), done);
     page.imageIds = [id];
     page.placed = { ...r };
+    page.placedHeight = pngHeight(page.lastFrame);
     return true;
+  }
+
+  /**
+   * The chromeless address line came or went (see strip): the pictures under
+   * it are placed again around it, from the copies the terminal has (sending
+   * them anew at every Ctrl+B would be megabytes). Text for this update.
+   */
+  private replaceUnderStrip(): string {
+    if (this.covered()) return "";
+    const area = this.paneArea();
+    let s = this.placeholders ? "" : `${RESET}${at(1, area.col)}${" ".repeat(area.cols)}`;
+    for (const [page, { content: r }] of this.geom) {
+      if (r.row !== 1 || page === this.panelPage) continue;
+      const skip = this.strip ? 1 : 0;
+      const id = page.imageIds[0];
+      if (this.holes().length || !page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
+        this.paint(page);
+      } else if (!this.placeholders) {
+        const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
+        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY);
+      } else if (!skip) {
+        // (The line was written over the top row's cells: those again, each tile's as it was cut.)
+        const nx = page.imageIds.length > 1 ? Math.ceil(r.cols / PLACEHOLDER_MAX) : 1;
+        for (let x = 0; x < nx; x++) {
+          const c0 = Math.floor((x * r.cols) / nx);
+          const c1 = Math.floor(((x + 1) * r.cols) / nx);
+          s += placeholderCells(this.phHigh, this.phColour(page.phIds[x]!), this.phRgb, 1, r.col + c0, c1 - c0, 1);
+        }
+      }
+    }
+    return s;
+  }
+
+  /** The cell shows that pane's page (not the chromeless address line over its top row). */
+  private onPage(g: PaneGeom<Page>, col: number, row: number): boolean {
+    return inRect(g.content, col, row) && !(this.strip && row === 1);
+  }
+
+  /** The pane's top row is under the chromeless address line (shown for now). */
+  private underStrip(r: Rect): boolean {
+    return this.strip && r.row === 1;
   }
 
   /**
@@ -2101,8 +2598,13 @@ export class App {
       const cols = Math.min(t.cols, PLACEHOLDER_MAX);
       const rows = Math.min(t.rows, PLACEHOLDER_MAX);
       s += transmitVirtual(data, ids[i]!, cols, rows);
-      if (moved) s += placeholderCells(this.phHigh, this.phColour(indexes[i]!), this.phRgb, t.row, t.col, cols, rows);
+      // (Under the chromeless address line, a top tile's first row of cells is left to it.)
+      const skip = t.row === r.row && this.underStrip(r) ? 1 : 0;
+      if (moved) s += placeholderCells(this.phHigh, this.phColour(indexes[i]!), this.phRgb, t.row, t.col, cols, rows, skip);
     });
+    this.phTiles.set(page, tiles.map((t, i) => ({ row: t.row, col: t.col, cols: t.cols, rows: t.rows, index: indexes[i]! })));
+    // Cells written just now over an open menu or a preview: they go back on top.
+    if (moved) s += this.drawOverlays();
     out(this.sync(s + this.cursorSeq()), done);
     page.imageIds = ids;
     page.placed = { ...r };
@@ -2132,7 +2634,7 @@ export class App {
     // the terminal may show other programs' pictures (other tmux panes),
     // so nothing is ever deleted wholesale.
     // A tab preview goes; a contact sheet is drawn again from scratch.
-    this.preview = null;
+    this.tabPreview = null;
     this.dropThumbs();
     const s = SYNC_START + RESET + this.takeStale();
     for (const page of this.pages.values()) page.placed = null;
@@ -2147,21 +2649,82 @@ export class App {
     }
   }
 
-  /** The pane area shows an overlay (help, the update box, a contact sheet), not the pages. */
+  /** The pane area shows an overlay (help, the update box, the popup address bar, a contact sheet), not the pages. */
   private covered(): boolean {
-    return this.mode === "help" || this.mode === "update" || this.sheetSpace() !== null;
+    return this.mode === "help" || this.mode === "update" || !!this.palette() || this.sheetSpace() !== null;
   }
+
+  /** The popup address bar, if it's up (it steps aside while panes are resized, to show them). */
+  private palette(): UrlPrompt | null {
+    return this.prompt?.kind === "url" && this.mode !== "resize" ? this.prompt : null;
+  }
+
+  /** The popup address bar was drawn: once it's gone, the pages are drawn again. */
+  private paletteShown = false;
+  /** Mouse buttons pressed on the popup address bar (or just after it closed) and still down: their moves and releases go nowhere. */
+  private paletteHeld = new Set<number>();
+  /** The last click that ran a row of it, or of a menu, or answered a prompt. */
+  private rowClick = { time: 0, col: 0, row: 0 };
 
   private drawChrome(): void {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    // A question that comes up under a menu (a dialog, "Quit anyway?") is what to answer now: the menu goes.
+    if (this.menu && this.prompt && this.prompt !== this.menuPrompt) {
+      this.menu = null;
+      if (!this.redrawing) return this.fullRedraw();
+    }
+    this.syncFind();
+    if (this.tabPreview && !this.previewStands()) this.dropTabPreview();
     let s = "\x1b[?25l";
+    this.clicks.clear();
+    this.padHits = [];
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
     if (mainCol > 1) s += this.drawSidebar();
-    s += this.drawTabBar(mainCol, mainW);
-    s += this.drawUrlBar(mainCol, mainW);
+    this.sayNews();
+    const strip = this.chromeless && this.stripWanted();
+    if (strip !== this.strip) {
+      this.strip = strip;
+      // (Coming back from the popup, everything is drawn again below.)
+      if (!this.redrawing && !(this.paletteShown && !this.palette())) s += this.replaceUnderStrip();
+    }
+    if (!this.chromeless) {
+      s += this.drawTabBar(mainCol, mainW);
+      s += this.drawUrlBar(mainCol, mainW);
+    } else {
+      // (Nothing of the bars to click, unless the address line shows.)
+      this.tabHits = [];
+      this.newTabHit = null;
+      this.badgeHit = null;
+      this.navHits = null;
+      this.noticeHit = null;
+      this.promptCursor = null;
+    }
+    // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
+    const stripLine = () => {
+      this.clicks.clearRow(1);
+      this.padHits = this.padHits.filter((h) => h.row !== 1);
+      return this.stripIsToast() ? this.toastLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
+    };
+    if (strip) s += stripLine();
+    const palette = this.palette();
+    if (!palette) this.paletteHits = null;
+    if (this.paletteShown && !palette) {
+      this.paletteShown = false;
+      if (!this.redrawing) return this.fullRedraw();
+    }
+    const sheet = this.sheetSpace();
+    if (this.sheetShown && !sheet) {
+      // The contact sheet went (or a page's dialog, a prompt or a menu came up over it): the panes show again.
+      this.sheetShown = false;
+      this.hoverSheet = null;
+      this.thumbAreas = [];
+      this.thumbHits = [];
+      this.dropThumbs();
+      if (!this.redrawing) return this.fullRedraw();
+    }
     if (this.mode === "help") {
       out(this.sync(s + RESET + this.helpOverlay() + this.cursorSeq()));
       return;
@@ -2170,22 +2733,24 @@ export class App {
       out(this.sync(s + RESET + this.updateOverlay() + this.cursorSeq()));
       return;
     }
-    if (this.hoverSheet && this.prompt) {
-      // A page's dialog (or another prompt) came up: the panes show again for it.
-      if (!this.redrawing) return this.hideHover();
-      this.hoverSheet = null;
-      this.thumbAreas = [];
-      this.thumbHits = [];
-      this.dropThumbs();
+    if (palette) {
+      this.paletteShown = true;
+      const line = strip ? stripLine() : ""; // (first: the text cursor is the box's)
+      const box = this.paletteOverlay(palette);
+      // (Over the box's surroundings, not the box, should it reach the top.)
+      const over = this.paletteHits && this.paletteHits.box.row > 1 && strip ? line : "";
+      out(this.sync(s + RESET + box + over + this.cursorSeq()));
+      return;
     }
-    const sheet = this.sheetSpace();
     if (sheet) {
+      this.sheetShown = true;
       out(this.sync(s + RESET + this.sheetOverlay(sheet) + this.takeStale() + this.cursorSeq()));
       return;
     }
     s += this.drawPaneChrome();
     s += this.dialogPanel();
-    s += this.previewDraw();
+    if (strip) s += stripLine();
+    s += this.drawOverlays();
     out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
   }
 
@@ -2195,36 +2760,46 @@ export class App {
     const line = (row: number, text: string, style: string) => {
       s += at(row, 1) + style + fit(text, w) + RESET;
     };
-    const base = bg(C.mantle) + fg(C.subtext);
-    line(1, " termium", bg(C.mantle) + fg(C.mauve) + BOLD);
-    line(2, " SPACES", base + "\x1b[2m");
-    this.spaceHits = [];
+    const base = bg(C.panel) + fg(C.muted);
+    line(1, " termium", bg(C.panel) + fg(C.accent) + BOLD);
+    // Hides the sidebar (Ctrl+B b); in the spaces picker it shows because of the picker: leaves it.
+    s += at(1, w - 2) + bg(C.panel) + fg(C.dim) + " « " + RESET;
+    this.clicks.add(1, w - 2, 3, (b) => {
+      if (b !== 0) return;
+      // Shown only for the spaces picker: putting the picker away hides it again.
+      if (this.mode === "spaces" && (!this.sidebar || this.chromeless)) this.setMode("normal");
+      else this.chromeAction("b");
+    });
+    line(2, " SPACES", base + fg(C.dim));
     let row = 3;
     const fits = Math.max(1, this.rows - 4);
     const keep = this.mode === "spaces" ? this.spaceCursor : this.activeSpace;
-    const firstSpace = Math.max(0, Math.min(keep - fits + 1, this.spaces.length - fits));
+    // (A space being dragged: the list stays put under the pointer.)
+    const top = this.reorder?.kind === "space" ? this.spaceHits[0]?.index ?? 0 : keep - fits + 1;
+    const firstSpace = Math.max(0, Math.min(top, this.spaces.length - fits));
+    this.spaceHits = [];
     this.spaces.forEach((space, i) => {
       if (i < firstSpace || row > this.rows - 2) return;
       const active = i === this.activeSpace;
       const cursor = this.mode === "spaces" && i === this.spaceCursor;
       const marker = cursor ? "▸" : active ? "●" : " ";
       const count = `${space.tabs.length}`;
-      const name = truncate(`${marker} ${i + 1} ${space.name}`, w - count.length - 2);
+      const on = cursor ? C.hover : active ? C.surface : C.panel;
+      const ink = cursor || active ? C.text : C.muted;
+      // " name count ": a blank before, between and after.
+      const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
       const text = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
-      const style = cursor
-        ? bg(C.surface1) + fg(C.text) + BOLD
-        : active
-          ? bg(C.surface0) + fg(C.text) + BOLD
-          : base;
-      line(row, text, style);
+      // Exactly w columns already (fit would strip a fade's colors).
+      s += at(row, 1) + bg(on) + fg(ink) + (cursor || active ? BOLD : "") + text + RESET;
       this.spaceHits.push({ row, index: i });
       row++;
     });
     this.newSpaceRow = row <= this.rows - 1 ? row : -1;
-    if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.overlay));
+    if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.dim));
     for (; row < this.rows; row++) line(row, "", base);
-    const hint = this.mode === "spaces" ? " j/k Enter Esc" : " ^B ? for keys";
-    line(this.rows, hint, base + fg(C.overlay));
+    const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
+    line(this.rows, hint, base + fg(C.dim));
+    if (this.mode !== "spaces") this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
     return s;
   }
 
@@ -2236,27 +2811,39 @@ export class App {
     this.badgeHit = badge && bw ? [col + w, col + full] : null;
     const space = this.space;
     const tabs = space?.tabs ?? [];
-    const items = tabs.map((tab, i) => {
+    const active = space?.active ?? 0;
+    // A tab's label, its title cut to `max` columns.
+    const item = (i: number, max: number) => {
+      const tab = tabs[i]!;
       const pages = leaves(tab.root);
       const title = pageTitle(tab.focused);
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       const dot = pages.some((p) => p.dialog) ? "! " : pages.some((p) => p.loading) ? "◌ " : "";
-      return ` ${i + 1} ${dot}${truncate(title, 22)}${extra} `;
-    });
+      const cut = i === active ? clip(title, max, C.text, C.background) : clip(title, max, C.dim, C.backdrop);
+      // The active tab and the one under the pointer show a close button (its room is kept on every tab, so tabs don't shift).
+      const close = i === active || i === this.tabHover ? "× " : "  ";
+      return ` ${i + 1} ${dot}${cut}${extra} ${close}`;
+    };
+    const items = tabs.map((_, i) => item(i, 22));
     const plus = " + ";
     // Scroll so the active tab is visible.
     let first = 0;
-    const active = space?.active ?? 0;
     const total = (from: number, to: number) => items.slice(from, to + 1).reduce((a, t) => a + width(t) + 1, 0);
     const markers = (from: number) => (from > 0 ? 1 : 0) + (active < items.length - 1 ? 1 : 0);
     while (first < active && total(first, active) + width(plus) + markers(first) > w) first++;
+    // A tab being dragged: the bar stays put under the pointer.
+    if (this.reorder?.kind === "tab") first = Math.max(0, Math.min(this.tabRange.first, items.length - 1));
+    // Scrolled by hand (wheel, ‹ ›): that, whether or not the active tab is in view.
+    else if (this.tabScroll !== null && this.tabScrollFor === this.tab) first = Math.max(0, Math.min(this.tabScroll, items.length - 1));
+    else this.tabScroll = null;
 
-    let s = at(1, col) + bg(C.crust);
+    let s = at(1, col) + bg(C.backdrop);
     let used = 0;
     this.tabHits = [];
     if (first > 0) {
       // Tabs scrolled off to the left.
-      s += fg(C.peach) + "‹";
+      s += fg(C.orange) + "‹";
+      this.clicks.add(1, col, 1, (b) => b === 0 && this.scrollTabs(-1));
       used += 1;
     }
     let last = first - 1;
@@ -2264,42 +2851,65 @@ export class App {
       const text = items[i]!;
       const tw = width(text);
       const more = i < items.length - 1 ? 1 : 0; // room for a "›" if tabs follow
-      if (used + tw + width(plus) + more > w) break;
+      if (used + tw + 1 + width(plus) + more > w) break; // the tab, its "│", "+" and maybe "›"
       last = i;
-      const style = i === active ? bg(C.base) + fg(C.text) + BOLD : bg(C.crust) + fg(C.overlay);
-      s += style + text + RESET + bg(C.crust) + fg(C.surface1) + "│";
+      const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
+      s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
+      const x = col + used + tw - 2;
+      if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += tw + 1;
     }
     if (last < first && items.length > 0) {
-      // Not even the active tab fits whole: show it cut to the space there is.
-      const room = Math.max(1, w - used - width(plus) - (active < items.length - 1 ? 1 : 0));
-      const text = truncate(items[active]!, room);
-      s += bg(C.base) + fg(C.text) + BOLD + text + RESET + bg(C.crust);
-      this.tabHits.push({ start: col + used, end: col + used + width(text), index: active });
+      // Not even the first tab shown (the active one, unless scrolled by hand) fits whole: cut it to the space there is.
+      const room = Math.max(1, w - used - width(plus) - (first < items.length - 1 ? 1 : 0));
+      // The title gives way first; the whole label is cut only if its number, pane count and × don't fit.
+      const [ink, on] = first === active ? [C.text, C.background] : [C.dim, C.backdrop];
+      const frame = width(item(first, 0));
+      const text = room >= frame ? item(first, Math.min(22, room - frame)) : clip(item(first, Infinity), room, ink, on);
+      s += bg(on) + fg(ink) + (first === active ? BOLD : "") + text + RESET + bg(C.backdrop);
+      this.tabHits.push({ start: col + used, end: col + used + width(text), index: first });
+      const [i, x] = [first, col + used + width(text) - 2];
+      if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += width(text);
-      last = active;
+      last = first;
     }
+    this.tabRange = { first, last };
     if (last < items.length - 1) {
       // Tabs that don't fit on the right.
-      s += bg(C.crust) + fg(C.peach) + "›";
+      s += bg(C.backdrop) + fg(C.orange) + "›";
+      this.clicks.add(1, col + used, 1, (b) => b === 0 && this.scrollTabs(1));
       used += 1;
     }
     this.newTabHit = { start: col + used, end: col + used + width(plus) };
-    s += bg(C.crust) + fg(C.subtext) + plus;
+    s += bg(C.backdrop) + fg(C.muted) + plus;
     used += width(plus);
     const label = this.space ? ` ${this.space.name} ` : "";
     const pad = w - used;
     if (pad > 0) {
-      s += bg(C.crust) + fg(C.overlay) + (pad > width(label) + 1 ? " ".repeat(pad - width(label)) + label : " ".repeat(pad));
+      s += bg(C.backdrop) + fg(C.dim) + (pad > width(label) + 1 ? " ".repeat(pad - width(label)) + label : " ".repeat(pad));
     }
     if (badge && bw) s += RESET + at(1, col + w) + badge.style + truncate(badge.text, bw);
     return s + RESET;
   }
 
+  /**
+   * The attached terminal's leader as shown: "Ctrl+B" / "Ctrl+Space", or
+   * `short`, "^B" / "^Space". Text naming the leader uses this, never a
+   * fixed "Ctrl+B": inside tmux or herdr it may be another key.
+   */
+  leaderLabel(short = false): string {
+    return labelOf(this.leader, short);
+  }
+
+  /** The keys of a leader command as menus show them ("^B v"). */
+  private leaderKeys(key: string): string {
+    return `${this.leaderLabel(true)} ${key}`;
+  }
+
   private modeLabel(): string {
     switch (this.mode) {
-      case "prefix": return " ^B ";
+      case "prefix": return ` ${this.leaderLabel(true)} `;
       case "resize": return " RESIZE ";
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
@@ -2308,10 +2918,10 @@ export class App {
     }
   }
 
-  private drawUrlBar(col: number, w: number): string {
+  private drawUrlBar(col: number, w: number, row = 2): string {
     const page = this.focused;
-    const barBg = bg(C.base);
-    let s = at(2, col) + barBg;
+    const barBg = bg(C.background);
+    let s = at(row, col) + barBg;
     const mode = this.modeLabel();
     const zoom = this.zoom !== 1 ? ` ${Math.round(this.zoom * 100)}% ` : "";
     const toast = this.toast && this.toast.until > Date.now() ? ` ${this.toast.text} ` : "";
@@ -2319,35 +2929,81 @@ export class App {
     // Update news, unless a toast has something to say right now; the address keeps 20 columns.
     const notice = toast ? { text: "", style: "" } : this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
     const right = (toast || notice.text) + zoom;
-    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
+    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 18 - modeW)));
 
     const prompt = this.prompt;
+    // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
+    const [yes, no] = [() => this.answerPrompt(true), () => this.answerPrompt(false)];
+    const buttons = (list: Answer[], room: number, need: number, gap = C.yellow) => {
+      const measure = (keys: boolean) => {
+        const texts = list.map(([label, key]) => (keys ? ` ${label}  ${key} ` : ` ${label} `));
+        return { texts, w: texts.reduce((a, t) => a + width(t) + 1, 0) };
+      };
+      const all = measure(true);
+      const { texts, w: bw } = room - all.w >= need ? all : measure(false);
+      let left = Math.max(0, room);
+      return {
+        w: Math.min(bw, left),
+        draw: (x: number) => {
+          let out = "";
+          list.forEach(([, , run], i) => {
+            if (left < 2) return; // (a very narrow line: what fits of them)
+            const text = truncate(texts[i]!, left - 1);
+            out += bg(gap) + " " + bg(C.background) + fg(C.text) + BOLD + text + RESET;
+            this.clicks.add(row, x + 1, width(text), (b) => b === 0 && run());
+            x += width(text) + 1;
+            left -= width(text) + 1;
+          });
+          return out;
+        },
+      };
+    };
     if (prompt && prompt.kind === "confirm") {
-      const text = fit(` ⚠ ${prompt.message}  [Enter] Yes  [Esc] No`, w - modeW);
+      const msg = ` ⚠ ${prompt.message}`;
+      const b = buttons([["Yes", "Enter", yes], ["No", "Esc", no]], w - modeW, width(msg));
+      const room = Math.max(0, w - modeW - b.w);
+      // The question itself ("Quit anyway?") stays whole: the reason before it is cut.
+      const ask = /[^.]*\?$/.exec(msg)?.[0] ?? "";
+      const cut = room - width(ask);
+      const text = width(msg) <= room || cut < 6
+        ? clip(msg, room, C.onYellow, C.yellow, true)
+        : clip(msg.slice(0, -ask.length), cut, C.onYellow, C.yellow, true) + ask;
       this.promptCursor = null;
       this.navHits = null;
-      return s + bg(C.yellow) + fg(C.crust) + BOLD + text + RESET + bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
+      return s + bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET + b.draw(col + width(text)) +
+        bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
     }
     if (prompt && prompt.kind === "dialog") {
       const d = prompt.page.dialog;
       const label =
         d?.type === "prompt" ? `${d.message} ` :
-        d?.type === "confirm" ? `${d?.message}  [Enter] OK  [Esc] Cancel` :
-        d?.type === "beforeunload" ? "Leave this page? [Enter] Leave  [Esc] Stay" :
-        `${d?.message ?? ""}  [Enter] OK`;
-      const fieldW = w - modeW - 4;
-      let text = fit(` ⚠ ${label}`, d?.type === "prompt" ? Math.min(width(label) + 4, Math.floor(fieldW / 2)) : fieldW);
-      s += bg(C.yellow) + fg(C.crust) + BOLD + text + RESET;
+        d?.type === "beforeunload" ? "Leave this page?" :
+        `${d?.message ?? ""}`;
+      const room = w - modeW;
+      const labelW = width(` ⚠ ${label}`);
       if (d?.type === "prompt") {
-        const rest = w - modeW - width(text);
+        const b = buttons([["OK", "Enter", yes], ["Cancel", "Esc", no]], room, labelW + 12);
+        // Too narrow for a question, an answer and buttons: Enter and Esc still answer.
+        const bw = room - b.w >= 24 ? b.w : 0;
+        const text = clip(` ⚠ ${label}`, Math.min(labelW, Math.max(Math.floor((room - bw) / 2), room - bw - 16)), C.onYellow, C.yellow, true);
+        s += bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET;
+        const rest = room - width(text) - bw;
         const v = prompt.edit.view(rest - 2);
-        this.promptCursor = { row: 2, col: col + width(text) + 1 + v.cursorCol };
-        s += bg(C.surface0) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
+        this.promptCursor = { row, col: col + width(text) + 1 + v.cursorCol };
+        s += bg(C.surface) + fg(C.text) + " " + fit(v.text, rest - 1) + RESET;
+        if (bw) s += b.draw(col + room - bw);
       } else {
+        const b = buttons(
+          d?.type === "beforeunload" ? [["Leave", "Enter", yes], ["Stay", "Esc", no]] :
+          d?.type === "confirm" ? [["OK", "Enter", yes], ["Cancel", "Esc", no]] :
+          [["OK", "Enter", yes]],
+          room, labelW,
+        );
+        const text = clip(` ⚠ ${label}`, Math.max(0, room - b.w), C.onYellow, C.yellow, true);
         this.promptCursor = null;
-        s += barBg + " ".repeat(Math.max(0, w - modeW - width(text)));
+        s += bg(C.yellow) + fg(C.onYellow) + BOLD + text + RESET + b.draw(col + width(text));
       }
-      s += bg(C.mauve) + fg(C.crust) + BOLD + mode + RESET;
+      s += bg(C.accent) + fg(C.onAccent) + BOLD + mode + RESET;
       this.navHits = null;
       return s;
     }
@@ -2355,10 +3011,11 @@ export class App {
     const back = " ← ";
     const fwd = " → ";
     const reload = page?.loading ? " ✕ " : " ⟳ ";
-    const btnStyle = barBg + fg(C.subtext);
+    const btnStyle = barBg + fg(C.muted);
     s += btnStyle + back + fwd + reload + " ";
     const urlStart = col + width(back + fwd + reload) + 1;
-    const fieldW = Math.max(4, w - (urlStart - col) - rightW - modeW - 1);
+    const menuW = 3; // the ≡ button at the end
+    const fieldW = Math.max(4, w - (urlStart - col) - rightW - modeW - 1 - menuW);
     this.navHits = {
       back: [col, col + 3],
       fwd: [col + 3, col + 6],
@@ -2366,32 +3023,49 @@ export class App {
       url: [urlStart, urlStart + fieldW],
     };
 
-    if (prompt && (prompt.kind === "url" || prompt.kind === "rename" || prompt.kind === "file")) {
+    if (prompt && (prompt.kind === "url" || prompt.kind === "rename" || prompt.kind === "file" || prompt.kind === "find")) {
       const label =
         prompt.kind === "rename" ? "Rename space: " :
+        prompt.kind === "find" ? "Find: " :
         prompt.kind === "file" ? (prompt.multiple ? "Upload files (space-separated): " : "Upload file: ") : "";
-      const v = prompt.edit.view(fieldW - 2 - width(label));
+      // (The address has none: a click elsewhere leaves it, and going somewhere needs typing.)
+      const list: Answer[] = prompt.kind === "find"
+        ? [["↑", "Shift+Enter", () => this.stepFind(prompt, -1)], ["↓", "Enter", () => this.stepFind(prompt, 1)], ["×", "Esc", no]]
+        : [["OK", "Enter", yes], ["Cancel", "Esc", no]];
+      const b = buttons(list, fieldW, width(label) + 24, C.hover);
+      const bw = prompt.kind !== "url" && fieldW - b.w >= width(label) + 12 ? b.w : 0;
+      const textW = fieldW - bw;
+      // The match count, at the field's right end (if that leaves room for the text).
+      const found = prompt.kind === "find" && prompt.edit.text && prompt.result ? ` ${findCount(prompt.result)} ` : "";
+      const count = textW - 2 - width(label) - width(found) >= 8 ? found : "";
+      const v = prompt.edit.view(textW - 2 - width(label) - width(count));
       const text = prompt.edit.selectAll
         ? `\x1b[7m${v.text}\x1b[27m`
         : v.text;
-      s += bg(C.surface1) + fg(C.text) + " " + fg(C.overlay) + label + fg(C.text) + text +
-        " ".repeat(Math.max(0, fieldW - 1 - width(label) - width(v.text))) + RESET;
-      this.promptCursor = prompt.edit.selectAll ? null : { row: 2, col: urlStart + 1 + width(label) + v.cursorCol };
+      s += bg(C.hover) + fg(C.text) + " " + fg(C.muted) + label + fg(C.text) + text +
+        " ".repeat(Math.max(0, textW - 1 - width(label) - width(v.text) - width(count))) +
+        fg(prompt.kind === "find" && prompt.result?.total === 0 ? C.red : C.muted) + count + RESET;
+      if (bw) s += b.draw(urlStart + textW);
+      this.promptCursor = prompt.edit.selectAll ? null : { row, col: urlStart + 1 + width(label) + v.cursorCol };
     } else {
       this.promptCursor = null;
       const url = page ? displayUrl(page) : "";
       const secure = url.startsWith("https://");
       const shown = url.replace(/^https:\/\//, "");
-      const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.overlay) + "  ";
-      s += bg(C.surface0) + " " + icon + fg(C.text) + fit(shown, fieldW - 1 - 2) + RESET;
+      const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.dim) + "  ";
+      s += bg(C.surface) + " " + icon + fg(C.text) + clip(shown, fieldW - 1 - 2, C.text, C.surface, true) + RESET;
     }
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    if (rightW > 0) s += barBg + (notice.text ? notice.style : fg(C.peach)) + fit(right, rightW);
-    if (modeW) s += bg(C.mauve) + fg(C.crust) + BOLD + mode;
+    // (A notice is worded to fit; a toast may be cut.)
+    if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
+    if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
-    if (used < w) s += RESET + barBg + " ".repeat(w - used);
+    if (used < w - menuW) s += RESET + barBg + " ".repeat(w - menuW - used);
+    // Every action, with its keys.
+    s += RESET + at(row, col + w - menuW) + barBg + fg(C.text) + BOLD + " ≡ ";
+    this.clicks.add(row, col + w - menuW, menuW, (b) => b === 0 && this.openMainMenu(col + w - 1));
     return s + RESET;
   }
 
@@ -2400,30 +3074,180 @@ export class App {
 
   private cursorSeq(): string {
     const c = this.promptCursor;
-    if (!c || this.covered()) return "\x1b[?25l";
+    if (!c || this.mode === "help" || this.mode === "update") return "\x1b[?25l";
     return `${at(c.row, c.col)}\x1b[6 q\x1b[?25h`;
   }
 
   private drawPaneChrome(): string {
     let s = "";
+    this.headerFree.clear();
+    this.equalHit = null;
     const tab = this.tab;
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
       const focused = tab?.focused === page;
-      const style = focused ? bg(C.surface1) + fg(C.text) + BOLD : bg(C.mantle) + fg(C.overlay);
+      const [ink, on] = focused ? [C.text, C.hover] : [C.dim, C.panel];
+      const style = bg(on) + fg(ink) + (focused ? BOLD : "");
       const host = page.url.includes(MARKER) ? "" : hostOf(page.url);
       const title = pageTitle(page) === page.url.replace(/^https?:\/\//, "") ? "" : pageTitle(page);
       const flag = page.dialog ? "! " : page.loading ? "◌ " : "";
       const text = ` ${flag}${title}${title && host ? " — " : ""}${host}`;
-      s += at(g.header.row, g.header.col) + style + fit(text, g.header.cols) + RESET;
+      const { row, col, cols } = g.header;
+      if (cols < 8) {
+        s += at(row, col) + style + clip(text, cols, ink, on, true) + RESET;
+        continue;
+      }
+      // A close button at the right end (right-click the header for more),
+      // and ⊞ beside it: pointed at, it shows four arrows, one per side to split on.
+      const splitBtn = cols >= 14;
+      const pad = splitBtn && this.splitPad?.page === page && cols >= 7 + PAD_W;
+      const textW = cols - 3 - (splitBtn ? 3 : 0) - (pad ? PAD_W : 0);
+      // (The accent reads on a plain title; on the focused one's color, not in every theme.)
+      const mark = focused ? C.text : C.accent;
+      this.headerFree.set(page, { row, col, cols: textW, on, mark });
+      s += at(row, col) + style + clip(text, textW, ink, on, true);
+      if (pad) {
+        const start = col + textW;
+        s += " ";
+        SIDES.forEach(([side, arrow], i) => {
+          const lit = this.splitPad?.side === side;
+          s += (lit ? bg(C.accent) + fg(C.onAccent) : style + fg(mark)) + arrow + style + " ";
+          this.padHits.push({ page, side, row, col: start + i * 2, cols: 2 });
+          this.clicks.add(row, start + i * 2, 2, (b) => (b === 0 ? this.splitSide(page, side) : this.headerButton(start + i * 2, row, b)));
+        });
+      }
+      if (splitBtn) {
+        s += style + " ⊞ ";
+        this.padHits.push({ page, side: null, row, col: col + cols - 6, cols: 3 });
+        this.clicks.add(row, col + cols - 6, 3, (b) => (b === 0 ? this.splitMenu(page, col + cols - 4, row) : this.headerButton(col + cols - 6, row, b)));
+      }
+      s += style + " × " + RESET;
+      this.clicks.add(row, col + cols - 3, 3, (b) => (b === 2 ? this.paneMenu(page, col + cols - 3, row) : this.closePage(page)));
     }
+    for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
     for (const sep of this.seps) {
-      if (sep.split.dir !== "h") continue;
-      for (let r = 0; r < sep.rect.rows; r++) {
-        s += at(sep.rect.row + r, sep.rect.col) + bg(C.crust) + fg(C.surface1) + "│";
+      const hover = sep.split === this.sepHover;
+      const { row, col, cols, rows } = sep.rect;
+      if (sep.split.dir === "h") {
+        // A thick line while pointed at, with an equalize button half way down.
+        const mid = row + Math.floor(rows / 2);
+        for (let r = 0; r < rows; r++) {
+          const button = hover && rows >= 3 && row + r === mid;
+          s += at(row + r, col) + (button ? bg(C.accent) + fg(C.onAccent) + BOLD + "=" + RESET : hover ? bg(C.backdrop) + fg(C.accent) + "┃" : bg(C.backdrop) + fg(C.line) + "│");
+          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+        }
+      } else if (hover) {
+        // Stacked panes: the lower pane's header is the divider; a grip in the
+        // middle of its title (clear of the header's buttons and arrows).
+        const mid = col + Math.floor(cols / 2);
+        const frees = [...this.headerFree.values()].filter((f) => f.row === row && f.col >= col && f.col < col + cols);
+        const free = frees.find((f) => mid >= f.col && mid < f.col + f.cols) ?? frees[0];
+        if (!free) continue;
+        const grip = free.cols >= 13 ? "━━━" : "";
+        if (free.cols < 5) continue;
+        const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
+        s += at(row, c) + fg(free.mark) + bg(free.on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + RESET + fg(free.mark) + bg(free.on) + grip;
+        this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
     }
     return s + RESET;
+  }
+
+  /** The new divider of the split being pointed at, drawn over the pane (the picture goes around it). */
+  private previewRect(): Rect | null {
+    const p = this.preview;
+    // (A zoomed pane isn't where the split will put it: the split unzooms the tab.
+    // A menu's preview goes with the menu, however it went away.)
+    if (!p || this.tab?.zoomed || (p.menu && !this.menu) || p.page === this.panelPage) return null;
+    const g = this.geom.get(p.page);
+    return g ? splitPreview(g.rect, g.content, sideDir(p.side).dir) : null;
+  }
+
+  private drawPreview(): string {
+    const r = this.previewRect();
+    if (!r || !this.preview) return "";
+    const style = bg(C.background) + fg(C.accent) + BOLD;
+    let s = "";
+    if (sideDir(this.preview.side).dir === "h") {
+      // (Not over the chromeless address line.)
+      for (let i = this.strip && r.row === 1 ? 1 : 0; i < r.rows; i++) s += at(r.row + i, r.col) + style + "┊";
+    } else {
+      s += at(r.row, r.col) + style + "┄".repeat(r.cols);
+    }
+    return s + RESET;
+  }
+
+  /**
+   * Reads how far the page is scrolled and redraws its scrollbar if that
+   * changed. Runs as frames are painted (scrolling repaints the page), at
+   * most one query at a time per page.
+   */
+  private trackScroll(page: Page): void {
+    if (page.scrollQuery) {
+      page.scrollQuery = "again";
+      return;
+    }
+    page.scrollQuery = "busy";
+    const sid = page.sessionId;
+    // A busy page answers late: its answer still counts, but the next query doesn't wait for it.
+    const answer = this.cdp.send("Page.getLayoutMetrics", {}, sid)
+      .then((m: any) => {
+        const v = m?.cssLayoutViewport;
+        const total = m?.cssContentSize?.height;
+        if (!v || typeof total !== "number") return;
+        const relaid = !!page.scroll && page.scroll.total !== total;
+        page.scroll = { y: v.pageY, view: v.clientHeight, total };
+        this.redrawScrollbar(page);
+        // The document's height changed: the matches may have moved. (Just after a
+        // step, that's often what the step brought into view being laid out.)
+        const p = this.prompt;
+        if (relaid && p?.kind === "find" && p.page === page && p.query) {
+          this.runFind(p, Date.now() - (p.scrolledAt ?? 0) < 1000 ? "settle" : "keep", p.target ?? p.result?.index ?? 0);
+        }
+      })
+      .catch(() => {});
+    void Promise.race([answer, Bun.sleep(1000)])
+      .finally(() => {
+        const again = page.scrollQuery === "again";
+        page.scrollQuery = undefined;
+        if (again && this.pages.has(sid) && this.geom.get(page)?.bar) this.trackScroll(page);
+      });
+  }
+
+  /** Draws the page's scrollbar now, unless it already shows the same. */
+  private redrawScrollbar(page: Page): void {
+    const bar = this.geom.get(page)?.bar;
+    if (!bar || !this.started || !this.attached || this.closingAll || this.covered()) return;
+    const s = this.scrollbarSeq(page, bar, false);
+    if (s) out(this.sync(s + this.cursorSeq()));
+  }
+
+  /** The page's scrollbar (an empty column when it doesn't scroll); "" if unchanged and not `always`. */
+  private scrollbarSeq(page: Page, bar: Rect, always = true): string {
+    const cells = barCells(page.scroll, bar.rows, page.scrollMarks, page.scrollCurrent);
+    const dragged = this.barDrag?.page === page;
+    const key = `${bar.row},${bar.col},${bar.rows}:${dragged}:${cells?.map((c) => c.ch + c.fg + c.bg).join() ?? ""}`;
+    if (!always && key === page.barDrawn) return "";
+    page.barDrawn = key;
+    const colour = { thumb: dragged ? C.muted : C.dim, track: C.backdrop, mark: C.yellow, current: C.orange };
+    let s = "";
+    for (let r = 0; r < bar.rows; r++) {
+      if (this.menu?.contains(bar.col, bar.row + r)) continue; // (an open menu covers it there)
+      if (this.placeholders && this.tabPreview?.picture && inRect(this.tabPreview.picture, bar.col, bar.row + r)) continue; // (so do a tab preview's cells)
+      const c = cells?.[r];
+      s += at(bar.row + r, bar.col) + (c ? bg(colour[c.bg]) + fg(colour[c.fg]) + c.ch : bg(C.backdrop) + " ");
+    }
+    return s + RESET;
+  }
+
+  /** Cells the pages' pictures leave uncovered: an open menu, a split preview, a tab preview (in tmux: elsewhere it stacks above them). */
+  private holes(): Rect[] {
+    const holes: Rect[] = [];
+    if (this.menu) holes.push(this.menu.rect);
+    const p = this.previewRect();
+    if (p) holes.push(p);
+    if (this.placeholders && this.tabPreview?.picture) holes.push(this.tabPreview.picture);
+    return holes;
   }
 
   /** The page whose pane shows a long dialog message in full (its picture is hidden meanwhile). */
@@ -2464,69 +3288,294 @@ export class App {
     const shown = lines.slice(0, Math.max(1, r.rows - 3));
     const left = r.col + Math.max(0, Math.floor((r.cols - inner - 4) / 2));
     const top = r.row + 1;
-    for (let i = 0; i < r.rows; i++) s += at(r.row + i, r.col) + bg(C.crust) + " ".repeat(r.cols);
-    s += at(top, left) + bg(C.base) + fg(C.yellow) + BOLD + fit("  ⚠ The page says:", inner + 4) + RESET;
+    for (let i = 0; i < r.rows; i++) s += at(r.row + i, r.col) + bg(C.backdrop) + " ".repeat(r.cols);
+    s += at(top, left) + bg(C.background) + fg(C.yellow) + BOLD + clip("  ⚠ The page says:", inner + 4, C.yellow, C.background, true) + RESET;
     shown.forEach((line, i) => {
-      s += at(top + 1 + i, left) + bg(C.base) + fg(C.text) + fit(`  ${line}`, inner + 4) + RESET;
+      s += at(top + 1 + i, left) + bg(C.background) + fg(C.text) + fit(`  ${line}`, inner + 4) + RESET;
     });
     return s;
   }
 
-  /** The key reference, drawn over the (blanked) pane area; two columns if it's short. */
+  /**
+   * The key reference, drawn over the (blanked) pane area; two columns if
+   * it's short. Too narrow a pane area takes the sidebar's columns as well,
+   * and descriptions that still don't fit wrap as far as there are rows.
+   */
   private helpOverlay(): string {
-    const area = this.paneArea();
+    let area = this.paneArea();
+    const HELP = helpTable(this.leaderLabel());
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
+    if (area.cols < keyW + descW + 4) area = { ...area, col: 1, cols: this.cols };
     // A newer termium: what it is and how to get it, across the top.
-    const news: [style: string, text: string][] = [];
+    const news: [ink: Ink, text: string][] = [];
     const cur = this.opts.version;
     if (!this.updatesShown) {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
-      news.push([fg(C.yellow) + BOLD, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([fg(C.text), "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
+      news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
+      news.push([{ color: C.text }, `  installed; this session runs the old one until it restarts: ${this.leaderLabel()} U`]);
     } else if (this.updateLatest) {
-      news.push([fg(C.green) + BOLD, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([fg(C.text), "  Ctrl+B U updates, or run:"]);
+      news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
+      news.push([{ color: C.text }, `  ${this.leaderLabel()} U updates, or run:`]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
     if (cmd) {
-      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([fg(C.blue), `  ${l}`]);
+      for (const l of wrapWords(UPGRADE_CMD, Math.max(1, Math.min(area.cols, wantW) - 4))) news.push([{ color: C.link }, `  ${l}`]);
     }
-    if (news.length) news.push(["", ""]);
+    if (news.length) news.push([{ color: C.text }, ""]);
     const fitsOne = HELP.length + news.length + 4 <= area.rows;
     const columns = !fitsOne && area.cols >= colW * 2 + 2 ? 2 : 1;
-    const perCol = Math.ceil(HELP.length / columns);
     const boxW = Math.min(area.cols, Math.max(colW * columns + 2, wantW));
+    const help = columns === 1 ? helpLines(HELP, boxW, area.rows - news.length - 4) : { keyW, lines: HELP };
+    const perCol = Math.ceil(help.lines.length / columns);
     const boxH = Math.min(area.rows, perCol + news.length + 4);
     const shown = Math.max(0, Math.min(perCol, boxH - 4 - news.length)); // entry rows per column that fit
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
     const left = area.col + Math.max(0, Math.floor((area.cols - boxW) / 2));
     // (With placeholders the overlay's text replaces the cells showing them.)
     let s = this.placeholders ? "" : this.deleteOwnImages();
-    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
-    const panel = bg(C.base) + fg(C.text);
-    const hidden = Math.max(0, HELP.length - shown * columns);
-    s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(" termium keys", boxW) + RESET;
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
+    const panel = bg(C.background) + fg(C.text);
+    const hidden = Math.max(0, help.lines.length - shown * columns);
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(" termium keys", boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const newsRows = Math.min(news.length, Math.max(0, boxH - 4));
-    for (let r = 0; r < newsRows; r++) s += at(top + 2 + r, left) + panel + news[r]![0] + fit(news[r]![1], boxW) + RESET;
+    for (let r = 0; r < newsRows; r++) {
+      const [ink, text] = news[r]!;
+      s += at(top + 2 + r, left) + panel + inked(ink) + clip(text, boxW, ink.color, C.background, true) + RESET;
+    }
     for (let r = 0; r < shown; r++) {
       let line = "";
       for (let c = 0; c < columns; c++) {
-        const entry = HELP[c * perCol + r];
-        const text = entry && entry[0] ? `  ${entry[0].padEnd(keyW)}  ${entry[1]}` : "";
+        const entry = help.lines[c * perCol + r];
+        const text = entry && (entry[0] || entry[1]) ? `  ${entry[0].padEnd(help.keyW)}  ${entry[1]}` : "";
         line += columns === 1 ? text : fit(text, c === 0 ? colW : boxW - colW);
       }
-      const heading = columns === 1 && HELP[r]?.[1] === "" && HELP[r]?.[0] !== "";
-      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.mauve) : "") + fit(line, boxW) + RESET;
+      const heading = columns === 1 && HELP.some(([k, d]) => d === "" && k !== "" && k === help.lines[r]?.[0]);
+      s += at(top + 2 + newsRows + r, left) + panel + (heading ? fg(C.accent) : "") + clip(line, boxW, heading ? C.accent : C.text, C.background, true) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
     const footer = hidden > 0 ? `  ${hidden} more: make the terminal taller · any key closes` : "  any key closes";
-    s += at(top + boxH - 1, left) + panel + fg(C.overlay) + fit(footer, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(footer, boxW, C.dim, C.background, true) + RESET;
     return s + RESET;
+  }
+
+  /** Where the popup address bar is, and which list entry each of its rows shows. */
+  private paletteHits: { box: Rect; rows: { row: number; item: PaletteItem }[] } | null = null;
+
+  /**
+   * The popup address bar and command palette (Ctrl+L), centred over the
+   * (blanked) pane area: the text being typed, and below it what Enter or a
+   * click can do with it (see paletteList), each action with its shortcut.
+   */
+  private paletteOverlay(p: UrlPrompt): string {
+    const area = this.paneArea();
+    this.paletteHits = null;
+    if (area.row > this.rows) return ""; // (no room: the address line has the text and the cursor)
+    const list = this.paletteList(p);
+    const boxW = Math.min(area.cols, Math.max(40, Math.min(90, area.cols - 8)));
+    // Short of room, just the text and what fits of the list.
+    const compact = area.rows < 7;
+    const listRows = Math.max(0, Math.min(12, area.rows - (compact ? 1 : 4)));
+    const boxH = Math.min(area.rows, listRows + (compact ? 1 : 4));
+    const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
+    const left = area.col + Math.max(0, Math.floor((area.cols - boxW) / 2));
+    if (p.sel >= 0 && p.sel < p.first) p.first = p.sel;
+    if (p.sel >= p.first + listRows) p.first = p.sel - listRows + 1;
+    p.first = Math.max(0, Math.min(p.first, list.length - listRows));
+    // (With placeholders the overlay's text replaces the cells showing them.)
+    let s = this.placeholders ? "" : this.deleteOwnImages();
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
+    const panel = bg(C.background) + fg(C.text);
+    const dim = fg(C.dim);
+    let row = top;
+    if (!compact) s += at(row++, left) + panel + BOLD + fg(C.accent) + fit(" Go to an address, search, or run a command", boxW) + RESET;
+    const label = " › ";
+    const v = p.edit.view(Math.max(1, boxW - width(label) - 1));
+    const text = p.edit.selectAll ? `\x1b[7m${v.text}\x1b[27m` : v.text;
+    s += at(row, left) + bg(C.surface) + fg(C.accent) + label + fg(C.text) + text +
+      " ".repeat(Math.max(0, boxW - width(label) - width(v.text))) + RESET;
+    this.promptCursor = p.edit.selectAll ? null : { row, col: left + width(label) + v.cursorCol };
+    row++;
+    if (!compact) s += at(row++, left) + panel + fit("", boxW);
+    const hits: { row: number; item: PaletteItem }[] = [];
+    const icons: Record<PaletteItem["kind"], string> = { go: "→", action: "▸", tab: "▣", history: "↺" };
+    for (let i = 0; i < listRows && row < top + boxH; i++, row++) {
+      const index = p.first + i;
+      const item = list[index];
+      if (!item) {
+        s += at(row, left) + panel + fit("", boxW) + RESET;
+        continue;
+      }
+      const style = index === p.sel ? bg(C.hover) + fg(C.text) + BOLD : panel;
+      // (An address keeps its end, where pages of one site differ.)
+      let keys = item.hint ?? "";
+      // Short of room, "^Space v" rather than cutting what the action is.
+      if (item.kind === "action" && width(item.text) + width(keys) + 6 > boxW) keys = keys.replaceAll(this.leaderLabel(), this.leaderLabel(true));
+      const hint = (item.kind === "history" ? truncateStart : truncate)(keys, Math.floor(boxW / 2));
+      const textW = Math.max(1, boxW - 4 - (hint ? width(hint) + 2 : 0));
+      s += at(row, left) + style + fg(index === p.sel ? C.accent : C.dim) + ` ${icons[item.kind]} ` +
+        fg(C.text) + fit(item.text, textW) + RESET + style + "\x1b[22m" + dim + (hint ? `  ${hint}` : "") + " " + RESET;
+      hits.push({ row, item });
+    }
+    if (!compact && row < top + boxH) {
+      const where = list.length ? `${p.sel >= 0 ? p.sel + 1 : "–"}/${list.length}` : "no matches";
+      s += at(row, left) + panel + dim + fit(`  ${where} · ↑↓ choose · Enter · Esc closes · > commands only`, boxW) + RESET;
+    }
+    this.paletteHits = { box: { row: top, col: left, rows: boxH, cols: boxW }, rows: hits };
+    return s + RESET;
+  }
+
+  /**
+   * What the popup address bar offers for its text: go to it (or search
+   * for it), then the actions, open tabs and pages seen before that match.
+   * The text as it opened (the address, selected) lists everything;
+   * ">" lists actions and tabs only. The highlight stays on its entry as
+   * pages come and go (none, if it's gone), and goes back to the first row
+   * whenever the text changes.
+   */
+  private paletteList(p: UrlPrompt): PaletteItem[] {
+    const typed = p.edit.text.trim();
+    const commands = !p.edit.selectAll && typed.startsWith(">");
+    let query = p.edit.selectAll ? "" : commands ? typed.slice(1).trim() : typed;
+    // ("^Space v", as a narrow box shows it, finds "Ctrl+Space v".)
+    const short = this.leaderLabel(true).toLowerCase();
+    query = query.split(/\s+/).map((k) => (k.toLowerCase() === short ? this.leaderLabel() : k)).join(" ");
+    let go: PaletteItem | null = null;
+    const url = commands ? null : toUrl(typed, this.opts.search);
+    if (url) {
+      const search = url === this.opts.search.replace("%s", encodeURIComponent(typed));
+      go = {
+        kind: "go", id: "go",
+        text: search ? `Search for ${typed}` : `Go to ${url}`,
+        hint: "Enter",
+        run: () => {
+          if (this.pages.has(p.page.sessionId)) this.go(p.page, url);
+        },
+      };
+    }
+    const items = [...this.commandActions().map(actionItem), ...this.tabItems()];
+    if (!commands) items.push(...this.historyItems(p.page));
+    const list = paletteRows(query, go, items);
+    const key = `${p.edit.selectAll}:${p.edit.text}`;
+    if (p.selFor !== key) {
+      p.selFor = key;
+      p.sel = list.length && (go || commands) ? 0 : -1;
+      p.picked = list[p.sel]?.id ?? null;
+      p.first = 0;
+    }
+    p.sel = list.findIndex((it) => it.id === p.picked);
+    if (p.sel < 0) p.picked = null;
+    return list;
+  }
+
+  /** Moves the popup address bar's highlight by `step` rows. */
+  private paletteMove(p: UrlPrompt, step: number): void {
+    const list = this.paletteList(p);
+    if (list.length) p.sel = Math.max(0, Math.min(list.length - 1, p.sel + step));
+    p.picked = list[p.sel]?.id ?? null;
+    this.queueChrome();
+  }
+
+  /** Open pages other than this one, in every tab and space (choosing one shows it). */
+  private tabItems(): PaletteItem[] {
+    const items: PaletteItem[] = [];
+    for (const space of this.spaces) {
+      space.tabs.forEach((tab, i) => {
+        for (const page of leaves(tab.root)) {
+          if (page === this.focused) continue;
+          let where = space === this.space ? (i < 9 ? `${this.leaderLabel()} ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
+          // A pane its tab's shortcut wouldn't focus.
+          if (tab === this.tab) where = "in this tab";
+          else if (page !== tab.focused) where = `${space === this.space ? "" : `${space.name} · `}tab ${i + 1}, other pane`;
+          items.push({ kind: "tab", id: `tab ${page.sessionId}`, text: pageTitle(page), hint: where, keywords: displayUrl(page), run: () => void this.agentSelect(page) });
+        }
+      });
+    }
+    return items;
+  }
+
+  /** Pages seen in this session and no longer open, latest first (choosing one opens it in `page`). */
+  private historyItems(page: Page): PaletteItem[] {
+    const open = new Set([...this.pages.values()].map((p) => pageKey(p.url)));
+    const items: PaletteItem[] = [];
+    for (const [key, { url, title }] of [...this.visited].reverse()) {
+      if (open.has(key)) continue;
+      items.push({
+        kind: "history", id: `history ${key}`, text: title || url, hint: url.replace(/^https?:\/\//, ""), keywords: url,
+        run: () => {
+          if (this.pages.has(page.sessionId)) this.go(page, url);
+        },
+      });
+    }
+    return items;
+  }
+
+  /** Pages seen in this session, oldest first, by pageKey. */
+  private visited = new Map<string, { url: string; title: string }>();
+
+  private remember(page: Page): void {
+    const url = displayUrl(page);
+    if (!url || url.startsWith("chrome")) return;
+    const key = pageKey(url);
+    this.visited.delete(key);
+    this.visited.set(key, { url, title: page.title && page.title !== url && !page.title.includes(MARKER) ? page.title : "" });
+    if (this.visited.size > 200) this.visited.delete(this.visited.keys().next().value!);
+  }
+
+  /**
+   * Everything termium can do from the keyboard, with its shortcut: the
+   * command palette's actions (every one after the leader and the global ones).
+   */
+  commandActions(): PaletteAction[] {
+    const g = (combo: string) => () => void this.globalShortcut(combo);
+    const L = this.leaderLabel();
+    const b = (combo: string, ev?: KeyEvent) => () => this.prefixAction(combo, ev ?? PALETTE_KEY);
+    return [
+      { label: "New tab", keys: "Ctrl+T", keywords: `${L} c open`, run: g("ctrl+t") },
+      { label: "Close pane", keys: "Ctrl+W", keywords: `${L} x`, run: g("ctrl+w") },
+      { label: "Close tab", keys: `${L} X`, run: b("shift+x") },
+      { label: "Back", keys: "Alt+←", keywords: "history previous page", run: g("alt+arrowleft") },
+      { label: "Forward", keys: "Alt+→", keywords: "history next page", run: g("alt+arrowright") },
+      { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
+      { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
+      { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
+      { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
+      {
+        label: "Copy page address", keys: "", keywords: "url link clipboard",
+        run: () => this.focused && !this.focused.url.includes(MARKER) && this.copyText(this.focused.url, "address"),
+      },
+      { label: "Zoom in", keys: "Alt+=", keywords: "bigger larger", run: g("alt+=") },
+      { label: "Zoom out", keys: "Alt+-", keywords: "smaller", run: g("alt+-") },
+      { label: "Reset zoom", keys: "Alt+0", keywords: "actual size", run: g("alt+0") },
+      { label: "Next tab", keys: `${L} n`, run: b("n") },
+      { label: "Previous tab", keys: `${L} p`, run: b("p") },
+      { label: "Split right", keys: `${L} v`, keywords: "pane vertical", run: b("v") },
+      { label: "Split down", keys: `${L} -`, keywords: "pane horizontal", run: b("-") },
+      { label: "Split left", keys: "", keywords: "pane vertical", run: () => this.focused && this.splitSide(this.focused, "left") },
+      { label: "Split up", keys: "", keywords: "pane horizontal", run: () => this.focused && this.splitSide(this.focused, "up") },
+      { label: "Equalize panes", keys: "", keywords: "even same size reset", run: () => this.equalizeTab() },
+      { label: "Focus pane left", keys: `${L} h`, run: b("h") },
+      { label: "Focus pane down", keys: `${L} j`, run: b("j") },
+      { label: "Focus pane up", keys: `${L} k`, run: b("k") },
+      { label: "Focus pane right", keys: `${L} l`, run: b("l") },
+      { label: "Zoom pane", keys: `${L} z`, keywords: "maximize fullscreen", run: b("z") },
+      { label: "Resize panes", keys: `${L} r`, run: b("r") },
+      { label: "Switch space", keys: `${L} w`, keywords: "spaces workspace", run: b("w") },
+      { label: "New space", keys: `${L} N`, keywords: "workspace", run: b("shift+n") },
+      { label: "Rename space", keys: `${L} W`, keywords: "workspace", run: b("shift+w") },
+      { label: "Close space", keys: `${L} D`, keywords: "workspace", run: b("shift+d") },
+      { label: "Toggle sidebar", keys: `${L} b`, keywords: "spaces hide show", run: b("b") },
+      { label: "Toggle chromeless", keys: `${L} F`, keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
+      { label: `Send ${L} to the page`, keys: `${L} ${L}`, run: b(this.leader, leaderKey(this.leader)) },
+      { label: "Detach", keys: `${L} d`, keywords: "attach background", run: b("d") },
+      { label: "Update termium", keys: `${L} U`, keywords: "upgrade restart", run: b("shift+u") },
+      { label: "Keyboard shortcuts", keys: `${L} ?`, keywords: "help keys", run: b("?") },
+      { label: "Quit", keys: "Ctrl+Q", keywords: `${L} q exit`, run: g("ctrl+q") },
+    ];
   }
 
   // ---------------------------------------------------------- updates
@@ -2768,7 +3817,7 @@ export class App {
           void this.requestRestart();
         } else if (combo === "l") {
           this.closeUpdate(true);
-          this.showToast(`This session runs termium ${this.opts.version} until it restarts (Ctrl+B U restarts it)`, 5000);
+          this.showToast(`This session runs termium ${this.opts.version} until it restarts (${this.leaderLabel()} U restarts it)`, 5000);
         } else pass();
         return;
       case "failed":
@@ -2824,21 +3873,24 @@ export class App {
   /** The notice in the address line: the longest wording that fits `room` columns ("" if none). */
   private notice(room: number): { text: string; style: string } {
     const box = this.updateBox;
-    if (!box || !this.updatesShown || this.mode !== "normal" || this.prompt) return { text: "", style: "" };
+    const quiet = this.mode === "normal" || (this.chromeless && this.mode === "prefix");
+    if (!box || !this.updatesShown || !quiet || this.prompt) return { text: "", style: "" };
     const nv = displayVersion(box.tag);
     const cur = this.opts.version;
+    const L = this.leaderLabel();
+    const S = this.leaderLabel(true);
     const [style, options] =
       box.state === "offer" ? [fg(C.green) + BOLD, [
-        `↑ termium ${nv} is available (you have ${cur}) · Ctrl+B U`,
-        `↑ termium ${nv} is available · Ctrl+B U`,
-        `↑ ${nv} · ^B U`,
+        `↑ termium ${nv} is available (you have ${cur}) · ${L} U`,
+        `↑ termium ${nv} is available · ${L} U`,
+        `↑ ${nv} · ${S} U`,
       ]] :
       box.state === "working" ? [fg(C.yellow), [`updating to termium ${nv}: ${stepLabel(box.step ?? "downloading")}`, `updating…`]] :
-      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · Ctrl+B U`, `✗ update failed · ^B U`, `✗ ^B U`]] :
+      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · ${L} U`, `✗ update failed · ${S} U`, `✗ ${S} U`]] :
       [fg(C.yellow) + BOLD, [
-        `↻ termium ${nv} is installed; this session runs ${cur} · Ctrl+B U restarts`,
-        `↻ termium ${nv} installed · Ctrl+B U restarts`,
-        `↻ ${nv} · ^B U`,
+        `↻ termium ${nv} is installed; this session runs ${cur} · ${L} U restarts`,
+        `↻ termium ${nv} installed · ${L} U restarts`,
+        `↻ ${nv} · ${S} U`,
       ]];
     const text = (options as string[]).map((t) => ` ${t} `).find((t) => width(t) <= room) ?? "";
     return { text, style: style as string };
@@ -2849,10 +3901,10 @@ export class App {
     const short = full < 50;
     if (!this.updatesShown) return null;
     if (this.updateInstalled) {
-      return { text: short ? " ↻ " : ` ↻ v${displayVersion(this.updateInstalled)} `, style: bg(C.crust) + fg(C.yellow) + BOLD };
+      return { text: short ? " ↻ " : ` ↻ v${displayVersion(this.updateInstalled)} `, style: bg(C.backdrop) + fg(C.yellow) + BOLD };
     }
     if (this.updateLatest) {
-      return { text: short ? " ↑ " : ` ↑ v${displayVersion(this.updateLatest)} `, style: bg(C.crust) + fg(C.green) + BOLD };
+      return { text: short ? " ↑ " : ` ↑ v${displayVersion(this.updateLatest)} `, style: bg(C.backdrop) + fg(C.green) + BOLD };
     }
     return null;
   }
@@ -2866,22 +3918,27 @@ export class App {
     const nv = displayVersion(box.tag);
     const boxW = Math.min(area.cols, 96);
     const inner = Math.max(1, boxW - 2);
-    type Seg = [style: string, text: string];
+    type Seg = [ink: Ink, text: string];
     const lines: Seg[][] = [];
-    const txt = fg(C.text);
-    const key = fg(C.mauve) + BOLD;
-    const ok = fg(C.green) + BOLD;
-    const dim = fg(C.overlay);
+    const txt = { color: C.text };
+    const key = { color: C.accent, bold: true };
+    const ok = { color: C.green, bold: true };
+    const dim = { color: C.dim };
     const add = (...segs: Seg[]) => lines.push(segs);
     const blank = () => lines.push([]);
-    const wrapped = (style: string, text: string) => {
-      for (const l of wrapWords(text, inner - 1)) add([style, ` ${l}`]);
+    const wrapped = (ink: Ink, text: string) => {
+      for (const l of wrapWords(text, inner - 1)) add([ink, ` ${l}`]);
     };
-    const choice = (k: string, what: string) => add([key, ` ${k.padEnd(5)}`], [txt, what]);
+    // Each choice's line is clickable: a click does what its key does.
+    const choiceAt = new Map<number, string>();
+    const choice = (k: string, what: string) => {
+      choiceAt.set(lines.length, k);
+      add([key, ` ${k.padEnd(5)}`], [txt, what]);
+    };
     const headline = () => add([ok, ` termium ${nv}`], [txt, ` is available (you have ${cur})`]);
     const byHand = () => {
       add([dim, " update by hand:"]);
-      wrapped(fg(C.blue), UPGRADE_CMD);
+      wrapped({ color: C.link }, UPGRADE_CMD);
     };
     let title = "";
     let footer = "";
@@ -2909,7 +3966,7 @@ export class App {
         title = "updating";
         headline();
         blank();
-        add([fg(C.yellow), ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
+        add([{ color: C.yellow }, ` updating to ${nv}: ${stepLabel(box.step ?? "downloading")}`]);
         footer = "Esc puts this away (the update carries on)";
         break;
       case "done":
@@ -2925,12 +3982,12 @@ export class App {
         blank();
         choice("r", "restart now: reopens your spaces, tabs and splits");
         add([txt, "       (pages reload; text typed into them is lost)"]);
-        choice("l", "later: Ctrl+B U restarts it any time");
+        choice("l", `later: ${this.leaderLabel()} U restarts it any time`);
         footer = "r restart · l later · Esc close";
         break;
       case "failed":
         title = "update failed";
-        add([fg(C.red) + BOLD, ` ✗ update to ${nv} failed`]);
+        add([{ color: C.red, bold: true }, ` ✗ update to ${nv} failed`]);
         wrapped(txt, box.error ?? "");
         blank();
         byHand();
@@ -2940,29 +3997,60 @@ export class App {
     const boxH = Math.min(area.rows, lines.length + 4);
     const top = area.row + Math.max(0, Math.floor((area.rows - boxH) / 2));
     const left = area.col + Math.max(0, Math.floor((area.cols - boxW) / 2));
-    const panel = bg(C.base) + fg(C.text);
+    const panel = bg(C.background) + fg(C.text);
     let s = this.placeholders ? "" : this.deleteOwnImages();
-    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
-    s += at(top, left) + panel + BOLD + fg(C.mauve) + fit(` ${title}`, boxW) + RESET;
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
+    s += at(top, left) + panel + BOLD + fg(C.accent) + clip(` ${title}`, boxW, C.accent, C.background, true) + RESET;
     s += at(top + 1, left) + panel + fit("", boxW);
     const shown = Math.max(0, boxH - 4);
     for (let i = 0; i < shown; i++) {
+      const k = choiceAt.get(i);
+      if (k) this.clicks.add(top + 2 + i, left, boxW, (b) => b === 0 && this.updateKey(letterKey(k), k));
       let line = "";
       let used = 0;
-      for (const [style, text] of lines[i] ?? []) {
-        const t = truncate(text, Math.max(0, boxW - used));
+      for (const [ink, text] of lines[i] ?? []) {
+        const t = clip(text, Math.max(0, boxW - used), ink.color, C.background);
         if (!t) break;
-        line += panel + style + t + RESET;
+        line += panel + inked(ink) + t + RESET;
         used += width(t);
       }
       s += at(top + 2 + i, left) + line + panel + " ".repeat(Math.max(0, boxW - used)) + RESET;
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
-    s += at(top + boxH - 1, left) + panel + fg(C.overlay) + fit(`  ${footer}`, boxW) + RESET;
+    s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(`  ${footer}`, boxW, C.dim, C.background, true) + RESET;
+    // Its keys ("u update · l later") click too: in a short terminal the choice lines may be cut.
+    let x = left + 2;
+    for (const seg of footer.split(" · ")) {
+      const k = /^([a-z]) /.exec(seg)?.[1];
+      if (k && x + width(seg) <= left + boxW) this.clicks.add(top + boxH - 1, x, width(seg), (b) => b === 0 && this.updateKey(letterKey(k), k));
+      x += width(seg) + 3;
+    }
     return s + RESET;
   }
 
+  /** A loading / loaded toast (or a hint): never in place of another toast still showing. */
+  private navToast(text: string, ms: number, hint = false): void {
+    const t = this.toast;
+    if (t && !t.nav && t.until > Date.now()) return;
+    this.showToast(text, ms);
+    this.toast!.nav = true;
+    if (hint && this.attached) this.toast!.hint = Date.now();
+  }
+
+  /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */
+  private sayTab(): void {
+    const space = this.space;
+    const tab = this.tab;
+    if (!this.chromeless || !space || !tab) return;
+    const where = this.spaces.length > 1 ? `${space.name}: ` : "";
+    // (A tab just opened has no title yet: see sayTitle.)
+    const title = displayUrl(tab.focused) ? `: ${pageTitle(tab.focused)}` : "";
+    this.showToast(`${where}Tab ${space.active + 1} of ${space.tabs.length}${title}`, 1500);
+    this.toast!.tab = tab.focused;
+  }
+
   showToast(text: string, ms = 3000): void {
+    this.noteHint();
     this.toast = { text, until: Date.now() + ms };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.queueChrome(), ms + 20);
@@ -2977,7 +4065,10 @@ export class App {
       return;
     }
     // The person's input (keys, pastes, clicks): for a moment after, agents and other clients wait (see humanBusy).
-    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) this.lastKeyAt = Date.now();
+    if ((ev.type === "key" && ev.event !== "release") || ev.type === "paste" || (ev.type === "mouse" && ev.action === "press")) {
+      this.lastKeyAt = Date.now();
+      this.lastInputPage = null; // (until it reaches one)
+    }
     if (!this.ready || this.holds.size > 0) {
       this.early.push(ev);
       return;
@@ -2992,14 +4083,17 @@ export class App {
       case "mouse":
         return this.onMouse(ev);
       case "paste": {
-        // The update box steps aside: a paste always reaches the page.
+        // The update box (or a menu) steps aside: a paste always reaches the page.
         if (this.mode === "update") this.closeUpdate(false);
+        this.closeMenu();
+        this.hideHover();
         // Help, prefix, resize and space picking own the keyboard: a paste
         // then must not slip through to the page underneath.
         if (this.mode !== "normal") return;
         const p = this.prompt;
         if (p && p.kind !== "confirm" && (p.kind !== "dialog" || p.page.dialog?.type === "prompt")) {
-          p.edit.insert(ev.text);
+          p.edit.paste(ev.text);
+          if (p.kind === "find") this.runFind(p, "near");
           this.queueChrome();
         } else if (p) {
           // A yes/no prompt or a page blocked on alert/confirm: nowhere for text to go.
@@ -3015,6 +4109,14 @@ export class App {
 
   private onKey(ev: KeyEvent): void {
     const release = ev.event === "release";
+    if (this.enterHeld && ev.key === "Enter") {
+      const now = Date.now();
+      if (ev.event === "repeat" || (ev.legacy && now < this.enterRepeats)) {
+        this.enterRepeats = now + 150;
+        return;
+      }
+      this.enterHeld = false;
+    }
     if (release) {
       // Only release keys whose press reached the page.
       const k = ev.code || ev.key;
@@ -3026,13 +4128,14 @@ export class App {
       if (synthetic && this.pages.has(synthetic.page.sessionId)) this.domKey(synthetic.page, ev, "keyup");
       return;
     }
-    if (this.preview || this.hoverSheet || this.dwell) this.hideHover();
+    this.hideHover();
     if (isModifier(ev)) {
       if (!this.prompt && this.mode === "normal" && this.focused) this.sendKey(this.focused, ev);
       return;
     }
     const combo = comboOf(ev);
 
+    if (this.menu) return this.menuKey(ev, combo);
     if (this.mode === "update") return this.updateKey(ev, combo);
     if (this.mode === "help") {
       this.mode = "normal";
@@ -3047,22 +4150,27 @@ export class App {
     }
     if (this.mode === "resize") return this.resizeKey(combo);
     if (this.mode === "spaces") return this.spacesKey(combo);
-    if (combo === "ctrl+b") {
+    if (combo === this.leader) {
       this.mode = "prefix";
       this.queueChrome();
       return;
     }
     if (this.prompt) {
       const allowed = this.prompt.kind === "dialog" ? DIALOG_GLOBALS : PROMPT_GLOBALS;
-      if (allowed.has(combo) && this.globalShortcut(combo)) return;
+      if ((allowed.has(combo) || (this.prompt.kind === "find" && ADDRESS_KEYS.has(combo))) && this.globalShortcut(combo)) return;
       return this.promptKey(ev);
     }
     if (this.globalShortcut(combo)) return;
     const page = this.focused;
     if (!page) return;
     if (BROWSER_RESERVED.has(combo)) return;
+    this.lastInputPage = page;
     if (BROWSER_SHORTCUTS.has(combo)) {
-      this.domKey(page, ev, "keydown");
+      // Ctrl+F opens termium's find bar, unless the page handles it itself (as in Chrome).
+      const find = combo === "ctrl+f" ? (cancelled: boolean) => {
+        if (!cancelled && this.focused === page && !this.prompt && this.mode === "normal") this.openFind(page);
+      } : undefined;
+      this.domKey(page, ev, "keydown", find);
       this.syntheticDown.set(ev.code || ev.key, { page, ev });
       return;
     }
@@ -3133,14 +4241,16 @@ export class App {
     const page = this.focused;
     const space = this.space;
     if (/^[1-9]$/.test(combo)) return this.selectTab(Number(combo) - 1);
+    if (combo === this.leader) {
+      // The leader twice: the page gets it.
+      if (page) {
+        this.sendKey(page, ev);
+        this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
+        this.sendKey(page, { ...ev, event: "release" });
+      }
+      return;
+    }
     switch (combo) {
-      case "ctrl+b":
-        if (page) {
-          this.sendKey(page, ev);
-          this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
-          this.sendKey(page, { ...ev, event: "release" });
-        }
-        return;
       case "c": return this.newTab();
       case "n": return this.selectTab((space?.active ?? 0) + 1, true);
       case "p": return this.selectTab((space?.active ?? 0) - 1, true);
@@ -3174,7 +4284,14 @@ export class App {
         return;
       case "b":
         this.sidebar = !this.sidebar;
+        if (this.chromeless) return this.showToast(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
+      case "f":
+        if (page) this.openFind(page);
+        return;
+      case "shift+f":
+        this.setChromeless();
+        return;
       case "q": void this.requestQuit(); return;
       case "d": this.opts.detach(); return;
       case "shift+u": this.openUpdate(); return;
@@ -3235,15 +4352,16 @@ export class App {
   /** Changes mode, re-laying out when that shows or hides the sidebar. */
   private setMode(mode: Mode, wasSpaces = this.mode === "spaces"): void {
     this.mode = mode;
-    const sidebarChanged = !this.sidebar && wasSpaces !== (mode === "spaces");
-    // The picker's contact sheet covers the panes: leaving it puts them back.
-    const sheetClosed = wasSpaces && mode !== "spaces" && thumbsMode() !== "off";
-    if (sidebarChanged || sheetClosed) this.relayoutAndRedraw();
+    const sidebarChanged = (!this.sidebar || this.chromeless) && wasSpaces !== (mode === "spaces");
+    if (sidebarChanged) this.relayoutAndRedraw();
+    // (Out of the picker: its contact sheet makes way for the panes at once.)
+    else if (this.sheetShown && mode !== "spaces") this.drawChrome();
     else this.queueChrome();
   }
 
   private promptKey(ev: KeyEvent): void {
     const prompt = this.prompt!;
+    if (prompt.kind === "url" && this.paletteKey(prompt, ev)) return;
     if (prompt.kind === "confirm") {
       if (ev.key === "Enter") {
         this.prompt = null;
@@ -3262,7 +4380,13 @@ export class App {
       }
       return;
     }
+    if (prompt.kind === "find" && ev.key === "Enter") return this.stepFind(prompt, ev.mods.shift ? -1 : 1);
+    if (prompt.kind === "find" && comboOf(ev) === "ctrl+f") {
+      prompt.edit.selectAll = true;
+      return this.queueChrome();
+    }
     const result = prompt.edit.key(ev);
+    if (prompt.kind === "find" && !result && prompt.edit.text !== prompt.query) this.runFind(prompt, "near");
     if (result && prompt.kind === "file") prompt.page.fileChooser = null;
     if (result === "cancel" && prompt.kind === "file") this.cancelFileInput(prompt.sessionId, prompt.backendNodeId);
     if (result === "cancel") {
@@ -3271,12 +4395,7 @@ export class App {
     } else if (result === "submit") {
       this.prompt = null;
       const text = prompt.edit.text;
-      if (prompt.kind === "url") {
-        const url = toUrl(text, this.opts.search);
-        if (url && this.pages.has(prompt.page.sessionId)) {
-          this.go(prompt.page, url);
-        }
-      } else if (prompt.kind === "rename") {
+      if (prompt.kind === "rename") {
         if (text.trim()) prompt.space.name = text.trim();
       } else if (prompt.kind === "file") {
         this.uploadFiles(prompt, text);
@@ -3306,12 +4425,11 @@ export class App {
     const expand = (f: string) => resolvePath(this.cwd, f === "~" || f.startsWith("~/") ? home + f.slice(1) : f);
     // A path that names a file as typed is that file, spaces and all; only
     // otherwise is the text split (quotes and backslashes keep spaces).
-    const whole = expand(splitPaths(text).length === 1 ? splitPaths(text)[0]! : text.trim());
-    let files: string[];
-    if (existsSync(whole) && statSync(whole).isFile()) files = [whole];
-    else if (!prompt.multiple) files = [whole];
-    else files = splitPaths(text).map(expand);
-    const missing = files.find((f) => !existsSync(f) || !statSync(f).isFile());
+    const isFile = (f: string) => existsSync(f) && statSync(f).isFile();
+    const whole = expand(text.trim());
+    let files = splitPaths(text, (f) => isFile(expand(f))).map(expand);
+    if (isFile(whole) || (!prompt.multiple && files.length !== 1)) files = [whole];
+    const missing = files.find((f) => !isFile(f));
     if (!files.length || missing) {
       this.showToast(missing ? `No such file: ${missing}` : "No file given");
       this.prompt = { ...prompt, edit: new LineEdit(text, false) };
@@ -3342,12 +4460,193 @@ export class App {
 
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
-    this.prompt = { kind: "url", edit: new LineEdit(current, true), page };
+    this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
+    this.noteHint();
+    if (this.chromeless && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 
+  /** Keys the popup address bar's list takes (the rest edit its text): true if taken. */
+  private paletteKey(p: UrlPrompt, ev: KeyEvent): boolean {
+    if (ev.key === "Enter") {
+      if (ev.event !== "repeat") this.runPaletteItem(p, true);
+      return true;
+    }
+    const steps: Record<string, number> = { arrowdown: 1, "ctrl+n": 1, arrowup: -1, "ctrl+p": -1, pagedown: 10, pageup: -10 };
+    const step = steps[comboOf(ev)];
+    if (step === undefined) return false;
+    this.paletteMove(p, step);
+    return true;
+  }
+
+  /** The Enter that ran a row is still down: its repeats mustn't answer what that opened ("Leave this page?"), nor reach the page. */
+  private enterHeld = false;
+  /** Until when an Enter counts as a repeat in a terminal that doesn't tell them apart (tmux): the usual delay before a key repeats, then its pace. */
+  private enterRepeats = 0;
+
+  /** Closes the popup address bar and does what its highlighted row says (nothing highlighted: just closes). */
+  private runPaletteItem(p: UrlPrompt, byEnter = false): void {
+    const item = this.paletteList(p)[p.sel];
+    this.prompt = null;
+    if (byEnter) {
+      this.enterHeld = true;
+      // (Going to an address opens no question, and Enter on the new page may follow soon.)
+      this.enterRepeats = item?.kind === "action" ? Date.now() + 700 : 0;
+    }
+    item?.run();
+    this.queueChrome();
+  }
+
+  /** The mouse over the popup address bar: a click runs a row, the wheel moves through them, a click outside closes it. */
+  private paletteMouse(p: UrlPrompt, ev: MouseEvent, col: number, row: number): void {
+    const hits = this.paletteHits;
+    if (!hits) return;
+    const inside = inRect(hits.box, col, row);
+    if (ev.action === "wheel" && inside && (ev.wheel === "up" || ev.wheel === "down")) {
+      this.paletteMove(p, ev.wheel === "down" ? 1 : -1);
+      return;
+    }
+    if (ev.action !== "press") return;
+    this.paletteHeld.add(ev.button);
+    if (!inside) {
+      // A click on the address keeps the draft (as it always did).
+      const n = this.navHits;
+      if (row === this.barRow() && n && col >= n.url[0] && col < n.url[1]) {
+        if (this.mode !== "normal") this.setMode("normal");
+        return;
+      }
+      // Anywhere else closes it; a click on the bars (a tab, a space, a button) also does what it says there.
+      this.prompt = null;
+      this.queueChrome();
+      const onStrip = this.strip && row === 1 && hits.box.row > 1;
+      if (onStrip || !inRect(this.paneArea(), col, row)) {
+        this.chromeClick(ev, col, row);
+        this.reorder = null; // (the rest of this press goes nowhere: see paletteHeld)
+      } else if (this.mode !== "normal") this.setMode("normal");
+      return;
+    }
+    // The row as drawn (the list may have changed since, with keys not yet drawn).
+    const hit = hits.rows.find((h) => h.row === row);
+    if (hit && ev.button === 0) {
+      this.rowClick = { time: Date.now(), col, row };
+      this.prompt = null;
+      if (this.mode !== "normal") this.setMode("normal");
+      hit.item.run();
+      this.queueChrome();
+    }
+  }
+
+  /** The last text searched for: the find bar opens with it (selected, so typing replaces it). */
+  private lastFind = "";
+  /** The page find has highlighted and marked (cleared by syncFind once its find bar is gone). */
+  private findShown: Page | null = null;
+
+  private openFind(page: Page): void {
+    if (page.dialog) return;
+    const prompt: Extract<Prompt, { kind: "find" }> = { kind: "find", edit: new LineEdit(this.lastFind, true), page, query: "" };
+    this.prompt = prompt;
+    this.syncFind(); // (another page's, if its find bar was up until now)
+    if (this.lastFind) this.runFind(prompt, "near");
+    this.queueChrome();
+  }
+
+  /** Searches the find bar's text in its page; the answer updates the count and the scrollbar's marks. */
+  private runFind(prompt: Extract<Prompt, { kind: "find" }>, mode: FindMode, index = 0): void {
+    const { page } = prompt;
+    const query = prompt.edit.text;
+    const again = mode === "keep" || mode === "settle";
+    // (A match asked for and still on its way stays asked for: the next step goes on from it.)
+    if (!again) {
+      prompt.target = mode === "goto" ? index : undefined;
+      prompt.scrolledAt = Date.now();
+    }
+    if (query !== prompt.query) {
+      prompt.result = undefined;
+      prompt.steps = 0;
+    }
+    prompt.query = query;
+    if (query) this.lastFind = query;
+    this.findShown = page;
+    if (prompt.busy) {
+      // (A search waiting to go to a match measures the layout anew anyway.)
+      if (!again || !prompt.next) prompt.next = { mode, index };
+      return;
+    }
+    prompt.busy = true;
+    void this.evalApart(page, findScript(query, mode, index))
+      .then((r: any) => {
+        const res = r?.result?.value as FindResult | undefined;
+        // Only while its find bar is up, for the text now in it.
+        if (!res || this.prompt !== prompt || query !== prompt.query) return;
+        prompt.result = res;
+        if (!prompt.next || prompt.next.mode === "keep" || prompt.next.mode === "settle") prompt.target = undefined;
+        // Steps taken while it was on its way go on from its match.
+        const steps = prompt.steps ?? 0;
+        prompt.steps = 0;
+        if (steps && res.total) this.runFind(prompt, "goto", (((res.index + steps) % res.total) + res.total) % res.total);
+        page.scrollMarks = res.ys;
+        page.scrollCurrent = res.index >= 0 ? res.ys[res.index] : undefined;
+        this.redrawScrollbar(page);
+        this.queueChrome();
+      })
+      .catch(() => {})
+      .finally(() => {
+        prompt.busy = false;
+        const next = prompt.next;
+        prompt.next = undefined;
+        if (next && this.prompt === prompt) this.runFind(prompt, next.mode, next.index);
+      });
+  }
+
+  /** Evaluates in termium's isolated world of the page: its DOM, without the page's own globals. */
+  private async evalApart(page: Page, expression: string): Promise<any> {
+    const { executionContextId: contextId } = await this.cdp.send("Page.createIsolatedWorld", { frameId: page.targetId, worldName: "termium" }, page.sessionId);
+    return this.cdp.send("Runtime.evaluate", { expression, contextId, returnByValue: true }, page.sessionId);
+  }
+
+  /** Enter / Shift+Enter in the find bar: the next or previous match. */
+  private stepFind(prompt: Extract<Prompt, { kind: "find" }>, dir: 1 | -1): void {
+    prompt.edit.selectAll = false;
+    const r = prompt.result;
+    // A search still on its way (or not sent yet): the step waits for its answer.
+    if (prompt.edit.text !== prompt.query || !r) {
+      if (prompt.edit.text !== prompt.query) this.runFind(prompt, "near");
+      prompt.steps = (prompt.steps ?? 0) + dir;
+    }
+    // From the match last asked for: quick presses each count.
+    else if (r.total) this.runFind(prompt, "goto", (((prompt.target ?? r.index) + dir) % r.total + r.total) % r.total);
+    this.queueChrome();
+  }
+
+  /** A click on a scrollbar mark off the thumb jumps to that match (the next one in the cell, if one there is current). */
+  private clickMark(page: Page, rows: number, row: number): boolean {
+    const p = this.prompt?.kind === "find" && this.prompt.page === page ? this.prompt : null;
+    const r = p?.result;
+    const cell = barCells(page.scroll, rows, page.scrollMarks, page.scrollCurrent)?.[row];
+    if (!p || !r?.total || !page.scroll || !cell || cell.bg !== "track" || (cell.fg !== "mark" && cell.fg !== "current")) return false;
+    const here = r.ys.flatMap((y, i) => (markRow(y, page.scroll!.total, rows) === row ? [i] : []));
+    if (!here.length) return false;
+    const at = here.indexOf(p.target ?? r.index);
+    this.runFind(p, "goto", here[at < 0 ? 0 : (at + 1) % here.length]!);
+    return true;
+  }
+
+  /** Once a page's find bar is gone, its highlights and scrollbar marks go too. */
+  private syncFind(): void {
+    const p = this.prompt;
+    const page = p?.kind === "find" ? p.page : null;
+    const shown = this.findShown;
+    if (!shown || shown === page) return;
+    this.findShown = null;
+    shown.scrollMarks = undefined;
+    shown.scrollCurrent = undefined;
+    if (this.pages.has(shown.sessionId)) {
+      this.evalApart(shown, CLEAR_FIND).catch(() => {});
+    }
+  }
+
   private syntheticDown = new Map<string, { page: Page; ev: KeyEvent }>();
-  /** Where the mouse buttons now down were pressed (to release them if the terminal goes). */
+  /** The page the mouse buttons now down were pressed on, and where the pointer last was on it (see releaseMouse). */
   private mousePressedAt: { page: Page; x: number; y: number } | null = null;
 
   /**
@@ -3375,8 +4674,11 @@ export class App {
     return page.sessionId;
   }
 
-  /** Delivers a key to the focused element as a DOM event only (see BROWSER_SHORTCUTS). */
-  private domKey(page: Page, ev: KeyEvent, type: "keydown" | "keyup"): void {
+  /**
+   * Delivers a key to the focused element as a DOM event only (see
+   * BROWSER_SHORTCUTS). `then` learns whether the page cancelled it (later input waits for it).
+   */
+  private domKey(page: Page, ev: KeyEvent, type: "keydown" | "keyup", then?: (cancelled: boolean) => void): void {
     const init = {
       key: ev.key, code: ev.code, keyCode: ev.vk, which: ev.vk, location: ev.location, repeat: ev.event === "repeat",
       ctrlKey: ev.mods.ctrl, shiftKey: ev.mods.shift, altKey: ev.mods.alt, metaKey: ev.mods.meta,
@@ -3392,13 +4694,14 @@ export class App {
         }
         break;
       }
-      (a || d.body || d.documentElement).dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, ${JSON.stringify(init)}));
+      return !(a || d.body || d.documentElement).dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, ${JSON.stringify(init)}));
     })()`;
     const hold = `domkey-${++this.pasteSeq}`;
     this.holdInput(hold);
     this.inputTail = (async () => {
       const sid = await this.focusedSession(page);
-      await this.cdp.send("Runtime.evaluate", { expression }, sid).catch(() => {});
+      const r = await this.cdp.send("Runtime.evaluate", { expression, returnByValue: !!then }, sid).catch(() => null);
+      then?.(r?.result?.value === true);
     })().finally(() => this.releaseInput(hold));
   }
 
@@ -3556,9 +4859,15 @@ export class App {
     } catch {}
   }
 
+  /** The terminal can't take what was just copied: says so, in place of "Copied". */
+  copyFailed(why: string): void {
+    this.showToast(`Not copied: ${why}`, 5000);
+  }
+
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;
+    if (this.chromeless) this.showToast(`Zoom ${Math.round(this.zoom * 100)}%`, 1500);
     this.relayoutAndRedraw();
   }
 
@@ -3590,6 +4899,7 @@ export class App {
     if (i < 0 || i >= n || i === space.active) return;
     space.active = i;
     this.prompt = this.prompt?.kind === "rename" ? this.prompt : null;
+    this.sayTab();
     this.relayoutAndRedraw();
   }
 
@@ -3597,6 +4907,7 @@ export class App {
     if (i < 0 || i >= this.spaces.length) return;
     this.activeSpace = i;
     this.prompt = null;
+    this.sayTab();
     this.relayoutAndRedraw();
   }
 
@@ -3631,11 +4942,60 @@ export class App {
   // ---------------------------------------------------------- mouse
 
   private onMouse(ev: MouseEvent): void {
+    // Scrolling by hand: find doesn't bring its match back.
+    if (this.prompt?.kind === "find" && (ev.action === "wheel" || ev.action === "press")) this.prompt.scrolledAt = 0;
     // Pixel position (0-based) of the pointer within the grid.
     const px = this.pixelMouse ? ev.x - 1 : (ev.x - 0.5) * this.cellW;
     const py = this.pixelMouse ? ev.y - 1 : (ev.y - 0.5) * this.cellH;
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
+    if (ev.action === "press") this.clickedAt = { col, row };
+
+    // A thumb drag ends when the button is let go, wherever (a move without
+    // it held means the release went elsewhere).
+    if (this.barDrag) {
+      const p = this.barDrag.page;
+      const inert = this.covered() || !!p.dialog || p === this.panelPage;
+      if (ev.action === "move" && ev.button === 0 && !inert) return this.dragBar(py);
+      // Other buttons' presses and releases go where they always do.
+      if (ev.action === "move" || (ev.action !== "wheel" && ev.button === 0)) this.endBarDrag();
+      if (ev.action === "release" && ev.button === 0) return;
+    }
+
+    // A gesture the popup address bar took ends there, whatever it opened
+    // (help, the update box): its moves and releases reach nothing else.
+    // (Unless a release got lost: a move with no button down, or a button pressed again.)
+    const lost = ev.action === "move" ? ev.button === 3 : ev.action === "press" && this.paletteHeld.has(ev.button);
+    if (lost) this.paletteHeld.clear();
+    if (this.paletteHeld.size) {
+      if (ev.action === "press") this.paletteHeld.add(ev.button);
+      else if (ev.action === "release") {
+        if (ev.button === 3) this.paletteHeld.clear(); // (a release that doesn't say which)
+        // A button pressed on a page before the popup opened is still that page's.
+        else if (!this.paletteHeld.delete(ev.button) && this.mouseCapture) this.pageMouse(this.mouseCapture, ev, px, py);
+      }
+      return;
+    }
+
+    // The second click of a double-click on one of its rows (or a menu's) is the popup's too:
+    // the row may have opened another box there, or shown the page.
+    const rc = this.rowClick;
+    if (ev.action === "press" && Date.now() - rc.time < 450 && Math.abs(col - rc.col) <= 1 && row === rc.row) {
+      this.paletteHeld.add(ev.button);
+      return;
+    }
+
+    // The same for a split arrow: the new pane's popup is up by then. (Presses
+    // wait while the pane opens: more than a double-click's time may have passed.)
+    const arrow = this.arrowPress;
+    if (arrow && ev.action !== "release") {
+      const same = arrow.col === col && arrow.row === row;
+      if (ev.action === "press" || !same) this.arrowPress = null;
+      if (ev.action === "press" && ev.button === 0 && same && Date.now() - arrow.time < 2000) {
+        this.paletteHeld.add(ev.button);
+        return;
+      }
+    }
 
     if (this.mode === "help") {
       if (ev.action === "press") {
@@ -3645,16 +5005,54 @@ export class App {
       return;
     }
     if (this.mode === "update") {
-      // A click anywhere puts the box away (unanswered; the notice stays).
-      if (ev.action === "press") this.closeUpdate(this.updateBox?.state === "failed");
+      // A click on a choice answers it; anywhere else puts the box away (unanswered; the notice stays).
+      const inBox = inRect(this.paneArea(), col, row); // (the chrome around it isn't clickable meanwhile)
+      if (ev.action === "press" && !(inBox && this.clicks.click(col, row, ev.button))) this.closeUpdate(this.updateBox?.state === "failed");
       return;
     }
 
+    if (this.menu) return this.menuMouse(ev, col, row);
+
+    if (this.reorder) {
+      // (Motion with no button down: the release went elsewhere, outside the window or tmux pane.)
+      if (ev.action === "move" && ev.button !== 3) return this.reorderTo(col, row);
+      this.reorder = null;
+      this.queueChrome();
+      if (ev.action === "release") return;
+    }
+
     if (this.drag) {
-      if (ev.action === "move") return this.dragTo(col, row);
-      if (ev.action === "release") {
+      const d = this.drag;
+      if (ev.action === "move" && ev.button === 3) {
+        // No button down: the release went elsewhere (outside the window or tmux pane).
         this.drag = null;
         this.relayoutAndRedraw();
+        return this.chromeHover(col, row);
+      }
+      if (ev.action === "move") {
+        if (col !== d.at.col || row !== d.at.row) d.travelled = true;
+        if (d.travelled) this.dragTo(col, row);
+        return;
+      }
+      // Another button pressed meanwhile: not a click any more.
+      if (ev.action === "press") d.travelled = true;
+      if (ev.action === "release") {
+        this.drag = null;
+        // A left click that stayed in its cell (released there too).
+        const still = !d.travelled && ev.button === 0 && col === d.at.col && row === d.at.row;
+        const quick = still && Date.now() - d.at.time < DOUBLE_CLICK_MS;
+        if (quick && d.double) {
+          d.undo?.forEach((ratio, split) => (split.ratio = ratio));
+          d.sep.split.ratio = 0.5;
+        } else {
+          const undo = still && d.equal ? new Map(this.seps.map((x) => [x.split, x.split.ratio])) : undefined;
+          if (undo) this.equalizeSplit(d.sep.split);
+          // Only a quick click can be the first half of a double-click.
+          if (quick) this.sepPress = { split: d.sep.split, ...d.at, undo };
+        }
+        this.relayoutAndRedraw();
+        // The pointer may have left the divider while dragging.
+        this.chromeHover(col, row);
       }
       return;
     }
@@ -3662,7 +5060,7 @@ export class App {
     if (this.thumbMouse(ev, col, row)) return;
 
     if (ev.action === "move" && this.hoverPage && !this.mouseCapture &&
-        ![...this.geom.values()].some((p) => p.item === this.hoverPage && inRect(p.content, col, row))) {
+        ![...this.geom.values()].some((p) => p.item === this.hoverPage && this.onPage(p, col, row))) {
       this.leaveHover();
     }
 
@@ -3672,35 +5070,105 @@ export class App {
       this.pageMouse(captured, ev, px, py);
       return;
     }
+    // Nothing reaches a page until the pages are drawn again after the popup
+    // (a button pressed meanwhile is the popup's too, see paletteHeld).
+    const palette = this.palette();
+    if (this.paletteShown && !palette) {
+      if (ev.action === "press") this.paletteHeld.add(ev.button);
+      return;
+    }
+    if (palette) return this.paletteMouse(palette, ev, col, row);
 
-    if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
+    if (ev.action === "move") {
+      const hover = row === 1 ? (this.tabHits.find((h) => col >= h.start && col < h.end)?.index ?? -1) : -1;
+      if (hover !== this.tabHover) {
+        this.tabHover = hover;
+        this.queueChrome();
+      }
+      if (ev.button === 3) this.chromeHover(col, row); // (not while a button is held)
+    }
+    if (ev.action === "wheel" && row === 1 && !this.chromeless && col >= this.mainCol()) {
+      return this.scrollTabs(ev.wheel === "up" || ev.wheel === "left" ? -1 : 1);
+    }
+    if (ev.action === "press") {
+      // Any other press in between: the next divider press isn't a double-click.
+      const { split, undo, ...first } = this.sepPress;
+      this.sepPress = NO_SEP_PRESS;
+      const now = Date.now();
+      if (ev.button === 0 && first.col === col && first.row === row && now - first.time < DOUBLE_CLICK_MS) {
+        // A double-click (in the same cell, without moving) resets the divider to half way, on its
+        // release; also when its first click, on `=`, moved the divider away from the pointer.
+        const sep = this.seps.find((s) => s.split === split);
+        if (sep) {
+          this.drag = { sep, moved: false, at: { col, row, time: now }, travelled: false, equal: false, double: true, undo };
+          return;
+        }
+      }
+      if (this.chromeClick(ev, col, row)) return;
+    }
 
-    const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
+    const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
+    const g = barPane ?? [...this.geom.values()].find((p) => this.onPage(p, col, row));
     if (!g) return;
     if (ev.action === "press") {
-      if (this.prompt?.kind === "url" || this.prompt?.kind === "rename") {
+      // (The find bar stays for a click on the scrollbar: its marks are the matches.)
+      if (this.prompt?.kind === "url" || this.prompt?.kind === "rename" || (this.prompt?.kind === "find" && !barPane)) {
         this.prompt = null;
         this.queueChrome();
       }
+      // (Leaving spaces mode can take the sidebar away and move the page: this click was aimed at it where it was.)
+      const moves = this.mode === "spaces" && (!this.sidebar || this.chromeless);
       if (this.mode !== "normal") this.setMode("normal");
       this.focusPage(g.item);
+      if (moves) return;
+    }
+    if (barPane) {
+      const page = g.item;
+      // Inert while a dialog is up (a scroll would wait for it, then jump).
+      if (page.dialog || page === this.panelPage) return;
+      // The wheel scrolls the document (whatever is under the page's right edge).
+      if (ev.action === "wheel" && (ev.wheel === "up" || ev.wheel === "down")) {
+        this.scrollPage(page, scrollScript("by", ev.wheel === "up" ? -60 : 60));
+      } else if (ev.action === "press" && ev.button === 0) this.pressBar(page, barPane.bar!, py);
+      return;
     }
     this.pageMouse(g.item, ev, px, py);
   }
 
-  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. */
+  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key, and the address line's any mode that takes keys. */
   private chromeClick(ev: MouseEvent, col: number, row: number): boolean {
-    const mainCol = this.mainCol();
-    if (col < mainCol) {
-      if (ev.button !== 0) return true;
-      const hit = this.spaceHits.find((h) => h.row === row);
-      if (hit) {
-        if (this.mode === "spaces") this.mode = "normal";
-        this.switchSpace(hit.index);
-      } else if (row === this.newSpaceRow) this.newSpace();
+    const taken = this.barClick(ev, col, row);
+    const onLine = row === this.barRow() && col >= this.mainCol() && (this.mode === "resize" || this.mode === "spaces");
+    if (taken && (this.mode === "prefix" || onLine)) this.setMode("normal");
+    return taken;
+  }
+
+  private barClick(ev: MouseEvent, col: number, row: number): boolean {
+    const asked = this.prompt;
+    const pads = this.padHits;
+    if (this.clicks.click(col, row, ev.button)) {
+      // A button that answered a prompt: a double-click's second click isn't for the address line now there.
+      if (asked && row === this.barRow() && this.prompt !== asked) this.rowClick = { time: Date.now(), col, row };
+      if (ev.button === 0 && pads.some((h) => h.side && h.row === row && col >= h.col && col < h.col + h.cols)) this.arrowPress = { col, row, time: Date.now() };
       return true;
     }
-    if (row === 1) {
+    const mainCol = this.mainCol();
+    if (col < mainCol) {
+      const hit = this.spaceHits.find((h) => h.row === row);
+      if (hit && ev.button === 2) this.spaceMenu(hit.index, col, row);
+      if (ev.button !== 0) return true;
+      if (hit) {
+        if (this.mode === "spaces") this.mode = "normal";
+        const space = this.spaces[hit.index];
+        if (space) this.reorder = { kind: "space", space };
+        this.switchSpace(hit.index);
+      } else if (row === this.newSpaceRow) {
+        if (this.mode === "spaces") this.mode = "normal";
+        this.newSpace();
+      }
+      return true;
+    }
+    if (row === 1 && !this.chromeless) {
       if (this.badgeHit && col >= this.badgeHit[0] && col < this.badgeHit[1]) {
         if (ev.button === 0) this.openUpdate();
         return true;
@@ -3709,16 +5177,33 @@ export class App {
       if (hit) {
         const tab = this.space?.tabs[hit.index];
         if (ev.button === 1 && tab) this.closeTab(tab);
-        else if (ev.button === 0) this.selectTab(hit.index);
+        else if (ev.button === 2) this.tabMenu(hit.index, col);
+        else if (ev.button === 0) {
+          if (tab) this.reorder = { kind: "tab", tab };
+          this.selectTab(hit.index);
+        }
       } else if (this.newTabHit && col >= this.newTabHit.start && col < this.newTabHit.end && ev.button === 0) {
         this.newTab();
       }
       return true;
     }
-    if (row === 2) {
+    if (row === 1 && this.strip && this.stripIsToast()) {
+      // It may have come up just under the pointer: a click only puts it away.
+      this.noteHint();
+      this.toast = null;
+      this.queueChrome();
+      return true;
+    }
+    if (row === this.barRow() && (!this.chromeless || this.strip)) {
       const page = this.focused;
       const n = this.navHits;
-      if (!page || !n || ev.button !== 0) return true;
+      if (!page || !n) return true;
+      if (ev.button === 2) {
+        if (col >= n.back[0] && col < n.back[1]) void this.historyMenu(page, -1, n.back[0]);
+        else if (col >= n.fwd[0] && col < n.fwd[1]) void this.historyMenu(page, 1, n.fwd[0]);
+        return true;
+      }
+      if (ev.button !== 0) return true;
       if (col >= n.back[0] && col < n.back[1]) void this.history(page, -1);
       else if (col >= n.fwd[0] && col < n.fwd[1]) void this.history(page, 1);
       else if (col >= n.reload[0] && col < n.reload[1]) {
@@ -3729,7 +5214,9 @@ export class App {
       return true;
     }
     if (ev.button === 7 || ev.button === 8) {
-      const page = this.focused;
+      // The pane under the pointer (its header too), as for clicks and the wheel.
+      const over = [...this.geom.values()].find((p) => inRect(p.rect, col, row));
+      const page = over?.item ?? this.focused;
       if (page) void this.history(page, ev.button === 7 ? -1 : 1);
       return true;
     }
@@ -3738,16 +5225,22 @@ export class App {
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false };
+      // (On its `=` too: a click there makes the panes equal, on release; a drag still drags.)
+      const equal = !!this.equalHit && inRect(this.equalHit, col, row);
+      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false };
       return true;
     }
+    return this.headerButton(col, row, ev.button);
+  }
+
+  /** A click on a pane header: middle closes the pane, right opens its menu, left focuses it. */
+  private headerButton(col: number, row: number, button: number): boolean {
     const header = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
-    if (header) {
-      if (ev.button === 1) this.closePage(header.item);
-      else this.focusPage(header.item);
-      return true;
-    }
-    return false;
+    if (!header) return false;
+    if (button === 1) this.closePage(header.item);
+    else if (button === 2) this.paneMenu(header.item, col, row);
+    else this.focusPage(header.item);
+    return true;
   }
 
   private dragTo(col: number, row: number): void {
@@ -3765,6 +5258,578 @@ export class App {
     // Keep dragging the same split after the relayout rebuilt the handles.
     const same = this.seps.find((s) => s.split === split);
     if (same) d.sep = same;
+  }
+
+  /** The pointer over the pane chrome: split arrows on a header's ⊞, a divider's grip. */
+  private chromeHover(col: number, row: number): void {
+    const hit = this.padHits.find((h) => h.row === row && col >= h.col && col < h.col + h.cols);
+    let pad = this.splitPad;
+    if (hit) pad = { page: hit.page, side: hit.side };
+    else if (pad) {
+      // The arrows stay while the pointer is on that header.
+      const header = this.geom.get(pad.page)?.header;
+      pad = header && inRect(header, col, row) ? { page: pad.page, side: null } : null;
+    }
+    const sep = this.seps.find((s) => inRect(s.rect, col, row))?.split ?? null;
+    if (pad?.page === this.splitPad?.page && pad?.side === this.splitPad?.side && sep === this.sepHover) return;
+    this.splitPad = pad;
+    this.sepHover = sep;
+    this.queueChrome();
+    this.updatePreview();
+  }
+
+  /** Shows the divider of the split pointed at (an arrow, or a highlighted menu item); a redraw when it changes. */
+  private updatePreview(): void {
+    const m = this.menu;
+    const pad = this.splitPad;
+    const entry = m ? m.entries[m.active] : undefined;
+    const item = m && entry && entry !== "-" ? this.menuSplits.get(entry) : undefined;
+    const next = item ? { ...item, menu: true } : !m && pad?.side ? { page: pad.page, side: pad.side, menu: false } : null;
+    if (next?.page === this.preview?.page && next?.side === this.preview?.side && next?.menu === this.preview?.menu) return;
+    this.preview = next;
+    this.fullRedraw();
+  }
+
+  /** Splits `page` with a new pane on `side` (it gets focus and the address bar). */
+  private splitSide(page: Page, side: Side): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    if (this.mode !== "normal") this.setMode("normal");
+    this.splitPad = null;
+    this.updatePreview();
+    this.focusPage(page);
+    const { dir, before } = sideDir(side);
+    void this.createPage({ kind: "split", tab, next: page, dir, before, editUrl: true });
+  }
+
+  /** Gives every pane in the row (or column) a divider is in the same size. */
+  private equalizeSplit(split: Split<Page>): void {
+    const row = this.tab && rowOf(this.tab.root, split);
+    const parent = this.seps.find((s) => s.split === row)?.parent;
+    if (row && parent) equalize(row, parent);
+  }
+
+  /** The split items of a menu for `page` (each previews its divider while highlighted). */
+  private splitItems(page: Page, live: (run: () => void) => () => void): MenuEntry[] {
+    const keys: Partial<Record<Side, string>> = { right: this.leaderKeys("v"), down: this.leaderKeys("-") };
+    return SIDES.map(([side, arrow]) => {
+      const item: MenuItem = {
+        label: `${arrow} Split ${side}`,
+        key: keys[side],
+        run: live(() => this.splitSide(page, side)),
+      };
+      this.menuSplits.set(item, { page, side });
+      return item;
+    });
+  }
+
+  /** A click on a pane's ⊞: the four splits (and equalize) as a menu, for when there's no pointing at the arrows. */
+  private splitMenu(page: Page, col: number, row: number): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    this.focusPage(page);
+    const live = (run: () => void) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    };
+    this.openMenu([
+      ...this.splitItems(page, live),
+      "-",
+      { label: "Equalize panes", disabled: leaves(tab.root).length < 2, run: () => this.equalizeTab() },
+    ], { col, row: row + 1 }, { title: "Split", under: row });
+    this.rowClick = { time: Date.now(), col: this.clickedAt.col, row: this.clickedAt.row }; // (a double-click opens it, no more)
+  }
+
+  /** Every pane in the tab the same size along its row or column. */
+  private equalizeTab(): void {
+    const tab = this.tab;
+    if (!tab) return;
+    equalize(tab.root, this.paneArea(), true);
+    this.relayoutAndRedraw();
+  }
+
+  /** Moves the tab or space being dragged to where the pointer is (it may have closed meanwhile). */
+  private reorderTo(col: number, row: number): void {
+    const r = this.reorder!;
+    if (r.kind === "tab") {
+      const space = this.space;
+      const from = space ? space.tabs.indexOf(r.tab) : -1;
+      const own = this.tabHits.find((h) => h.index === from);
+      const hit = row === 1 ? this.tabHits.find((h) => col >= h.start && col < h.end) : undefined;
+      if (!space || from < 0 || !own || !hit || hit.index === from) return;
+      // Only once the pointer is over where the dragged tab would be after
+      // the swap: a wider neighbour isn't swapped straight back.
+      const w = own.end - own.start;
+      if (hit.index > from ? col < hit.end - w : col >= hit.start + w) return;
+      const active = space.tabs[space.active];
+      space.tabs.splice(from, 1);
+      space.tabs.splice(hit.index, 0, r.tab);
+      // The active tab stays active wherever it is now (another may have been selected mid-drag).
+      space.active = Math.max(0, space.tabs.indexOf(active!));
+    } else {
+      const from = this.spaces.indexOf(r.space);
+      const hit = col < this.mainCol() ? this.spaceHits.find((h) => h.row === row) : undefined;
+      if (from < 0 || !hit || hit.index === from) return;
+      const active = this.spaces[this.activeSpace];
+      this.spaces.splice(from, 1);
+      this.spaces.splice(hit.index, 0, r.space);
+      this.activeSpace = Math.max(0, this.spaces.indexOf(active!));
+    }
+    this.queueChrome();
+  }
+
+  // ---------------------------------------------------------- menus
+  //
+  // Right-click menus (tabs, spaces, pane headers, pages) and the ≡ menu:
+  // every action has a click, and each shows its keys.
+
+  /** Where each page's placeholder images are (tmux): see drawOverlays. */
+  private phTiles = new Map<Page, (Rect & { index: number })[]>();
+
+  /**
+   * What's over the pages' pictures: a split preview, a tab preview, then the open menu.
+   * With placeholders, a placeholder cell carries on from the one to its
+   * left, which the text replaced: the picture cells right of each piece of
+   * text (up to the next piece) are written again, each from an explicit column.
+   */
+  private drawOverlays(): string {
+    let s = this.drawPreview() + this.drawTabPreview();
+    if (this.menu) s += this.menu.draw(menuStyle());
+    const holes = this.placeholders ? this.holes() : [];
+    if (!holes.length) return s;
+    for (const page of this.geom.keys()) {
+      if (page === this.panelPage) continue; // (its pane shows a dialog message, not its picture)
+      for (const t of this.phTiles.get(page) ?? []) {
+        const colour = this.phColour(t.index);
+        const tileEnd = t.col + t.cols;
+        for (let row = t.row; row < t.row + t.rows; row++) {
+          if (this.strip && row === 1) continue; // (the chromeless address line is there)
+          const cuts = holes
+            .filter((h) => row >= h.row && row < h.row + h.rows && h.col < tileEnd && h.col + h.cols > t.col)
+            .map((h) => [Math.max(h.col, t.col), Math.min(h.col + h.cols, tileEnd)] as const)
+            .sort((a, b) => a[0] - b[0]);
+          let end = 0;
+          cuts.forEach(([, cutEnd], k) => {
+            end = Math.max(end, cutEnd);
+            const next = k + 1 < cuts.length ? cuts[k + 1]![0] : tileEnd;
+            if (next > end) s += placeholderSpan(this.phHigh, colour, this.phRgb, row, end, row - t.row, end - t.col, next - end);
+          });
+        }
+      }
+    }
+    return s;
+  }
+
+  private openMenu(
+    entries: MenuEntry[],
+    point: { col: number; row: number },
+    opts: { title?: string; align?: "left" | "right"; under?: number; bounds?: Rect } = {},
+  ): void {
+    if (!this.attached) return;
+    this.hideHover();
+    if (this.sheetSpace()) this.setMode("normal"); // (the spaces picker makes way for it)
+    if (this.covered()) return;
+    if (this.mode !== "normal") this.setMode("normal");
+    // A button still held on a page: the menu takes its release.
+    this.releaseMouse(true);
+    this.menu = new Menu(entries, point, opts.bounds ?? { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
+    this.menuTab = this.tab;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
+    this.menuPrompt = this.prompt;
+    // Pages under it are drawn around it from now on.
+    this.fullRedraw();
+  }
+
+  private closeMenu(): void {
+    if (!this.menu) return;
+    this.menu = null;
+    this.preview = null;
+    this.fullRedraw();
+  }
+
+  private menuMouse(ev: MouseEvent, col: number, row: number): void {
+    const m = this.menu!;
+    if (ev.action === "move") {
+      const i = m.hit(col, row);
+      if (i !== m.active && m.contains(col, row)) {
+        m.active = i;
+        this.queueChrome();
+        this.updatePreview();
+      }
+    } else if (ev.action === "wheel") {
+      m.scroll(ev.wheel === "up" ? -1 : ev.wheel === "down" ? 1 : 0);
+      this.queueChrome();
+      this.updatePreview();
+    } else if (ev.action === "press") {
+      // A click outside only closes the menu; inside, only the left button chooses.
+      if (m.contains(col, row) && ev.button !== 0) return;
+      const item = m.item(m.hit(col, row));
+      const page = m.mark(col, row);
+      if (item) {
+        // (A double-click's second click is the menu's too, not for what shows there now.)
+        this.rowClick = { time: Date.now(), col, row };
+        this.runMenuItem(item.run);
+      }
+      else if (page) {
+        m.scroll(page * m.visible);
+        this.queueChrome();
+        this.updatePreview();
+      } else if (!m.contains(col, row)) this.closeMenu();
+    }
+  }
+
+  /** Arrows, Enter and Escape work the menu; any other key closes it and does what it does. */
+  private menuKey(ev: KeyEvent, combo: string): void {
+    const r = this.menu!.key(combo);
+    if (r === "handled") {
+      this.updatePreview();
+      return this.queueChrome();
+    }
+    if (r && r !== "close") {
+      // Held down, Enter mustn't answer what the item opens ("Quit anyway?").
+      if (ev.key === "Enter") {
+        this.enterHeld = true;
+        this.enterRepeats = Date.now() + 700;
+      }
+      return this.runMenuItem(r.run.run);
+    }
+    this.closeMenu();
+    if (r === null) this.onKey(ev);
+  }
+
+  private runMenuItem(run: () => void): void {
+    this.closeMenu();
+    run();
+    this.queueChrome();
+  }
+
+  /** What the leader then `combo` does, from a button or menu. */
+  private chromeAction(combo: string): void {
+    if (this.mode !== "normal") this.setMode("normal");
+    this.prefixAction(combo, PALETTE_KEY);
+    this.queueChrome();
+  }
+
+  /** Runs an action of the command palette from a menu. */
+  private runAction(run: () => void): void {
+    if (this.mode !== "normal") this.setMode("normal");
+    run();
+    this.queueChrome();
+  }
+
+  /** The ≡ menu: the command palette's actions, grouped. */
+  private openMainMenu(rightCol: number): void {
+    const tab = this.tab;
+    const page = this.focused;
+    const left = new Map(this.commandActions().map((a) => [a.label, a]));
+    const entries: MenuEntry[] = [{ label: "Edit address", key: "Ctrl+L", disabled: !page, run: () => page && this.openUrlPrompt(page) }];
+    const group = (disabled: boolean, ...labels: string[]) => {
+      for (const label of labels) {
+        const a = left.get(label);
+        if (!a) continue;
+        left.delete(label);
+        const blank = label === "Copy page address" && !!page?.url.includes(MARKER);
+        entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
+      }
+    };
+    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
+    entries.push("-");
+    group(false, "New tab", "Next tab", "Previous tab");
+    group(!tab, "Close tab");
+    entries.push("-");
+    // (With arrows, and a preview of the new divider while one is highlighted.)
+    if (page) entries.push(...this.splitItems(page, (run) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    }));
+    for (const [side] of SIDES) left.delete(`Split ${side}`);
+    group(!tab || leaves(tab.root).length < 2, "Equalize panes", "Focus pane left", "Focus pane down", "Focus pane up", "Focus pane right", "Zoom pane", "Resize panes");
+    group(!page, "Close pane");
+    entries.push("-");
+    group(false, "Zoom in", "Zoom out", "Reset zoom");
+    entries.push("-");
+    group(false, "Switch space", "New space", "Rename space", "Close space", "Toggle sidebar", "Toggle chromeless");
+    entries.push("-");
+    group(!page, `Send ${this.leaderLabel()} to the page`);
+    group(false, ...left.keys()); // (the rest, any added later included)
+    this.openMenu(entries, { col: rightCol, row: this.barRow() + 1 }, { align: "right", title: "termium" });
+  }
+
+  /** Right-click on a tab (it's selected first, as what its actions act on). */
+  private tabMenu(i: number, col: number): void {
+    const space = this.space;
+    const tab = space?.tabs[i];
+    if (!space || !tab) return;
+    this.selectTab(i);
+    // The tab may be gone by the time an item is chosen (closed by an agent, its page crashed...).
+    const live = (run: () => void) => () => {
+      if (this.locateTab(tab)) run();
+    };
+    const url = tab.focused.url.includes(MARKER) ? undefined : tab.focused.url;
+    this.openMenu([
+      { label: "Reload", key: "Ctrl+R", disabled: !!tab.focused.dialog, run: live(() => this.reload(tab.focused)) },
+      { label: "Duplicate", run: live(() => this.newTab(url)) },
+      { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
+      "-",
+      { label: "Split right", key: this.leaderKeys("v"), run: live(() => this.chromeAction("v")) },
+      { label: "Split down", key: this.leaderKeys("-"), run: live(() => this.chromeAction("-")) },
+      "-",
+      ...this.spaces.filter((s) => s !== space).map((s): MenuEntry => ({ label: `Move to ${s.name}`, run: live(() => this.moveTab(tab, s)) })),
+      { label: "Move to a new space", disabled: space.tabs.length < 2, run: live(() => this.moveTab(tab, null)) },
+      "-",
+      { label: "Close tab", key: this.leaderKeys("X"), run: live(() => this.closeTab(tab)) },
+      {
+        label: "Close other tabs",
+        disabled: space.tabs.length < 2,
+        run: live(() => void this.closeGroup(space.tabs.filter((t) => t !== tab).flatMap((t) => leaves(t.root)), "space")),
+      },
+    ], { col, row: 2 }, { title: truncate(pageTitle(tab.focused), 30) });
+  }
+
+  /** Right-click on a space in the sidebar (it's switched to first). */
+  private spaceMenu(i: number, col: number, row: number): void {
+    if (this.mode === "spaces") this.setMode("normal");
+    this.switchSpace(i);
+    this.openMenu([
+      { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
+      { label: "Rename space", key: this.leaderKeys("W"), run: () => this.chromeAction("shift+w") },
+      { label: "Close space", key: this.leaderKeys("D"), run: () => this.chromeAction("shift+d") },
+      "-",
+      { label: "New space", key: this.leaderKeys("N"), run: () => this.chromeAction("shift+n") },
+    ], { col, row: row + 1 }, { title: this.spaces[i]?.name });
+  }
+
+  /** Right-click on a pane's header. */
+  private paneMenu(page: Page, col: number, row: number): void {
+    this.focusPage(page);
+    const tab = this.tab;
+    // On its pane, whichever pane has focus by then (an agent may have moved it).
+    const live = (run: () => void) => () => {
+      if (!this.pages.has(page.sessionId) || !this.tab || !leaves(this.tab.root).includes(page)) return;
+      this.focusPage(page);
+      run();
+    };
+    this.openMenu([
+      ...this.splitItems(page, live),
+      { label: "Equalize panes", disabled: !tab || leaves(tab.root).length < 2, run: () => this.equalizeTab() },
+      { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: this.leaderKeys("z"), run: live(() => this.chromeAction("z")) },
+      "-",
+      { label: "Close pane", key: "Ctrl+W", run: live(() => this.closePage(page)) },
+    ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30), under: row });
+  }
+
+  private menuSeq = 0;
+
+  /**
+   * After a right-click reached a page: unless the page showed its own menu
+   * (it cancelled `contextmenu`), termium shows one: back, forward, reload,
+   * copy (the link, the selection, the address). Every frame is asked
+   * (iframes, cross-site ones included); each answer is taken once.
+   */
+  private async pageMenu(page: Page, released: Promise<unknown>, col: number, row: number): Promise<void> {
+    const seq = ++this.menuSeq;
+    // (Linux fires contextmenu as the button goes down: from the press on.)
+    const pressed = this.lastClick.time - 20;
+    const t = this.ticket();
+    const input = this.lastKeyAt;
+    await released;
+    // The probe notes the click once every listener has run (a timer after it).
+    await Bun.sleep(40);
+    type Info = { at: number; prevented: boolean; link: string; selection: boolean };
+    const sessions = [page.sessionId, ...[...this.frameOwner].filter(([, p]) => p === page).map(([sid]) => sid)];
+    const ask = async (sid: string): Promise<Info[]> => {
+      const frames: string[] = [];
+      const walk = (n: any) => {
+        frames.push(n.frame.id);
+        for (const c of n.childFrames ?? []) walk(c);
+      };
+      walk((await this.cdp.send("Page.getFrameTree", {}, sid)).frameTree);
+      return Promise.all(frames.map(async (frameId) => {
+        // The world the probe runs in (same name: the same world, not a new one).
+        const { executionContextId } = await this.cdp.send("Page.createIsolatedWorld", { frameId, worldName: "termium" }, sid);
+        const r = await this.cdp.send("Runtime.evaluate", {
+          expression: "window.__termiumContext ? window.__termiumContext() : null",
+          contextId: executionContextId,
+          returnByValue: true,
+        }, sid);
+        return r?.result?.value as Info;
+      }).map((p) => p.catch(() => null))).then((all) => all.filter((i): i is Info => !!i));
+    };
+    const found = (await Promise.all(sessions.map((sid) => ask(sid).catch(() => [])))).flat();
+    // Older answers (a right-click termium didn't send, an agent's) aren't about this one.
+    if (this.lastKeyAt !== input) return; // (a slow page: the person has gone on to something else)
+    const info = found.filter((i) => i.at >= pressed).sort((a, b) => b.at - a.at)[0];
+    if (!info || info.prevented || seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || this.mouseButtons || this.drag || this.reorder || this.barDrag) return;
+    const live = (run: () => void) => () => {
+      if (this.pages.has(page.sessionId)) run();
+    };
+    // Only what the page itself could go to: not a web page's link to chrome:// or a local file.
+    const link = typeof info.link === "string" ? info.link : "";
+    const scheme = /^[a-z][a-z0-9+.-]*:/i.exec(link)?.[0].toLowerCase() ?? "";
+    const opens = scheme === "http:" || scheme === "https:" || (!!scheme && page.url.toLowerCase().startsWith(scheme));
+    this.openMenu([
+      { label: "Back", key: "Alt+←", run: live(() => void this.history(page, -1)) },
+      { label: "Forward", key: "Alt+→", run: live(() => void this.history(page, 1)) },
+      { label: "Reload", key: "Ctrl+R", run: live(() => this.reload(page)) },
+      "-",
+      ...(link
+        ? [
+            { label: "Open link in new tab", disabled: !opens, run: live(() => this.newTab(link)) },
+            { label: "Copy link address", run: live(() => this.copyText(link, "link")) },
+          ]
+        : []),
+      ...(info.selection ? [{ label: "Copy", key: "Ctrl+C", run: live(() => void this.copySelection(page)) }] : []),
+      { label: "Copy page address", disabled: page.url.includes(MARKER), run: live(() => this.copyText(page.url, "address")) },
+      // Chromeless there's no ≡: the way back to it.
+      ...(this.chromeless ? ["-" as const, { label: "Show the bars", key: this.leaderKeys("F"), run: () => void this.setChromeless(false) }] : []),
+    ], { col, row });
+  }
+
+  /** Right-click on ← or →: the tab's earlier (or later) pages, nearest first; a row goes straight there. */
+  private async historyMenu(page: Page, dir: -1 | 1, col: number): Promise<void> {
+    // (A Ctrl+B still waiting for its key ends with the click: first, or the change would call this off.)
+    if (this.mode !== "normal") this.setMode("normal");
+    const seq = ++this.menuSeq;
+    const t = this.ticket();
+    const input = this.lastKeyAt;
+    let h: { currentIndex: number; entries: HistoryEntry[] };
+    try {
+      h = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+    } catch (e) {
+      return this.opts.log(`history: ${e}`);
+    }
+    if (this.lastKeyAt !== input) return; // (the person has gone on to something else)
+    if (seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || !this.pages.has(page.sessionId)) return;
+    // (A menu needs a title, a row and a bottom line: a shorter terminal has no room for one.)
+    if (this.rows < 3) return;
+    // The history may have changed since it was read (a pushState drops the forward entries): looked up again.
+    // (An entry keeps its id through replaceState: its address must match too.)
+    const go = (entryId: number, url: string) => async () => {
+      if (!this.pages.has(page.sessionId)) return;
+      try {
+        const now = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+        const i = now.entries.findIndex((e: HistoryEntry) => e.id === entryId && e.url === url);
+        if (i < 0) return this.showToast("That page is no longer in this tab's history");
+        if (i !== now.currentIndex) await this.cdp.send("Page.navigateToHistoryEntry", { entryId }, page.sessionId);
+      } catch (e) {
+        this.opts.log(`history: ${e}`);
+      }
+    };
+    const rows = historyRows(h.entries, h.currentIndex, dir);
+    const top = this.barRow() + 1;
+    this.openMenu(
+      rows.length
+        ? rows.map((r): MenuEntry => ({ label: truncate(r.title, 40), key: r.host ? truncate(r.host, 30) : undefined, run: go(r.id, r.url) }))
+        : [{ label: dir < 0 ? "No earlier pages" : "No later pages", disabled: true, run: () => {} }],
+      { col, row: top },
+      // Under the address bar: a long history scrolls rather than covering the bars (and their buttons).
+      // (A terminal too short for a menu there: the whole screen, as other menus.)
+      {
+        title: dir < 0 ? "Back" : "Forward",
+        bounds: this.rows - top >= 2 ? { col: 1, row: top, cols: this.cols, rows: this.rows - top + 1 } : undefined,
+      },
+    );
+  }
+
+  private copyText(text: string, what: string): void {
+    out(setClipboard(text));
+    this.showToast(`Copied ${what}`, 1500);
+  }
+
+  /** Moves a tab to another space (null: a new one), and goes there. */
+  private moveTab(tab: Tab, to: Space | null): void {
+    const from = this.locateTab(tab);
+    if (!from || from === to || (to && !this.spaces.includes(to))) return;
+    if (!to) {
+      to = this.newSpaceModel();
+      this.spaces.push(to);
+    }
+    const i = from.tabs.indexOf(tab);
+    from.tabs.splice(i, 1);
+    from.recent = from.recent.filter((t) => t !== tab);
+    if (from.active > i) from.active--;
+    from.active = Math.max(0, Math.min(from.active, from.tabs.length - 1));
+    to.tabs.push(tab);
+    to.active = to.tabs.length - 1;
+    if (from.tabs.length === 0) this.spaces.splice(this.spaces.indexOf(from), 1);
+    this.activeSpace = this.spaces.indexOf(to);
+    this.prompt = null;
+    this.relayoutAndRedraw();
+  }
+
+  /** Scrolls the tab bar by one tab (wheel, ‹ ›), leaving the active tab as it is. */
+  private scrollTabs(delta: number): void {
+    const n = this.space?.tabs.length ?? 0;
+    const { first, last } = this.tabRange;
+    if ((delta > 0 && last >= n - 1) || (delta < 0 && first <= 0)) return;
+    this.tabScroll = Math.max(0, Math.min(n - 1, first + delta));
+    this.tabScrollFor = this.tab ?? null;
+    this.queueChrome();
+  }
+
+  private tabScrollFor: Tab | null = null;
+
+  private closeTabAt(i: number): void {
+    const tab = this.space?.tabs[i];
+    if (tab) this.closeTab(tab);
+  }
+
+  /** A click on a prompt's button: what Enter (yes) or Escape does. */
+  private answerPrompt(yes: boolean): void {
+    if (this.prompt) this.promptKey({ ...PALETTE_KEY, key: yes ? "Enter" : "Escape" });
+  }
+
+  /** A click on a scrollbar: above or below the thumb scrolls a page, on it starts a drag. */
+  private pressBar(page: Page, bar: Rect, py: number): void {
+    const m = page.scroll;
+    const t = thumb(m, bar.rows);
+    if (!m || !t) return;
+    const e = ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8;
+    if (this.clickMark(page, bar.rows, Math.floor(e / 8))) return;
+    if (e < t.top) this.scrollPage(page, scrollScript("pages", -1));
+    else if (e >= t.top + t.len) this.scrollPage(page, scrollScript("pages", 1));
+    else {
+      this.barDrag = { page, grab: e - topFor(m, bar.rows) };
+      this.redrawScrollbar(page);
+    }
+  }
+
+  private endBarDrag(): void {
+    const page = this.barDrag!.page;
+    this.barDrag = null;
+    this.flushMove(page); // where it was let go, before other input replaces it
+    this.redrawScrollbar(page);
+    this.trackScroll(page);
+  }
+
+  private dragBar(py: number): void {
+    const d = this.barDrag!;
+    const { page, grab } = d;
+    const bar = this.geom.get(page)?.bar;
+    const m = page.scroll;
+    if (!bar || !m) return;
+    const y = offsetFor(m, bar.rows, ((py - (bar.row - 1) * this.cellH) / this.cellH) * 8 - grab);
+    if (y === (d.sent ?? Math.round(m.y))) return;
+    d.sent = y;
+    // The thumb moves when the page has (see trackScroll): a page that
+    // locked scrolling keeps it where it is.
+    // Only the latest position matters: coalesced like pointer motion.
+    const expression = scrollScript("to", y);
+    this.queueMove(page, () => this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {}));
+  }
+
+  /** Runs a relative scroll (scrollScript) in the page; each one counts, so none is coalesced. */
+  private scrollPage(page: Page, expression: string): void {
+    // A drag position still waiting goes first: it came first.
+    this.flushMove(page);
+    this.cdp.send("Runtime.evaluate", { expression }, page.sessionId).catch(() => {});
+  }
+
+  /** Sends the page's waiting motion (see queueMove) now. */
+  private flushMove(page: Page): void {
+    const waiting = this.pendingMoves.get(page);
+    this.pendingMoves.delete(page);
+    if (waiting && this.pages.has(page.sessionId)) void waiting();
   }
 
   private pageMouse(page: Page, ev: MouseEvent, px: number, py: number): void {
@@ -3792,6 +5857,7 @@ export class App {
       return;
     }
     if (ev.action === "move") {
+      if (this.mousePressedAt?.page === page) Object.assign(this.mousePressedAt, { x, y });
       const button = this.mouseButtons & 1 ? "left" : this.mouseButtons & 2 ? "right" : this.mouseButtons & 4 ? "middle" : "none";
       this.queueMove(page, () => send({ type: "mouseMoved", x, y, button, buttons: this.mouseButtons, modifiers }));
       // Moving from one page onto another (or onto termium's own UI, below)
@@ -3802,8 +5868,11 @@ export class App {
     }
     const name = names[ev.button] ?? "none";
     if (name === "none" || !name) return;
-    // A press or release supersedes motion still waiting to be sent.
-    this.pendingMoves.delete(page);
+    // A button that isn't held on a page (let go of already, see releaseMouse) has nothing to release there.
+    if (ev.action === "release" && !(this.mouseButtons & (bits[ev.button] ?? 0))) return;
+    // A press or release supersedes motion still waiting to be sent (but not where its scrollbar was dragged).
+    if (this.barDrag?.page === page) this.flushMove(page);
+    else this.pendingMoves.delete(page);
     if (ev.action === "press") {
       const now = Date.now();
       if (ev.button === 1 || (ev.button === 0 && ev.mods.ctrl)) {
@@ -3825,12 +5894,16 @@ export class App {
       Object.assign(lc, { time: now, x: px, y: py, button: ev.button });
       this.mouseButtons |= bits[ev.button] ?? 0;
       this.mouseCapture = page;
+      this.lastInputPage = page;
       this.mousePressedAt = { page, x, y };
       void send({ type: "mousePressed", x, y, button: name, buttons: this.mouseButtons, clickCount: lc.count, modifiers });
     } else {
       this.mouseButtons &= ~(bits[ev.button] ?? 0);
       if (this.mouseButtons === 0) this.mouseCapture = null;
-      void send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
+      if (page === this.lastInputPage) this.lastKeyAt = Date.now(); // a click acts as it's let go
+      const sent = send({ type: "mouseReleased", x, y, button: name, buttons: this.mouseButtons, clickCount: this.lastClick.count, modifiers });
+      // (Not in the middle of a scrollbar drag: the menu would take the rest of it.)
+      if (ev.button === 2 && !this.barDrag) void this.pageMenu(page, sent, Math.floor(px / this.cellW) + 1, Math.floor(py / this.cellH) + 1);
     }
   }
 
@@ -3869,9 +5942,9 @@ export class App {
   //
   // After a pause over a tab, a small picture of its page shows under it;
   // over a space in the sidebar, a contact sheet of its tabs (the spaces
-  // picker, Ctrl+B w, shows the same). A click on a picture switches to its
-  // tab. Pictures stack above the pages' own; a sheet's titles need the
-  // panes cleared, so it covers them as the key reference does.
+  // picker shows the same). A click on a picture switches to its tab.
+  // Pictures stack above the pages' own; a sheet's titles need the panes
+  // cleared, so it covers them as the key reference does.
 
   private thumbs = new ThumbCache<Page>();
   private thumbCapturing = new Set<Page>();
@@ -3879,21 +5952,31 @@ export class App {
   private thumbSlots = new Map<string, { id: number; phIds: number[]; png: string; rect: Rect }>();
   /** What the pointer rests on, until its preview shows. */
   private dwell: { key: string; timer: ReturnType<typeof setTimeout> } | null = null;
-  /** The tab preview shown: its label on row 2, its picture below. */
-  private preview: { tab: Tab; rect: Rect } | null = null;
+  /** What was just clicked: no preview of it until the pointer has been elsewhere. */
+  private dwellNot = "";
+  /** The tab preview shown: its label on row 2, its picture (once there is one) below. */
+  private tabPreview: { tab: Tab; col: number; cols: number; picture: Rect | null } | null = null;
   /** The space whose contact sheet the pointer opened. */
   private hoverSheet: Space | null = null;
+  /** A contact sheet was drawn: once it's gone, the pages are drawn again. */
+  private sheetShown = false;
   /** Where the preview or sheet on screen is (pointer events there are its own), and the tabs in it. */
   private thumbAreas: Rect[] = [];
+  private thumbHits: { rect: Rect; space: Space; tab: Tab }[] = [];
   /** Buttons whose press the thumbnails took (bit 1 << button): their drags and releases go nowhere either. */
   private thumbPress = 0;
-  private thumbHits: { rect: Rect; space: Space; tab: Tab }[] = [];
 
-  /** The space whose contact sheet covers the panes, if any. */
+  /** The space whose contact sheet covers the panes, if any (a prompt or a menu comes before it). */
   private sheetSpace(): Space | null {
-    if (thumbsMode() === "off") return null;
+    if (thumbsMode() === "off" || this.prompt || this.menu) return null;
     if (this.mode === "spaces") return this.spaces[this.spaceCursor] ?? null;
-    return this.hoverSheet && this.spaces.includes(this.hoverSheet) ? this.hoverSheet : null;
+    return this.mode === "normal" && this.hoverSheet && this.spaces.includes(this.hoverSheet) ? this.hoverSheet : null;
+  }
+
+  /** The panes a contact sheet covers (not the chromeless address line, while it shows). */
+  private sheetArea(): Rect {
+    const a = this.paneArea();
+    return this.strip ? { ...a, row: a.row + 1, rows: Math.max(1, a.rows - 1) } : a;
   }
 
   /**
@@ -3905,7 +5988,7 @@ export class App {
     const shown = this.geom.has(page);
     let t = this.thumbs.get(page);
     if (page.lastFrame && (!t || (t.seq === -1 ? shown : t.seq !== page.frameSeq))) {
-      const made = makeThumb(page.lastFrame);
+      const made = makeThumb(page.lastFrame, C.line);
       // A hidden page's last frame may be old: a screenshot replaces it.
       if (made) this.thumbs.set(page, (t = { ...made, seq: page.frameSeq, at: shown ? Date.now() : 0 }));
     }
@@ -3914,16 +5997,16 @@ export class App {
   }
 
   private captureThumb(page: Page): void {
-    if (this.thumbCapturing.has(page) || page.crashed || !this.pages.has(page.sessionId)) return;
+    // (A page blocked on a dialog can't be captured until it's answered.)
+    if (this.thumbCapturing.has(page) || page.crashed || page.dialog || !this.pages.has(page.sessionId)) return;
     this.thumbCapturing.add(page);
     void this.serial(page, async () => {
       const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true }, page.sessionId);
-      const made = this.pages.has(page.sessionId) ? makeThumb(data) : null;
+      const made = this.pages.has(page.sessionId) ? makeThumb(data, C.line) : null;
       if (!made) return;
       this.thumbs.set(page, { ...made, seq: -1, at: Date.now() });
-      if (!this.attached) return;
-      if (this.preview?.tab.focused === page) out(this.sync(this.previewDraw() + this.cursorSeq()));
-      else if (this.sheetSpace()?.tabs.some((t) => t.focused === page)) this.drawChrome();
+      if (!this.attached || this.closingAll) return;
+      if (this.tabPreview?.tab.focused === page || this.sheetSpace()?.tabs.some((t) => t.focused === page)) this.drawChrome();
     }).finally(() => this.thumbCapturing.delete(page));
   }
 
@@ -3948,7 +6031,7 @@ export class App {
     const id = this.nextImage++;
     if (this.nextImage > 0xfffffff0) this.nextImage = 1;
     this.thumbSlots.set(key, { id, phIds: [], png, rect: { ...r } });
-    return drawImage(png, id, slot.id || null, r.row, r.col, r.cols, r.rows, THUMB_Z);
+    return drawImage(png, id, slot.id || null, r.row, r.col, r.cols, r.rows, 0, THUMB_Z);
   }
 
   /** Deletes thumbnails (with the next update), all but those `keep` names. */
@@ -3965,96 +6048,68 @@ export class App {
   private forgetThumbs(): void {
     if (this.dwell) clearTimeout(this.dwell.timer);
     this.dwell = null;
-    this.preview = null;
+    this.dwellNot = "";
+    this.tabPreview = null;
     this.hoverSheet = null;
+    this.sheetShown = false;
     this.thumbAreas = [];
     this.thumbHits = [];
     this.thumbSlots.clear();
     this.thumbPress = 0;
   }
 
-  /** The tab preview: title and address on row 2, its picture under them. */
-  private previewDraw(): string {
-    const p = this.preview;
+  /** The tab preview still has its place: nothing else wants row 2 or the panes, and its tab is there, not shown. */
+  private previewStands(): boolean {
+    const p = this.tabPreview;
     const space = this.space;
-    if (!p) return "";
-    if (!space || this.prompt || this.mode !== "normal") {
-      // Row 2 is wanted for something else (a page's dialog, say).
-      this.dropPreview();
-      return "";
-    }
+    return !!p && !!space && !this.chromeless && this.mode === "normal" && !this.prompt && !this.menu &&
+      space.tabs.includes(p.tab) && p.tab !== this.tab;
+  }
+
+  /** The tab preview: title and address on row 2, its picture under them. */
+  private drawTabPreview(): string {
+    const p = this.tabPreview;
+    const space = this.space;
+    if (!p || !space || !this.previewStands()) return "";
     const page = p.tab.focused;
-    const { col, cols } = p.rect;
-    let s = at(2, col) + bg(C.surface1) + fg(C.text) + fit(` ${pageTitle(page)} — ${displayUrl(page)}`, cols) + RESET;
-    let rows = 1;
-    let picture: Rect | null = null;
+    const { col, cols } = p;
+    let s = at(2, col) + bg(C.hover) + fg(C.text) + clip(` ${pageTitle(page)} — ${displayUrl(page)}`, cols, C.text, C.hover, true) + RESET;
     const t = this.thumbOf(page);
     const room = Math.min(16, this.rows - 3);
     if (t && room >= 2) {
-      const r = fitCells({ col, row: 3, cols, rows: room }, t.w, t.h, this.cellW, this.cellH);
+      // (In tmux a new picture keeps the last one's cells: fewer would leave some of those behind.)
+      const r = (this.placeholders && p.picture) || fitCells({ col, row: 3, cols, rows: room }, t.w, t.h, this.cellW, this.cellH);
       const placed = this.placeThumb("preview", t.png, r);
       if (placed !== null) {
-        s += placed + this.reanchorPlaceholders(r);
-        rows += r.rows;
-        picture = r;
+        s += placed;
+        p.picture = r;
       }
     }
-    p.rect = { col, row: 2, cols, rows };
     // The label row, and the picture (which may be narrower) under it.
     const label = { col, row: 2, cols, rows: 1 };
-    this.thumbAreas = picture ? [label, picture] : [label];
+    this.thumbAreas = p.picture ? [label, p.picture] : [label];
     this.thumbHits = this.thumbAreas.map((rect) => ({ rect, space, tab: p.tab }));
-    return s;
-  }
-
-  /**
-   * With placeholders, a page's cells right of `r` count their place in the
-   * picture on from the cell to their left, now a thumbnail's: the rest of
-   * each of those rows is written again from an explicit row and column.
-   */
-  private reanchorPlaceholders(r: Rect): string {
-    if (!this.placeholders) return "";
-    let s = "";
-    const x = r.col + r.cols;
-    for (const [page, g] of this.geom) {
-      const c = g.content;
-      const nx = Math.ceil(c.cols / PLACEHOLDER_MAX);
-      const ny = Math.ceil(c.rows / PLACEHOLDER_MAX);
-      if (x <= c.col || x >= c.col + c.cols || page.phIds.length !== nx * ny) continue;
-      // The tile holding column x (as paintPlaceholders cut the pane).
-      const edge = (i: number, n: number, len: number) => Math.floor((i * len) / n);
-      let tx = 0;
-      while (tx < nx - 1 && edge(tx + 1, nx, c.cols) <= x - c.col) tx++;
-      const c0 = edge(tx, nx, c.cols);
-      const c1 = edge(tx + 1, nx, c.cols);
-      for (let y = Math.max(r.row, c.row); y < Math.min(r.row + r.rows, c.row + c.rows); y++) {
-        let ty = 0;
-        while (ty < ny - 1 && edge(ty + 1, ny, c.rows) <= y - c.row) ty++;
-        const r0 = edge(ty, ny, c.rows);
-        const index = page.phIds[ty * nx + tx]!;
-        const dx = x - c.col - c0; // column within the tile
-        const cols = Math.min(c1 - c0, PLACEHOLDER_MAX) - dx;
-        const dy = y - c.row - r0;
-        if (cols > 0 && dy < PLACEHOLDER_MAX) s += placeholderCells(this.phHigh, this.phColour(index), this.phRgb, y, x, cols, 1, dy, dx);
-      }
-    }
     return s;
   }
 
   /** A space's tabs as pictures with titles (or, without pictures, a list), over the panes. */
   private sheetOverlay(space: Space): string {
-    const area = this.paneArea();
+    const area = this.sheetArea();
     // (With placeholders the sheet's text replaces the cells showing pages.)
     let s = this.placeholders ? "" : this.deleteOwnImages();
-    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.crust) + " ".repeat(area.cols);
+    for (let r = 0; r < area.rows; r++) s += at(area.row + r, area.col) + bg(C.backdrop) + " ".repeat(area.cols);
     const si = this.spaces.indexOf(space);
     const anchor = this.spaceHits.find((h) => h.index === si)?.row ?? area.row;
     const n = space.tabs.length;
     const head = ` ${si + 1} ${space.name} · ${n} tab${n === 1 ? "" : "s"}`;
-    const panelBg = bg(C.base);
+    const panelBg = bg(C.background);
     const hits: typeof this.thumbHits = [];
     const used = new Set<string>();
     const lay = thumbsMode() === "on" ? sheetLayout(area, n, this.cellW, this.cellH, anchor) : null;
+    const title = (i: number, text: string, cols: number) => {
+      const [ink, bold] = i === space.active ? [C.text, BOLD] : [C.muted, ""];
+      return panelBg + fg(ink) + bold + clip(text, cols, ink, C.background, true) + RESET;
+    };
     let panel: Rect;
     if (lay) {
       panel = lay.panel;
@@ -4069,17 +6124,16 @@ export class App {
           used.add(`sheet:${i}`);
         } else {
           // No picture (yet): a card with the address.
-          for (let r = 0; r < cell.rows; r++) s += at(cell.row + r, cell.col) + bg(C.surface0) + " ".repeat(cell.cols);
-          s += at(cell.row + Math.floor((cell.rows - 1) / 2), cell.col) + bg(C.surface0) + fg(C.overlay) + fit(` ${hostOf(page.url) || displayUrl(page)}`, cell.cols);
+          for (let r = 0; r < cell.rows; r++) s += at(cell.row + r, cell.col) + bg(C.surface) + " ".repeat(cell.cols);
+          s += at(cell.row + Math.floor((cell.rows - 1) / 2), cell.col) + bg(C.surface) + fg(C.dim) +
+            clip(` ${hostOf(page.url) || displayUrl(page)}`, cell.cols, C.dim, C.surface, true);
         }
-        const style = i === space.active ? fg(C.text) + BOLD : fg(C.subtext);
-        s += at(cell.row + cell.rows, cell.col) + panelBg + style + fit(`${i + 1} ${pageTitle(page)}`, cell.cols) + RESET;
+        s += at(cell.row + cell.rows, cell.col) + title(i, `${i + 1} ${pageTitle(page)}`, cell.cols);
         hits.push({ rect: { ...cell, rows: cell.rows + 1 }, space, tab });
       });
-      if (lay.more) s += at(panel.row + panel.rows - 1, panel.col) + panelBg + fg(C.overlay) + fit(`  +${lay.more} more`, panel.cols) + RESET;
+      if (lay.more) s += at(panel.row + panel.rows - 1, panel.col) + panelBg + fg(C.dim) + fit(`  +${lay.more} more`, panel.cols) + RESET;
     } else {
-      // Text only: a line per tab.
-      // A line per tab under the header and a blank row; "+N more" only on a row of its own.
+      // Text only: a line per tab under the header and a blank row; "+N more" only on a row of its own.
       const room = Math.max(1, area.rows - 2);
       const shown = n <= room ? n : room >= 2 ? room - 1 : 1;
       const footer = shown < n && shown < room;
@@ -4096,13 +6150,12 @@ export class App {
         const page = tab.focused;
         const rect = { col: panel.col, row: panel.row + 2 + i, cols: panel.cols, rows: 1 };
         const host = hostOf(page.url);
-        const style = i === space.active ? fg(C.text) + BOLD : fg(C.subtext);
-        s += at(rect.row, rect.col) + panelBg + style + fit(`  ${i + 1} ${pageTitle(page)}${host ? ` — ${host}` : ""}`, rect.cols) + RESET;
+        s += at(rect.row, rect.col) + title(i, `  ${i + 1} ${pageTitle(page)}${host ? ` — ${host}` : ""}`, rect.cols);
         hits.push({ rect, space, tab });
       }
-      if (footer) s += at(panel.row + 2 + shown, panel.col) + panelBg + fg(C.overlay) + fit(`  +${n - shown} more`, panel.cols) + RESET;
+      if (footer) s += at(panel.row + 2 + shown, panel.col) + panelBg + fg(C.dim) + fit(`  +${n - shown} more`, panel.cols) + RESET;
     }
-    s += at(panel.row, panel.col) + panelBg + fg(C.mauve) + BOLD + fit(head, panel.cols) + RESET;
+    s += at(panel.row, panel.col) + panelBg + fg(C.accent) + BOLD + clip(head, panel.cols, C.accent, C.background, true) + RESET;
     this.dropThumbs((k) => used.has(k));
     this.thumbAreas = [panel];
     this.thumbHits = hits;
@@ -4111,7 +6164,7 @@ export class App {
 
   /** What a pointer at (col, row) would preview: a tab other than the shown one, or a space. */
   private hoverTarget(col: number, row: number): { key: string; tab?: Tab; space?: Space } | null {
-    if (thumbsMode() === "off" || this.mode !== "normal" || this.prompt || this.mouseButtons) return null;
+    if (thumbsMode() === "off" || this.mode !== "normal" || this.prompt) return null;
     if (col < this.mainCol()) {
       const hit = this.spaceHits.find((h) => h.row === row);
       const space = hit ? this.spaces[hit.index] : undefined;
@@ -4132,42 +6185,52 @@ export class App {
     // The rest of a click the thumbnails took (the page under it never saw the
     // press), even once another button went down on a page.
     const bit = ev.button < 3 ? 1 << ev.button : 0;
-    if (ev.action === "release" && this.thumbPress & bit) {
-      this.thumbPress &= ~bit;
+    if (ev.action === "release" && this.thumbPress && (this.thumbPress & bit || ev.button === 3)) {
+      this.thumbPress &= bit ? ~bit : 0;
       return true;
     }
-    if (this.mouseCapture) return false;
-    if (ev.action === "move" && ev.button !== 3 && this.thumbPress && !this.mouseButtons) return true;
+    // (A release that got lost: no button is down now, or this one is pressed again.)
+    if (ev.action === "move" && ev.button === 3) this.thumbPress = 0;
+    if (ev.action === "press") this.thumbPress &= ~bit;
+    if (this.mouseCapture || this.paletteShown || this.palette()) return false;
+    if (ev.action === "move" && ev.button !== 3 && this.thumbPress) return true;
     const sheet = this.sheetSpace() !== null;
-    const inside = (this.preview !== null || sheet) && this.thumbAreas.some((a) => inRect(a, col, row));
+    const inside = (this.tabPreview !== null || sheet) && this.thumbAreas.some((a) => inRect(a, col, row));
     // A sheet hides the pages: the pointer over them is the sheet's.
-    const covering = sheet && inRect(this.paneArea(), col, row);
+    const covering = sheet && inRect(this.sheetArea(), col, row);
     if (ev.action === "press") {
       if (inside || covering) this.thumbPress |= bit;
       if (inside) {
         const hit = this.thumbHits.find((h) => inRect(h.rect, col, row));
-        if (hit && ev.button === 0) this.openThumb(hit.space, hit.tab);
+        if (hit && ev.button === 0) {
+          // (A double-click's second click is the thumbnail's too, not for the page that shows there now.)
+          this.rowClick = { time: Date.now(), col, row };
+          this.openThumb(hit.space, hit.tab);
+        }
         return true;
       }
+      this.dwellNot = this.hoverTarget(col, row)?.key ?? "";
       this.hideHover();
       if (covering && this.mode === "spaces") this.setMode("normal");
       return covering;
     }
+    if (ev.action === "wheel" && !inside && !covering) this.hideHover(); // (the tabs may scroll from under the pointer)
     if (ev.action !== "move") return inside || covering;
     if (inside) {
       if (this.hoverPage) this.leaveHover();
-      if (this.dwell) clearTimeout(this.dwell.timer);
-      this.dwell = null;
+      this.stopDwell();
       return true;
     }
     if (covering && this.mode === "spaces") return true;
-    const target = this.hoverTarget(col, row);
+    const target = ev.button === 3 ? this.hoverTarget(col, row) : null; // (not while a button is held)
     const key = target?.key ?? "";
-    const shown = this.preview ? `tab:${this.preview.tab.id}` : this.hoverSheet ? `space:${this.hoverSheet.id}` : "";
+    const shown = this.tabPreview ? `tab:${this.tabPreview.tab.id}` : this.hoverSheet ? `space:${this.hoverSheet.id}` : "";
     if (shown && key !== shown) this.hideHover();
+    if (key !== this.dwellNot) this.dwellNot = "";
     if (key === shown || key === this.dwell?.key) return false;
-    if (this.dwell) clearTimeout(this.dwell.timer);
-    this.dwell = !target ? null : {
+    this.stopDwell();
+    if (!target || key === this.dwellNot) return false;
+    this.dwell = {
       key,
       timer: setTimeout(() => {
         this.dwell = null;
@@ -4177,48 +6240,40 @@ export class App {
     return false;
   }
 
+  private stopDwell(): void {
+    if (this.dwell) clearTimeout(this.dwell.timer);
+    this.dwell = null;
+  }
+
   private showHover(target: { tab?: Tab; space?: Space }): void {
-    if (!this.attached || this.covered() || this.mode !== "normal" || this.prompt || this.closingAll) return;
+    if (!this.attached || this.closingAll || this.covered() || this.mode !== "normal" || this.prompt || this.menu || this.drag || this.reorder) return;
     if (target.tab) {
-      const space = this.space;
-      const i = space ? space.tabs.indexOf(target.tab) : -1;
+      const i = this.space?.tabs.indexOf(target.tab) ?? -1;
       const hit = this.tabHits.find((h) => h.index === i);
-      if (!hit || i === space!.active) return;
+      if (!hit || target.tab === this.tab) return;
       const cols = Math.min(PREVIEW_COLS, this.cols - this.mainCol() + 1);
       const col = Math.max(this.mainCol(), Math.min(hit.start, this.cols - cols + 1));
-      this.preview = { tab: target.tab, rect: { col, row: 2, cols, rows: 1 } };
-      out(this.sync(this.previewDraw() + this.cursorSeq()));
+      this.tabPreview = { tab: target.tab, col, cols, picture: null };
     } else if (target.space && this.spaces.includes(target.space)) {
       this.hoverSheet = target.space;
       if (this.hoverPage) this.leaveHover();
-      this.drawChrome();
     }
+    this.drawChrome();
   }
 
   /** Puts the hover preview or sheet away (the picker's sheet stays with the picker). */
   private hideHover(): void {
-    if (this.dwell) clearTimeout(this.dwell.timer);
-    this.dwell = null;
-    const preview = this.preview;
-    const sheet = this.hoverSheet;
-    if (!preview && !sheet) return;
+    this.stopDwell();
+    if (!this.tabPreview && !this.hoverSheet) return;
     this.hoverSheet = null;
-    if (sheet) {
-      this.preview = null;
-      this.thumbAreas = [];
-      this.thumbHits = [];
-      this.dropThumbs();
-      if (this.mode !== "spaces") this.fullRedraw();
-      return;
-    }
-    this.dropPreview();
+    if (this.tabPreview) this.dropTabPreview();
     this.drawChrome();
   }
 
   /** Takes the tab preview away (its label goes with the next chrome drawing). */
-  private dropPreview(): void {
-    const r = this.preview?.rect;
-    this.preview = null;
+  private dropTabPreview(): void {
+    const r = this.tabPreview?.picture;
+    this.tabPreview = null;
     this.thumbAreas = [];
     this.thumbHits = [];
     this.dropThumbs();
@@ -4238,9 +6293,10 @@ export class App {
     const si = this.spaces.indexOf(space);
     const ti = space.tabs.indexOf(tab);
     if (si < 0 || ti < 0) return;
-    this.hideHover();
-    space.active = ti;
+    this.stopDwell();
+    this.hoverSheet = null;
     this.mode = "normal";
+    space.active = ti;
     this.switchSpace(si);
   }
 
@@ -4305,20 +6361,34 @@ export class App {
     return this.placePage({ kind: "tab", space, index: space.active + 1, editUrl: false, url, background, agent: true });
   }
 
-  /** Navigates a page (a crashed or hung one is replaced, as from the address bar). */
-  agentNavigate(page: Page, url: string): void {
+  /**
+   * Navigates a page, resolving to the page that loads it: a crashed one is
+   * replaced (null: that failed), as from the address bar. One found hung
+   * only later is replaced then (see currentPage).
+   */
+  agentNavigate(page: Page, url: string): Promise<Page | null> {
+    if (this.wedged(page)) return this.recover(page, url);
     this.go(page, url);
+    return Promise.resolve(page);
+  }
+
+  /** The page itself, or the one now in its place if it was replaced (crashed or hung). */
+  currentPage(page: Page): Page {
+    while (page.replacedBy) page = page.replacedBy;
+    return page;
   }
 
   /** Shows a page: its space, its tab, and focuses its pane. */
   agentSelect(page: Page): boolean {
     const loc = this.locate(page);
     if (!loc) return false;
+    const shown = this.tab;
     this.activeSpace = this.spaces.indexOf(loc.space);
     loc.space.active = loc.space.tabs.indexOf(loc.tab);
     loc.tab.focused = page;
     if (loc.tab.zoomed && !leaves(loc.tab.root).includes(page)) loc.tab.zoomed = false;
     if (this.prompt?.kind === "url" || this.prompt?.kind === "rename") this.prompt = null;
+    if (this.tab !== shown) this.sayTab();
     this.relayoutAndRedraw();
     return true;
   }
@@ -4400,6 +6470,17 @@ function editCommands(ev: KeyEvent): string[] | undefined {
   return undefined;
 }
 
+/** Cuts `s` to at most `max` display columns from the start ("…end"). */
+function truncateStart(s: string, max: number): string {
+  if (width(s) <= max) return truncate(s, max);
+  let out = "";
+  for (const ch of [...s.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")].reverse()) {
+    if (width(ch + out) > max - 1) break;
+    out = ch + out;
+  }
+  return max > 0 ? `…${out}` : "";
+}
+
 function hostOf(url: string): string {
   try {
     const u = new URL(url);
@@ -4418,16 +6499,30 @@ export function safeFileName(name: string): string {
   return clean || "download";
 }
 
+/** The longest file name the usual file systems take. */
+const MAX_NAME_BYTES = 255;
+
+/** The start of `s` that fits in `max` bytes of UTF-8, in whole characters. */
+function cutBytes(s: string, max: number): string {
+  const bytes = Buffer.from(s);
+  if (bytes.length <= max) return s;
+  while ((bytes[max]! & 0xc0) === 0x80) max--;
+  return bytes.toString("utf8", 0, max);
+}
+
 /**
  * Claims `name` in `dir`, or "name (1).ext", "name (2).ext", … if taken, by
  * creating it exclusively (O_EXCL), so two downloads (even from two
- * termiums) can never pick the same file. Returns the claimed path.
+ * termiums) can never pick the same file. The stem is shortened if the
+ * result would be too long for a file name. Returns the claimed path.
  */
 export function freeName(dir: string, name: string): string {
-  const ext = extname(name);
+  // (An "extension" that would leave no room for a stem isn't one.)
+  const ext = Buffer.byteLength(extname(name)) > MAX_NAME_BYTES / 2 ? "" : extname(name);
   const stem = name.slice(0, name.length - ext.length);
   for (let i = 0; ; i++) {
-    const candidate = join(dir, i === 0 ? name : `${stem} (${i})${ext}`);
+    const tail = (i === 0 ? "" : ` (${i})`) + ext;
+    const candidate = join(dir, cutBytes(stem, MAX_NAME_BYTES - Buffer.byteLength(tail)) + tail);
     try {
       closeSync(openSync(candidate, "wx"));
       return candidate;
@@ -4453,6 +6548,13 @@ export function frameFits(base64Png: string, css: { w: number; h: number }): boo
   return Math.abs(h - (w * css.h) / css.w) <= 2 + css.h / css.w && Math.abs(w - (h * css.w) / css.h) <= 2 + css.w / css.h;
 }
 
+/** A PNG's size in pixels, from its header (null if it isn't one). */
+function pngSize(base64Png: string): { w: number; h: number } | null {
+  const head = Buffer.from(base64Png.slice(0, 44), "base64");
+  if (head.length < 24 || head.readUInt32BE(12) !== 0x49484452) return null; // "IHDR"
+  return { w: head.readUInt32BE(16), h: head.readUInt32BE(20) };
+}
+
 function sameSize<T extends { w: number; h: number; dsf?: number }>(a: T | null, b: T | null): boolean {
   return !!a && !!b && a.w === b.w && a.h === b.h && a.dsf === b.dsf;
 }
@@ -4463,12 +6565,86 @@ function pageTitle(page: Page): string {
   return blank(page.url) ? "New Tab" : page.url.replace(/^https?:\/\//, "");
 }
 
+export interface HistoryEntry {
+  id: number;
+  url: string;
+  title: string;
+}
+
+/**
+ * The ← / → history dropdown's rows: the entries before (dir -1) or after
+ * (dir 1) the current one, nearest first, each with a title and host.
+ */
+export function historyRows(entries: HistoryEntry[], current: number, dir: -1 | 1): { id: number; url: string; title: string; host: string }[] {
+  const blank = (s: string) => !s || s.includes(MARKER) || s === "about:blank";
+  const rows: { id: number; url: string; title: string; host: string }[] = [];
+  for (let i = current + dir; i >= 0 && i < entries.length; i += dir) {
+    const e = entries[i]!;
+    const title = !blank(e.title) ? e.title : blank(e.url) ? "New Tab" : e.url.replace(/^https?:\/\//, "");
+    rows.push({ id: e.id, url: e.url, title, host: blank(e.url) ? "" : hostOf(e.url) });
+  }
+  return rows;
+}
+
+/** One page whatever part of it is shown: its address without the #fragment (kept if it looks like a route: "#/inbox", "#inbox/1", "#!inbox"). */
+function pageKey(url: string): string {
+  return url.replace(/#(?!!)[^/]*$/, "");
+}
+
 function displayUrl(page: Page): string {
   if (page.url.includes(MARKER) || page.url === "about:blank") return "";
   return page.url;
 }
 
 export { DEFAULT_SEARCH };
+
+/**
+ * The rows of a key reference `w` columns wide: "  key  description". If a
+ * description doesn't fit, keys and descriptions wrap, with the key column
+ * as wide as leaves the fewest cut (then breaks no word, then takes the
+ * fewest rows). `rows` is how many there are: with too few to wrap
+ * everything, the descriptions left over stay on one row, cut where drawn,
+ * so that no key is pushed out.
+ */
+export function helpLines(entries: [string, string][], w: number, rows: number): { keyW: number; lines: [string, string][] } {
+  const widest = (texts: string[]) => Math.max(...texts.map(width));
+  const words = (texts: string[]) => texts.flatMap((t) => t.split(" "));
+  // (A heading, with no description, has the whole row.)
+  const keys = entries.filter(([, d]) => d).map(([k]) => k);
+  const descs = entries.map(([, d]) => d);
+  const keyW = widest(entries.map(([k]) => k));
+  let best = { keyW, lines: entries };
+  if (keyW + widest(descs) + 4 <= w) return best;
+  let fewest = [Infinity, 0, 0];
+  for (let k = Math.min(keyW, w - 5); k >= widest(words(keys)); k--) {
+    const wrapped = entries.map(([key, desc]): [string, string][] => {
+      if (!desc) return [[key, ""]];
+      const left = wrapWords(key, k);
+      const right = wrapWords(desc, w - 4 - k);
+      return Array.from({ length: Math.max(left.length, right.length) }, (_, i) => [left[i] ?? "", right[i] ?? ""]);
+    });
+    // Spare rows go to the keys that wrap (a key is never cut), then to the descriptions that need the fewest.
+    let spare = rows - entries.length;
+    const whole = new Set<number>();
+    const keyWraps = (i: number) => !!entries[i]![1] && width(entries[i]![0]) > k;
+    const order = [...entries.keys()].sort((a, b) => Number(keyWraps(b)) - Number(keyWraps(a)) || wrapped[a]!.length - wrapped[b]!.length);
+    for (const i of order) {
+      const extra = wrapped[i]!.length - 1;
+      if (extra && extra > spare) continue;
+      spare -= extra;
+      whole.add(i);
+    }
+    if (order.some((i) => keyWraps(i) && !whole.has(i))) continue;
+    const lines = wrapped.flatMap((l, i) => (whole.has(i) ? l : [entries[i]!]));
+    const score = [entries.length - whole.size, w - 4 - k < widest(words(descs)) ? 1 : 0, lines.length];
+    const differs = score.findIndex((n, i) => n !== fewest[i]);
+    if (differs >= 0 && score[differs]! < fewest[differs]!) {
+      fewest = score;
+      best = { keyW: k, lines };
+    }
+  }
+  return best;
+}
 
 /** Words of `text` in lines of at most `w` columns (a longer word is cut). */
 export function wrapWords(text: string, w: number): string[] {
