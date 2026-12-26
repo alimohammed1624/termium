@@ -1791,6 +1791,8 @@ export class App {
       // (The bars showed any update news so far.)
       this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
+      // (With no terminal attached, the next one gets it.)
+      if (next) this.hintedFor = "";
       if (next) this.navToast(this.chromelessHint(), 2500, true);
       else if (this.toast?.hint) this.toast = null;
       this.relayoutAndRedraw();
@@ -2729,7 +2731,7 @@ export class App {
     // Update news, unless a toast has something to say right now; the address keeps 20 columns.
     const notice = toast ? { text: "", style: "" } : this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
     const right = (toast || notice.text) + zoom;
-    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
+    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 15 - modeW)));
 
     const prompt = this.prompt;
     if (prompt && prompt.kind === "confirm") {
@@ -3097,8 +3099,8 @@ export class App {
     const commands = !p.edit.selectAll && typed.startsWith(">");
     let query = p.edit.selectAll ? "" : commands ? typed.slice(1).trim() : typed;
     // ("^Space v", as a narrow box shows it, finds "Ctrl+Space v".)
-    const short = this.leaderLabel(true);
-    if (query.toLowerCase().startsWith(`${short.toLowerCase()} `)) query = this.leaderLabel() + query.slice(short.length);
+    const short = this.leaderLabel(true).toLowerCase();
+    query = query.split(/\s+/).map((k) => (k.toLowerCase() === short ? this.leaderLabel() : k)).join(" ");
     let go: PaletteItem | null = null;
     const url = commands ? null : toUrl(typed, this.opts.search);
     if (url) {
@@ -3667,7 +3669,7 @@ export class App {
     if (t && !t.nav && t.until > Date.now()) return;
     this.showToast(text, ms);
     this.toast!.nav = true;
-    if (hint) this.toast!.hint = Date.now();
+    if (hint && this.attached) this.toast!.hint = Date.now();
   }
 
   /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */

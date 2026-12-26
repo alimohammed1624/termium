@@ -312,12 +312,20 @@ try:
     check("...the bars are never drawn for it (no tab bar or sidebar)", b"space 1" not in bytes(a.raw))
     a.key("ctrl+b"); a.key("d"); time.sleep(1.5)
     # A terminal with another leader (as inside tmux) is told that one, whole, however narrow.
-    c = Term(["bun", os.path.join(newer, "src/main.ts"), "attach", SESSION, "--leader", "ctrl-space"], cols=60, rows=20, cwd=ROOT, env=ENV)
+    c = Term(["bun", os.path.join(newer, "src/main.ts"), "attach", SESSION, "--leader", "ctrl-space"], cols=40, rows=20, cwd=ROOT, env=ENV)
     clients.append(c)
     check("attached with another leader: told how to get the bars with it", c.wait_for(lambda: "^Space F: bars" in c.line(1), 15), c.line(1))
-    c.key("ctrl+space"); c.key("shift+f")
+    c.key("ctrl+space")
+    check("...its label fits on the line, with the toast", c.wait_for(lambda: c.line(1).rstrip().endswith("^Space"), 4) and "^" not in c.line(2)[:12], (c.line(1), c.line(2)))
+    c.key("shift+f")
     check("...and that works", c.wait_for(lambda: bars_shown(c), 6), c.line(2))
-    c.close(); clients.remove(c); a.close(); clients.remove(a)
+    # Turned on while nobody is attached: the next terminal is told.
+    c.key("ctrl+space"); c.key("d"); time.sleep(1.5)
+    ctl("chromeless", "on", main=os.path.join(newer, "src/main.ts")); time.sleep(3)
+    d = Term(["bun", os.path.join(newer, "src/main.ts"), "attach", SESSION], cols=COLS, rows=ROWS, cwd=ROOT, env=ENV)
+    clients.append(d)
+    check("turned on while detached: the next terminal is told how to get the bars", d.wait_for(lambda: "Ctrl+B F shows the bars" in d.line(1), 15), d.line(1))
+    d.close(); clients.remove(d); c.close(); clients.remove(c); a.close(); clients.remove(a)
     fresh = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr7-flag", "--incognito", "--chromeless", f"{BASE}/page.html"],
                  cols=COLS, rows=ROWS, cwd=ROOT, env=ENV)
     clients.append(fresh)
