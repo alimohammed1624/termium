@@ -89,7 +89,9 @@ export async function runCtl(app: App, cdp: CDP, req: CtlRequest, ctx: Ctx): Pro
     try {
       return await agent.run(req, timeoutMs);
     } finally {
-      ctx.hold?.(agent.underWay());
+      const underWay = agent.underWay();
+      ctx.hold?.(underWay);
+      void agent.release(underWay);
     }
   }
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +103,7 @@ export async function runCtl(app: App, cdp: CDP, req: CtlRequest, ctx: Ctx): Pro
     return await Promise.race([agent.run(req, timeoutMs), timeout]);
   } finally {
     clearTimeout(timer);
+    void agent.release(agent.underWay());
   }
 }
 
@@ -116,6 +119,8 @@ class Agent {
   private pending = new Set<Promise<unknown>>();
   /** What input has gone to the page so far (for an accurate account of a timeout). */
   private dispatched: string | null = null;
+  /** The pages this command acts on: marked as agent-driven in termium's UI meanwhile. */
+  private driven = new Set<Page>();
 
   constructor(
     private app: App,
@@ -256,6 +261,10 @@ class Agent {
         return this.wait(req, timeoutMs);
       case "dialog":
         return this.dialog(req);
+      case "chromeless":
+        // (A view setting, not an action on a page: no waiting for the person.)
+        if (req.value === undefined) return { chromeless: this.app.chromeless };
+        return { chromeless: this.app.setChromeless(req.value === "toggle" ? null : req.value === "on") };
       default:
         throw new CtlError(`unknown command "${req.cmd}"`, EXIT.usage);
     }
@@ -290,7 +299,12 @@ class Agent {
 
   // ------------------------------------------------------------ pages
 
+  /** The page an acting command acts on, marked as agent-driven (see drive). */
   private page(tab: number | undefined, dialogOk = false): Page {
+    return this.drive(this.findPage(tab, dialogOk));
+  }
+
+  private findPage(tab: number | undefined, dialogOk = false): Page {
     let page: Page | undefined;
     if (tab === undefined) {
       page = this.app.activePage();
@@ -308,13 +322,41 @@ class Agent {
     return page;
   }
 
+  /**
+   * Marks a page an acting command acts on as agent-driven, until a moment
+   * after it ends (see release). `acts`: this one does, though it isn't queued
+   * with the ACTING ones (answering a dialog).
+   */
+  private drive(page: Page, acts = this.acting): Page {
+    if (acts && !this.driven.has(page)) {
+      this.driven.add(page);
+      this.app.agentDriving(page, true);
+    }
+    return page;
+  }
+
+  /**
+   * The command is over: its pages keep their mark while input it sent is
+   * still being handled (up to 10 s, as the queue waits; not once a dialog
+   * holds it or the page crashed), then for a moment more.
+   */
+  async release(underWay: Promise<unknown>): Promise<void> {
+    let settled = false;
+    void underWay.then(() => (settled = true));
+    const end = Date.now() + 10_000;
+    const pages = [...this.driven];
+    this.driven.clear();
+    while (!settled && Date.now() < end && !pages.map((p) => this.app.currentPage(p)).some((p) => p.dialog || p.crashed || !this.app.isOpen(p))) await Bun.sleep(100);
+    for (const page of pages) this.app.agentDriving(page, false);
+  }
+
   private describe(page: Page): AgentTab {
     const t = this.app.agentTabs().find((t) => t.id === page.num);
     if (!t) throw new CtlError(`tab ${page.num} closed`);
     return t;
   }
 
-  /** Shows what the agent did in termium's status line, for whoever is watching. */
+  /** Shows what the agent did in a toast, for whoever is watching. */
   private note(what: string): void {
     this.app.showToast(`agent: ${clip(what, 70)}`, 2500);
   }
@@ -323,7 +365,7 @@ class Agent {
   private element(ref: string | undefined): { page: Page; node: number } {
     const m = /^(\d+):(\d+)@(\d+)$/.exec(ref ?? "");
     if (!m) throw new CtlError(`bad element id "${ref ?? ""}": ids look like 3:142@2 (take them from \`termium ctl snapshot\`)`, EXIT.usage);
-    const page = this.page(Number(m[1]));
+    const page = this.findPage(Number(m[1]));
     const node = Number(m[2]);
     // Only for the document it was given in (its generation is in the id
     // itself): node numbers are reused by a new document, where the same
@@ -332,7 +374,7 @@ class Agent {
     if (Number(m[3]) !== (page.docGen ?? 0) || !ids || ids.gen !== Number(m[3]) || !ids.nodes.has(node)) {
       throw new CtlError(`stale id ${ref}: the page changed since that snapshot; take a new snapshot`);
     }
-    return { page, node };
+    return { page: this.drive(page), node };
   }
 
   private async open(req: CtlRequest, timeoutMs: number): Promise<unknown> {
@@ -345,7 +387,7 @@ class Agent {
       this.step("no tab opened");
       const created = await this.app.agentNewTab(url, !!req.background);
       if (!created) throw new CtlError("couldn't open a tab");
-      page = created;
+      page = this.drive(created);
       held = !req.background && this.app.activePage() !== page;
       // (The address is what's cut short, never what follows it.)
       this.note(`opened ${clip(url, held ? 25 : 50)} in tab ${page.num}${held ? " (behind: you're busy)" : ""}`);
@@ -424,6 +466,7 @@ class Agent {
     await this.personFree(page, Number(req.timeoutMs) || DEFAULT_TIMEOUT, "not answered", page);
     const d = page.dialog;
     if (!d) return { tab: page.num, answered: "already (by the person)" };
+    this.drive(page, true);
     this.app.agentDialog(page, !!req.accept, req.text ?? d.defaultPrompt);
     this.note(`${req.accept ? "accepted" : "dismissed"} a ${d.type} dialog`);
     return { tab: page.num, type: d.type, message: d.message, accepted: !!req.accept };

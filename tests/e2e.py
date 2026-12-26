@@ -52,11 +52,12 @@ def top_left(id_):
     return None
 
 def blue_pixels():
-    """Pixels of the select menu's highlight colour in the newest frame."""
+    """Pixels of the select menu's highlight colour in the newest frame (the chrome's
+    accent: Catppuccin Mocha's mauve, as this terminal doesn't report its colors)."""
     img = t.latest_image()
     if img is None:
         return 0
-    return sum(1 for (r, g, b) in img.get_flattened_data() if abs(r - 26) < 25 and abs(g - 115) < 30 and abs(b - 232) < 30)
+    return sum(1 for (r, g, b) in img.get_flattened_data() if abs(r - 203) < 25 and abs(g - 166) < 30 and abs(b - 247) < 30)
 
 def frame_matches_pane():
     """The newest image is exactly the size of the pane it's drawn in (cells x cell size)."""
@@ -87,15 +88,15 @@ def state(match="page.html"):
 t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "--profile", profile], cols=160, rows=45, cwd=ROOT,
          env={"TERMIUM_DOWNLOAD_DIR": dl_dir})
 try:
-    # 1. starts with the URL bar focused; type a URL
-    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 20))
+    # 1. starts with the address box (Ctrl+L's popup) open and focused; type a URL
+    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and "› " in t.screen.display[t.screen.cursor.y], 20))
     t.type(f"{BASE}/page.html"); t.key("enter")
     check("navigates from URL bar", t.wait_for(lambda: state() is not None, 25))
     t.wait_text("termium test page", 10); t.wait_idle(0.8, 10)
     check("tab title shows page title", "termium test page" in t.line(1), t.line(1))
     t.shot(f"{OUT}/01-page.png")
     s = state()
-    check("viewport matches pane", s and s["w"] == 1380 and s["h"] == 860, s and (s["w"], s["h"]))
+    check("viewport matches pane", s and s["w"] == 1370 and s["h"] == 860, s and (s["w"], s["h"]))
 
     # 2. click the input and type (pixel mouse). Pane content starts at col 23,row 3 => px (220, 40)
     inp = pages("(() => { const r = document.getElementById('inp').getBoundingClientRect(); return [r.x + 10, r.y + r.height/2]; })()")[0]["value"]
@@ -455,7 +456,7 @@ try:
     check("keyup goes to the pane that got the keydown", right_log.rstrip().endswith("up q"), right_log[-60:])
     t.key("ctrl+b"); t.key("z"); time.sleep(0.8)
     zw = [p["value"]["w"] for p in pages() if p["value"] and "right" not in p["url"] and "popup" not in p["url"]]
-    check("zoom gives full width", zw == [1380], zw)
+    check("zoom gives full width", zw == [1370], zw)
     t.key("ctrl+b"); t.key("z"); time.sleep(0.5)
 
     # 9'. mouse Back/Forward act on the pane under the pointer, focused or not (the left one is)
@@ -519,7 +520,7 @@ try:
     t.key("ctrl+b"); t.key("minus")
     check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
     t.key("escape"); time.sleep(0.3); t.key("ctrl+l")
-    check("the address bar is open", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 5))
+    check("the address bar is open", t.wait_for(lambda: "Go to an address" in t.text(), 5))
     t.key("ctrl+w"); time.sleep(1.0)
     left = [p["url"] for p in pages("1")]
     check("ctrl+w in the address bar closes only the focused pane of a split", len(left) == 4 and "⊞3" in t.line(1)
@@ -605,7 +606,7 @@ try:
     time.sleep(1.2)
     with t.lock:
         placed = list(t.placements.values())
-    full_w = t.cols - 22
+    full_w = t.cols - 22 - 1  # less the scrollbar column
     check("survivor fills the pane area after closes", len(placed) == 1 and placed[0][2] == full_w, placed)
     t.shot(f"{OUT}/09-after-close.png")
 

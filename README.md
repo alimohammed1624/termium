@@ -142,7 +142,8 @@ bun run build                    # standalone binary: dist/termium
 ## Features
 
 - **Detachable sessions**, like tmux: the browser runs in a background
-  session; detach with `Ctrl+B d` and attach again from any terminal, at
+  session; detach with `Ctrl+B d` (the [leader](#tmux-and-herdr), then
+  `d`) and attach again from any terminal, at
   any size, with every page as you left it.
 - **Works inside tmux and herdr** (see [tmux and herdr](#tmux-and-herdr)).
 - **Agents can drive it while you watch** (see [Agents](#agents)):
@@ -220,8 +221,17 @@ termium --help
 | `--scale <n>` | device pixels per CSS pixel |
 | `--search <url-with-%s>` | search URL (or `$TERMIUM_SEARCH`) |
 
-They apply when a session starts. `--no-update-check` turns off the
-[update check](#updates).
+They apply when a session starts. `--leader <key>` (or `$TERMIUM_LEADER`)
+sets [the leader key](#tmux-and-herdr) for this terminal. `--no-update-check` turns off the
+[update check](#updates). `--chromeless` turns on chromeless mode (see
+below), in a new session or one that's running.
+
+The chrome (sidebar, tabs, address bar, dialogs and `<select>` menus)
+takes its colors from the terminal it's attached to, so it's light in a
+light terminal theme. `--theme catppuccin` (Mocha) or `--theme
+catppuccin-latte` (or `$TERMIUM_THEME`) picks a fixed look instead; each
+terminal that attaches picks its own. A terminal that doesn't report its
+colors gets Catppuccin Mocha.
 
 ### Sessions
 
@@ -243,7 +253,7 @@ termium kill [name]      # end a session and its browser
 
 <br>
 
-- `Ctrl+B d` detaches: the terminal gets its shell back, the browser and
+- `Ctrl+B d` (the [leader](#tmux-and-herdr), then `d`) detaches: the terminal gets its shell back, the browser and
   every page keep running. Attaching again, from
   this terminal or another of any size, redraws everything at the new
   size.
@@ -280,9 +290,15 @@ termium says so if it's off.
 time herdr runs it shows an introduction that takes the keyboard until you
 dismiss it: Enter, then Esc.)
 
-tmux and herdr both use `Ctrl+B` as their prefix too: press it twice to
-reach termium (`Ctrl+B Ctrl+B d` detaches termium), or change one of the
-prefixes.
+**The leader key.** termium's key commands start with `Ctrl+B`. tmux and
+herdr use `Ctrl+B` as their prefix too, so inside them (when their prefix
+is `Ctrl+B`: tmux's `prefix`/`prefix2`, herdr's `keys.prefix`) termium
+uses `Ctrl+Space` instead (`Ctrl+A` if that's taken too), and `Ctrl+B`
+stays the multiplexer's. The sidebar's hint (`^Space ? for keys`) and the
+key help show the leader in use. `--leader ctrl-a` (or
+`TERMIUM_LEADER=ctrl-a`) picks one yourself and always wins; it's the
+terminal's, so each terminal attached to a session has its own, and a
+restart keeps it.
 
 <details>
 <summary><strong>More on tmux</strong></summary>
@@ -305,9 +321,10 @@ whatever tmux's `set-clipboard` says.
 
 An agent (Claude Code, Codex, a script) can drive a session while you
 watch it in your terminal, a tmux or herdr pane say: everything it does
-shows as it happens (and is named in the status line as `agent: ...`,
-never with what it typed: a password stays unshown), and it never takes
-over your terminal or keyboard. While you're busy (editing the address
+shows as it happens (and is named in a note in the corner, `agent: ...`,
+never with what it typed: a password stays unshown), a pulsing `●` marks
+the tab it acts on and that tab's space until a few seconds after it stops,
+and it never takes over your terminal or keyboard. While you're busy (editing the address
 bar, answering a prompt, reading help, or typing), an agent waits before
 switching tabs or acting on the tab you're on, and a new tab it opens
 stays in the background. Agents' acting commands run one at a time.
@@ -372,19 +389,21 @@ termium --skill                # a SKILL.md that teaches an agent all this
 
 ### Keys
 
-Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
+Browser keys work directly; layout keys follow the leader, `Ctrl+B`
+(`Ctrl+Space` inside tmux or herdr; see [the leader key](#tmux-and-herdr)).
 
 | Key | Action |
 | --- | --- |
-| Ctrl+L, F6, Alt+D | edit the address (Enter goes, Esc cancels) |
+| Ctrl+L, F6, Alt+D | address bar and command palette (Enter goes, Esc cancels) |
 | Ctrl+T / Ctrl+W | new tab / close pane |
 | Alt+← / Alt+→, mouse back/forward | back / forward (the mouse: in the pane under the pointer) |
 | Ctrl+R, F5 (Ctrl+Shift+R hard) | reload |
 | Alt+= / Alt+- / Alt+0 | zoom in / out / reset |
 | Ctrl+C | copy the selection to the clipboard |
+| Ctrl+F (or `Ctrl+B f`) | find in page: Enter / Shift+Enter for the next / previous match, Esc closes; the scrollbar marks every match (click one to go there) |
 | Ctrl+Q | quit (works everywhere, even mid-prompt) |
 
-| Ctrl+B then | Action |
+| The leader (Ctrl+B), then | Action |
 | --- | --- |
 | `c`, `n` / `p`, `1`-`9`, `X` | new / next / previous / go to / close tab |
 | `v` / `-` | split right / down |
@@ -395,20 +414,56 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `w` | pick a space: `j` / `k`, Enter, `1`-`9`, Esc |
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
-| `Ctrl+B` | send Ctrl+B to the page |
+| `f` | find in page (also Ctrl+F, unless the page takes it) |
+| `F` | chromeless: hide the tab bar, address bar and sidebar |
+| the leader again | send it to the page |
 | `d` | detach (the session keeps running; `termium attach` resumes) |
 | `U` | update termium, or restart the session into an installed update |
 | `q` / `?` | quit / show keys |
 
+Ctrl+L opens a box over the page with the address selected: type an
+address or a search, or a few letters of an action (split, new space,
+zoom, sidebar…), a tab or a page seen earlier in the session. Every action
+shows its shortcut. ↑/↓ (or Ctrl+P/N, the wheel) pick a row, Enter or a
+click runs it; the first row (go to or search for what's typed) is picked
+until you move, so Enter always goes. Start with `>` to list only actions
+and tabs.
+
+Chromeless mode (`Ctrl+B F`, the palette's "Toggle chromeless",
+`termium --chromeless` or `termium ctl chromeless on|off|toggle`) gives the
+page every row and column of the terminal (no scrollbar either). Ctrl+L still opens the box above;
+`Ctrl+B n` / `p` / `1`-`9` switch tabs. A line over the top shows briefly
+for a tab switch, a page loading, the zoom, a question or the `Ctrl+B`
+prefix. The session keeps the setting across restarts and updates.
+
 While the address bar is open, Ctrl+T, Ctrl+R, Alt+←/→, zoom and the
-`Ctrl+B` prefix still work, and Ctrl+W closes the focused pane (the tab too
+leader still work, and Ctrl+W closes the focused pane (the tab too
 if that was its only pane); its own editing keys are Ctrl+A/E (start/end),
 Ctrl+U/K (delete to start/end), Ctrl+Backspace (delete word) and
 Ctrl+←/→ (move by word).
 
-The mouse works on everything: click tabs (middle click closes), spaces,
-the back, forward and reload buttons, the address, pane titles, and drag the
-divider between panes.
+The mouse works on everything: click tabs (middle click or `×` closes),
+spaces, the back, forward and reload buttons, the address, pane titles and
+the answers of dialogs and the find bar, and drag the divider between panes. The `≡` button at
+the end of the address line lists every action with its keys; right-click a
+tab, a space, a pane title or the page for a menu (a page with its own menu
+shows that instead). Right-click ← or → for the earlier or later pages of
+the focused pane, and click one to jump straight there. Drag tabs and spaces
+to reorder them; the wheel scrolls the tab bar.
+
+Point at `⊞` in a pane title for arrows that split the pane on that side (a
+click on `⊞` lists the same as a menu). Point at a divider for a `=` button
+that makes its panes equal; double-click a divider to put it back half way.
+
+Notes ("Copied 12 characters") stack in the bottom-right corner, each with a
+line that shrinks until it goes. The pointer on one holds it; a click
+dismisses it.
+
+Each pane's last column is a scrollbar: drag its thumb to scroll the page,
+or click above or below the thumb to scroll by a page. It replaces the
+browser's own scrollbar of the page (scroll boxes inside the page keep
+theirs), the sideways one included: Shift+wheel and the arrow keys still
+scroll a wide page. `TERMIUM_NATIVE_SCROLLBAR=1` keeps the browser's as well.
 
 ### Updates
 

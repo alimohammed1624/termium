@@ -405,7 +405,7 @@ try:
     time.sleep(2)
     check("an opted-out takeover shows no box, notice or badge", not update_ui(c), (c.line(1), c.line(2)))
     c.key("ctrl+b"); c.key("shift+u")
-    check("...and Ctrl+B U says update news is off", c.wait_for(lambda: "Update news is off" in c.line(2), 5) and not box_open(c), c.line(2))
+    check("...and Ctrl+B U says update news is off", c.wait_for(lambda: "Update news is off" in c.notes(), 5) and not box_open(c), c.text())
     check("...and it didn't check either", len(HITS) == n, HITS[n:])
     w = term(cur_bin, "attach", "offer", state="st-offer", cols=60, rows=24)
     check("taken back by a terminal that wants it: a narrow terminal still shows a (short) badge", w.wait_for(lambda: "↑" in w.line(1), 15), w.line(1))
@@ -475,7 +475,7 @@ try:
     time.sleep(2)
     check("...but no offer shows (the cached older one is withdrawn)", not notice(k), k.line(2))
     k.key("ctrl+b"); k.key("shift+u")
-    check("...and Ctrl+B U says it was skipped", k.wait_for(lambda: "was skipped" in k.line(2), 5) and not box_open(k), k.line(2))
+    check("...and Ctrl+B U says it was skipped", k.wait_for(lambda: "was skipped" in k.notes(), 5) and not box_open(k), k.text())
     stop("skip2")
 
     # ------------------------------------------------ a release pulled since it was cached: the offer is withdrawn
@@ -530,8 +530,9 @@ try:
     stop("rf")
     rpath = snapshot("rf2", os.path.join(tmp, "prof-resume2"))
     rf2 = term(cur_bin, "-s", "rf2", "--incognito", state="st-rf")
+    rf2.wait_text("Go to an address", 40); rf2.key("escape")  # (toasts wait while the box is open)
     check("restart snapshot: started with other options, it says the snapshot is kept",
-          rf2.wait_for(lambda: "Snapshot kept (it was started without --incognito)" in rf2.line(2), 40), rf2.line(2))
+          rf2.wait_for(lambda: "Snapshot kept (it was started without --incognito)" in rf2.notes(), 40), rf2.notes())
     check("restart snapshot: ...keeps it, and starts as asked", os.path.exists(rpath) and "(incognito)" in ls_row("rf2", "st-rf") and "kept space" not in rf2.text(), ls_row("rf2", "st-rf"))
     stop("rf2")
     # Every saved launch option counts: another --scale keeps the snapshot.
@@ -543,7 +544,8 @@ try:
         return path
     rpath = raw_snapshot("rf3", {"incognito": True, "scale": 1, "search": "https://duckduckgo.com/?q=%s"})
     rf3 = term(cur_bin, "-s", "rf3", "--incognito", "--scale", "1.5", state="st-rf")
-    check("restart snapshot: another --scale keeps it, and says so", rf3.wait_for(lambda: "Snapshot kept (it was started with --scale 1)" in rf3.line(2), 40) and os.path.exists(rpath), rf3.line(2))
+    rf3.wait_text("Go to an address", 40); rf3.key("escape")  # (toasts wait while the box is open)
+    check("restart snapshot: another --scale keeps it, and says so", rf3.wait_for(lambda: "Snapshot kept (it was started with --scale 1)" in rf3.notes(), 40) and os.path.exists(rpath), rf3.notes())
     stop("rf3")
     # Not every page reopened: kept, and the user told.
     partial = {"spaces": [{"name": "kept space", "active": 0, "tabs": [{"root": {"url": PAGE}, "focus": 0, "zoomed": False},
@@ -552,7 +554,7 @@ try:
     rpath = raw_snapshot("rf4", {"incognito": True, "scale": None, "search": "https://duckduckgo.com/?q=%s"}, partial)
     rf4 = term(cur_bin, "-s", "rf4", state="st-rf")
     check("restart snapshot: partly reopened, it's kept and says so",
-          rf4.wait_for(lambda: "Not all pages reopened" in rf4.line(2), 40) and "kept space" in rf4.text() and os.path.exists(rpath), (rf4.line(2), os.path.exists(rpath)))
+          rf4.wait_for(lambda: "Not all pages reopened" in rf4.notes(), 40) and "kept space" in rf4.text() and os.path.exists(rpath), (rf4.notes(), os.path.exists(rpath)))
     stop("rf4")
     # A restored page whose site is unreachable keeps its address (shown, reloadable, saved again).
     unreachable = "http://127.0.0.1:9/unreachable.html"
@@ -668,7 +670,7 @@ try:
                   t3.wait_for(lambda: server_pid(sess) not in (None, old_pid), 30) and t3.wait_for(lambda: "Restarted:" in t3.text(), 40), output(t3)[-300:])
             check(f"{sess}: ls shows it runs the newer termium", f"(termium {NEXT})" in ls_row(sess, "st-nw"), ls_row(sess, "st-nw"))
         else:
-            check(f"{sess}: that binary is gone: no restart, and it says so", t3.wait_for(lambda: "Can't restart" in t3.line(2), 15) and server_pid(sess) == old_pid
+            check(f"{sess}: that binary is gone: no restart, and it says so", t3.wait_for(lambda: "Can't restart" in t3.notes(), 15) and server_pid(sess) == old_pid
                   and "↻" not in t3.line(1), (t3.line(1), t3.line(2)))
         stop(sess)
     shutil.copy(next_bin, os.path.join(inst_n, "termium"))
@@ -753,7 +755,7 @@ try:
     sb = term(cur_bin, "attach", "sk2", "--no-update-check", state="st-sk2")
     sb.wait_text("termium test page", 20); holder.wait(); time.sleep(2)
     check("a skip saved after an opted-out terminal took over says nothing there (but is saved)",
-          "skipped" not in sb.line(2) and not update_ui(sb) and (cache("st-sk2") or {}).get("skipped") == f"v{NEXT}", (sb.line(2), cache("st-sk2")))
+          "skipped" not in sb.text() and not update_ui(sb) and (cache("st-sk2") or {}).get("skipped") == f"v{NEXT}", (sb.text(), cache("st-sk2")))
     stop("sk2")
 
     # ------------------------------------------------ a restart keeps the session's browser, profile and data dirs, not the restarting shell's
@@ -887,16 +889,16 @@ try:
     sk.wait_for(lambda: notice(sk), 40)
     holder = hold_lock(14)
     open_box(sk); sk.key("s")
-    check("skip, cache locked throughout: says it couldn't be saved", sk.wait_for(lambda: "couldn't save it" in sk.line(2), 16) and
-          (cache("st-sklock") or {}).get("skipped") is None, (sk.line(2), cache("st-sklock")))
+    check("skip, cache locked throughout: says it couldn't be saved", sk.wait_for(lambda: "couldn't save it" in sk.notes(), 16) and
+          (cache("st-sklock") or {}).get("skipped") is None, (sk.text(), cache("st-sklock")))
     holder.wait()
     stop("sklock")
     sk = term(cur_bin, "-s", "sklock", "--incognito", PAGE, state="st-sklock")
     check("skip, not saved: offered again in the next session", sk.wait_for(lambda: notice(sk), 40))
     holder = hold_lock(3)
     open_box(sk); sk.key("s")
-    check("skip, cache locked a while: saved once free, then says so", sk.wait_for(lambda: "skipped: not offered again" in sk.line(2), 12) and
-          (cache("st-sklock") or {}).get("skipped") == f"v{NEXT}", (sk.line(2), cache("st-sklock")))
+    check("skip, cache locked a while: saved once free, then says so", sk.wait_for(lambda: "skipped: not offered again" in sk.notes(), 12) and
+          (cache("st-sklock") or {}).get("skipped") == f"v{NEXT}", (sk.text(), cache("st-sklock")))
     holder.wait()
     stop("sklock")
 
@@ -1002,7 +1004,7 @@ try:
     o.key("ctrl+b"); o.key("d"); exit_code(o)
     r = cli(os.path.join(inst2, "termium"), "update", state="st-shell")
     check("termium update: updates a release binary (exit 0)", r.returncode == 0 and f"Updated to termium {NEXT}" in r.stdout and "downloading" in r.stdout, (r.returncode, r.stdout, r.stderr))
-    check("termium update: says running sessions keep the old version until restarted", "shell" in r.stdout and "keep" in r.stdout and "Ctrl+B U, then r" in r.stdout, r.stdout)
+    check("termium update: says running sessions keep the old version until restarted", "shell" in r.stdout and "keep" in r.stdout and "U after the leader key" in r.stdout, r.stdout)
     r2 = subprocess.run([os.path.join(inst2, "termium"), "--version"], capture_output=True, text=True)
     check("termium update: the new binary reports the new version", r2.stdout.strip() == f"termium {NEXT}", r2.stdout)
     r = cli(os.path.join(inst2, "termium"), "update", state="st-shell")

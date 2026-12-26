@@ -88,7 +88,7 @@ def server_pid(session="default"):
         return None
 
 def at_address_bar(t, timeout=25):
-    return t.wait_for(lambda: "SPACES" in t.text() and not t.screen.cursor.hidden and t.screen.cursor.y == 1, timeout)
+    return t.wait_for(lambda: "SPACES" in t.text() and not t.screen.cursor.hidden and "› " in t.screen.display[t.screen.cursor.y], timeout)
 
 def newest_image(t):
     with t.lock:
@@ -139,13 +139,14 @@ try:
     check("re-attach starts from a clean screen (without deleting anyone else's pictures)",
           b"\x1b[2J" in bytes(b.raw) and b"\x1b_Ga=d,d=A" not in bytes(b.raw))
     check("re-attach redraws the chrome", "termium test page" in b.line(1) and "SPACES" in b.text(), b.line(1))
+    # (A pane's last column is its scrollbar.)
     pl, size = newest_image(b)
-    check("re-attach places the page in the new pane", pl == (3, 23, 78, 28), pl)
+    check("re-attach places the page in the new pane", pl == (3, 23, 77, 28), pl)
     # (±1: at a fractional scale the CSS viewport rounds, 538 x 1.25 = 672.5)
-    check("re-attach frames have the new device size", size and abs(size[0] - 78 * 12) <= 1 and abs(size[1] - 28 * 24) <= 1, size)
+    check("re-attach frames have the new device size", size and abs(size[0] - 77 * 12) <= 1 and abs(size[1] - 28 * 24) <= 1, size)
     s = state() or {}
     dsf = 1.25  # cell height 24
-    check("the page's viewport follows the new terminal", abs(s.get("w", 0) - 78 * 12 / dsf) <= 1 and abs(s.get("h", 0) - 28 * 24 / dsf) <= 1,
+    check("the page's viewport follows the new terminal", abs(s.get("w", 0) - 77 * 12 / dsf) <= 1 and abs(s.get("h", 0) - 28 * 24 / dsf) <= 1,
           (s.get("w"), s.get("h")))
     inp = page_eval("(() => { const r = document.getElementById('inp').getBoundingClientRect(); return [r.x + r.width - 5, r.y + r.height/2]; })()")
     b.click(22 * 12 + int(inp[0] * dsf), 2 * 24 + int(inp[1] * dsf)); time.sleep(0.3)
@@ -154,7 +155,7 @@ try:
     check("input works after re-attaching", b.wait_for(lambda: (state() or {}).get("inp") == "kept text more", 10, 0.3), state() and state().get("inp"))
     b.resize(110, 32); time.sleep(2.5)
     s = state() or {}
-    check("resizing the re-attached terminal resizes the page", abs(s.get("w", 0) - 88 * 12 / dsf) <= 1, (s.get("w"), s.get("h")))
+    check("resizing the re-attached terminal resizes the page", abs(s.get("w", 0) - 87 * 12 / dsf) <= 1, (s.get("w"), s.get("h")))
 
     # --- no frame without its picture: every clear or image delete is inside a synchronized update
     mark = len(b.raw)
@@ -174,7 +175,7 @@ try:
     check("the new client draws", c.wait_frames(1, 30))
     time.sleep(1)
     pl, size = newest_image(c)
-    check("the new client has its own geometry", pl == (3, 23, 98, 34) and size == (980, 680), (pl, size))
+    check("the new client has its own geometry", pl == (3, 23, 97, 34) and size == (970, 680), (pl, size))
     c.type("!")
     check("input goes to the new client's session", c.wait_for(lambda: (state() or {}).get("inp", "").endswith("!"), 10, 0.3), state() and state().get("inp"))
 
@@ -260,7 +261,11 @@ try:
     errs = [output(x)[-300:] for x in racers if "termium:" in output(x)]
     check("racing starts: no client failed", not errs, errs)
     live = [x for x in racers if exit_code(x, 0.5) is None]
-    check("racing starts: one client is attached and draws, the others were taken over", len(live) == 1 and live[0].frames > 0,
+    # (The address box covers the new tab until it closes.)
+    boxed = len(live) == 1 and at_address_bar(live[0], 5)
+    if boxed:
+        live[0].key("escape")
+    check("racing starts: one client is attached and draws, the others were taken over", boxed and live[0].wait_for(lambda: live[0].frames > 0, 10),
           [(exit_code(x, 0.1), x.frames) for x in racers])
     check("kill race", cli("kill", RACE).returncode == 0 and server_pid(RACE) is None)
     time.sleep(1)
@@ -427,7 +432,7 @@ try:
         if not m:
             return None
         data, pos = bytearray(_b64.b64decode(m.group(1))), m.end()
-        if b"m=1" in m.group(0)[:60]:
+        if b"m=1" in m.group(0).split(b";")[0]:
             for c in _re.finditer(rb"\x1b_Gm=(\d);([^\x1b]*)\x1b\\", raw[pos:]):
                 data += _b64.b64decode(c.group(2))
                 if c.group(1) == b"0":
@@ -435,7 +440,7 @@ try:
         return _Image.open(_io.BytesIO(bytes(data))).convert("RGB")
     im = first_picture(c4)
     check("r3: the first picture after re-attaching is current and at the new size",
-          im is not None and im.size == (78 * 10, 28 * 20) and im.getpixel((im.width // 2, im.height // 2))[0] > 150,
+          im is not None and im.size == (77 * 10, 28 * 20) and im.getpixel((im.width // 2, im.height // 2))[0] > 150,
           im and (im.size, im.getpixel((im.width // 2, im.height // 2))))
     c4.close()
 

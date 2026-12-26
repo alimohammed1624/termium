@@ -2,6 +2,7 @@
 // single-line editor used for the URL bar and other prompts.
 
 import type { KeyEvent } from "./input";
+import { mix } from "./theme";
 
 export const DEFAULT_SEARCH = "https://duckduckgo.com/?q=%s";
 
@@ -95,6 +96,54 @@ export function truncate(s: string, max: number): string {
   }
   return outStr + "…";
 }
+
+/** How many cells cut-off text fades over. */
+const FADE_CELLS = 3;
+
+/**
+ * Like truncate, but cut-off text ends in a fade instead of an ellipsis:
+ * its last few cells shade from `from` (the text color) into `to` (the
+ * background behind it), both 6-digit hex, in 24-bit color. Leaves the
+ * foreground set to `from`. Text that fits comes back as is; text cut
+ * where there is no letter to fade (an emoji, a gap) keeps the ellipsis.
+ */
+export function fade(s: string, max: number, from: string, to: string): string {
+  if (max <= 0) return "";
+  s = s.replace(CONTROLS, " ");
+  if (width(s) <= max) return s;
+  // Only blanks cut off: nothing is missing.
+  const seen = s.trimEnd();
+  if (width(seen) <= max) return seen + " ".repeat(max - width(seen));
+  const cells: string[] = [];
+  let w = 0;
+  for (const { segment } of segmenter.segment(s)) {
+    const sw = width(segment);
+    if (w + sw > max) break;
+    cells.push(segment);
+    w += sw;
+  }
+  // Fade letters, not the blank a cut can end on.
+  const kept = cells.length;
+  while (cells.length && !cells.at(-1)!.trim()) cells.pop();
+  // No letter at the cut to fade: it's in a gap (between columns), or there's
+  // room for none, or it's an emoji, drawn in its own colors whatever the text's.
+  if (!cells.length || kept - cells.length > 1 || /\p{Emoji_Presentation}|\uFE0F/u.test(cells.at(-1)!)) return truncate(s, max);
+  // The last FADE_CELLS columns (fewer letters when they're wide); the first letter stays readable.
+  let n = 0;
+  for (let tw = 0; n < cells.length - 1 && tw < FADE_CELLS; n++) tw += width(cells[cells.length - 1 - n]!);
+  n = Math.max(n, 1);
+  const head = cells.slice(0, cells.length - n).join("");
+  const tail = cells.slice(cells.length - n).map((c, i) => fgHex(mix(from, to, (i + 1) / (n + 1))) + c);
+  return head + tail.join("") + fgHex(from);
+}
+
+/** fade(), padded to exactly `n` display columns. */
+export function fadeFit(s: string, n: number, from: string, to: string): string {
+  const t = fade(s, n, from, to);
+  return t + " ".repeat(Math.max(0, n - width(t)));
+}
+
+const fgHex = (c: string) => `\x1b[38;2;${[0, 2, 4].map((i) => parseInt(c.slice(i, i + 2), 16)).join(";")}m`;
 
 /** Truncates or pads `s` to exactly `n` display columns. */
 export function fit(s: string, n: number): string {

@@ -11,6 +11,8 @@
 //       (changes it to w2 x h2 <ms> later,) stays connected for <seconds>, then
 //       disconnects (its override goes with it)
 //   bun tests/support/cdp-ext.ts crash <browserURL> <url-part>      crashes the page's renderer
+//   bun tests/support/cdp-ext.ts kill-busy <browserURL>             kills the renderer now using the most CPU (one stuck in a
+//       script never handles "crash")
 import { CDP } from "../../src/cdp";
 
 const [cmd, browserURL, ...rest] = process.argv.slice(2);
@@ -48,6 +50,15 @@ if (cmd === "create") {
   await cdp.send("Target.setDiscoverTargets", { discover: true });
   cdp.send("Page.crash", {}, sessionId).catch(() => {});
   await Promise.race([gone, Bun.sleep(5000).then(() => Promise.reject(new Error("didn't crash")))]);
+  console.log("crashed");
+} else if (cmd === "kill-busy") {
+  const renderers = async () => (await cdp.send("SystemInfo.getProcessInfo")).processInfo.filter((p: any) => p.type === "renderer");
+  const before = new Map<number, number>((await renderers()).map((p: any) => [p.id, p.cpuTime]));
+  await Bun.sleep(700);
+  const used = (await renderers()).filter((p: any) => before.has(p.id)).map((p: any) => ({ id: p.id, cpu: p.cpuTime - before.get(p.id)! }));
+  const busy = used.sort((a: any, b: any) => b.cpu - a.cpu)[0];
+  if (!busy || busy.cpu < 0.2) throw new Error(`no busy renderer: ${JSON.stringify(used)}`);
+  process.kill(busy.id, "SIGKILL");
   console.log("crashed");
 } else if (cmd === "viewport") {
   const [part, w, h, secs, w2, h2, ms] = rest;
