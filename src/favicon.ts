@@ -334,12 +334,21 @@ export class Favicons {
     if (st.resizing !== size) {
       st.resizing = size;
       const g = st.gen;
-      void this.draw(page, icon.src, icon.url, w, h).then((png) => {
-        if (!png || st.gen !== g || st.icon !== icon || st.resizing !== size) return;
+      void this.draw(page, icon.src, icon.url, w, h).catch(() => null).then((png) => {
+        if (st.gen !== g || st.icon !== icon || st.resizing !== size) return;
+        if (!png) {
+          // (The page was in the middle of something: again in a while.)
+          setTimeout(() => {
+            if (st.icon !== icon || st.resizing !== size) return;
+            st.resizing = undefined;
+            this.changed();
+          }, 2000);
+          return;
+        }
         st.resizing = undefined;
         st.icon = { ...icon, png, w, h, serial: ++this.serial };
         this.changed();
-      }, () => {});
+      });
     }
     return null;
   }

@@ -315,6 +315,16 @@ try:
         r = swaps("resized")
         check("a slow swap after the cell size changed: the same", r["resized"][0], r)
 
+    # Chromeless: no bars, no icons; they're back with the bars.
+    with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=120, rows=30) as t:
+        t.type(url("png")); t.key("enter")
+        small = lambda: sorted(p[:2] for p in t.placements.values() if p[3] == 1)
+        ok = t.wait_for(lambda: len(small()) == 2, 10); before = small()
+        t.key("ctrl+b"); t.key("shift+f")
+        check("chromeless: no icons left over the page", ok and t.wait_for(lambda: not small(), 5), (before, small()))
+        t.key("ctrl+b"); t.key("shift+f")
+        check("the bars back: the icons too", t.wait_for(lambda: small() == before, 5), (before, small()))
+
     # A narrow terminal: help covers the sidebar, and no icon is left on top of it.
     with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=60, rows=30) as t:
         t.type(url("png")); t.key("enter")
