@@ -9,7 +9,7 @@ termium runs a Chromium browser in a background **session**; a person's
 terminal can attach to it and show the pages. You drive a session from the
 shell without a terminal and without taking over the person's screen:
 everything you do shows in their terminal as it happens (your actions are
-also named in termium's status line as `agent: ...`).
+also named in a note in the corner of the page, `agent: ...`).
 
 Never run plain `termium`, `termium URL` or `termium attach` yourself: they
 need an interactive terminal and take it over.

@@ -54,6 +54,7 @@ import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem,
 import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
+import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -446,15 +447,37 @@ export class App {
   sidebar = true;
   /** No tab bar, address bar or sidebar: the pages fill the terminal (Ctrl+B F). */
   chromeless = false;
-  /** Chromeless: the address line shows over the top row for now (a toast, a question, a key prefix). */
+  /** Chromeless: the address line shows over the top row for now (something to say, a question, a key prefix). */
   private strip = false;
 
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
-  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. `hint`: says how to get the bars, since then. */
-  private toast: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
-  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Toasts, oldest first (see src/toast.ts). */
+  private toasts: Toast[] = [];
+  private nextToast = 1;
+  private toastTick: ReturnType<typeof setInterval> | null = null;
+  /** Where toasts were last drawn (for clicks, and to clear them when they go). */
+  private toastBoxes: ToastBox[] = [];
+  private toastLast = "";
+  /** The toast under the pointer: its timer waits. */
+  private toastHover: Toast | null = null;
+  /** The pointer's cell, to tell which toast is under it when they move, and when it last moved. */
+  private pointer: { col: number; row: number; at: number } | null = null;
+  /** Where and when a press last dismissed a toast. */
+  private toastClicked: { col: number; row: number; at: number } | null = null;
+  /** A press on a toast: the rest of that click (moves, release) is the toast's too. */
+  private toastPressed = false;
+  /** Toasts can't be seen (a dialog's message, an overlay, a menu or a split preview over the pages): their timers wait. */
+  private toastsHeld = false;
+  /**
+   * What the chromeless line over the top says in place of the hidden bars.
+   * `nav`: only that a page is loading or loaded, or a hint (anything else
+   * outranks it). `tab`: that this page's tab shows. `hint`: how to get the
+   * bars, since then.
+   */
+  private said: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
+  private saidTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
   private seps: SepGeom<Page>[] = [];
@@ -1166,7 +1189,7 @@ export class App {
       if (placement.background || (placement.agent && this.humanBusy())) {
         if (space.active >= index && space.tabs.length > 1) space.active++;
         // (An agent's says so itself.)
-        if (this.chromeless && this.ready && !placement.agent) this.showToast(`Opened tab ${index + 1} in the background`, 2000);
+        if (this.chromeless && this.ready && !placement.agent) this.say(`Opened tab ${index + 1} in the background`, 2000);
       } else {
         space.active = index;
         this.activeSpace = Math.max(0, this.spaces.indexOf(space));
@@ -1326,7 +1349,7 @@ export class App {
     if (loading) page.crashed = false;
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
-    if (loading && say) this.navToast("◌ Loading…", 2000);
+    if (loading && say) this.sayNav("◌ Loading…", 2000);
     if (!loading) void this.refreshInfo(page).then(() => say && this.chromeless && page === this.focused && this.sayTitle(page));
     this.queueChrome();
   }
@@ -1711,6 +1734,7 @@ export class App {
     if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "find" || this.prompt.kind === "confirm")) this.prompt = null;
     this.terminalGen++;
     this.attached = true;
+    this.startToasts();
     this.newsSaid = "";
     this.pixelMouse = t.pixelMouse;
     this.placeholders = t.placeholders;
@@ -1745,7 +1769,7 @@ export class App {
     this.rows = t.rows;
     this.cellW = t.cellW;
     this.cellH = t.cellH;
-    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
+    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.sayNav(this.chromelessHint(), 4000, true);
     if (this.started) {
       this.relayoutAndRedraw();
       this.repaintSoon();
@@ -1784,6 +1808,7 @@ export class App {
   detach(): void {
     this.terminalGen++;
     this.attached = false;
+    this.holdToasts();
     this.resetInput();
     if (this.prompt?.kind === "find") this.prompt = null;
     this.syncFind();
@@ -1798,6 +1823,10 @@ export class App {
   private resetInput(): void {
     this.hover.reset();
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
+    // Where that terminal's pointer was means nothing in the next one.
+    this.pointer = null;
+    this.toastPressed = false;
+    this.hoverToast(null);
     this.menu = null;
     this.reorder = null;
     this.tabHover = -1;
@@ -1889,8 +1918,8 @@ export class App {
   }
 
   /**
-   * Turns chromeless mode on or off (null: the other way round); says so in
-   * a toast.
+   * Turns chromeless mode on or off (null: the other way round); says so
+   * on the line over the top.
    */
   setChromeless(on: boolean | null = null): boolean {
     const next = on ?? !this.chromeless;
@@ -1898,11 +1927,11 @@ export class App {
       this.chromeless = next;
       // (The bars showed any update news so far.)
       this.newsSaid = this.newsKey();
-      // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
+      // (This first: one redraw shows it. Only a hint: anything else said, or a page loading, outranks it.)
       // (With no terminal attached, the next one gets it.)
       if (next) this.hintedFor = "";
-      if (next) this.navToast(this.chromelessHint(), 2500, true);
-      else if (this.toast?.hint) this.toast = null;
+      if (next) this.sayNav(this.chromelessHint(), 2500, true);
+      else if (this.said?.hint) this.said = null;
       this.relayoutAndRedraw();
     }
     return this.chromeless;
@@ -1922,7 +1951,7 @@ export class App {
 
   /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
   private noteHint(): void {
-    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hintedFor = this.leader;
+    if (this.said?.hint && Date.now() - this.said.hint > 800) this.hintedFor = this.leader;
   }
 
   /** The leader the hint last named (termium --chromeless: with the first page's title, or its first address box): another terminal's may be another key. */
@@ -1931,36 +1960,36 @@ export class App {
   /** Chromeless: a page finished loading (a blank one has nothing to say). */
   private sayTitle(page: Page): void {
     if (!displayUrl(page)) return;
-    if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
+    if (this.said?.tab === page && this.saidShows()) return this.sayTab();
     const title = pageTitle(page);
     this.noteHint();
-    if (this.hintedFor === this.leader) return void this.navToast(title, 1500);
+    if (this.hintedFor === this.leader) return void this.sayNav(title, 1500);
     const hint = ` · ${this.leaderLabel()} F shows the bars`;
-    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
+    this.sayNav(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
 
-  /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
+  /** Chromeless: something needs the address line for now (something to say, a question, a key prefix). */
   private stripWanted(): boolean {
     const p = this.prompt;
     // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
     const spaces = this.mode === "spaces" && this.mainCol() === 1;
     // (A crashed page's picture looks alive: the line, with its ✖, stays.)
-    return this.toastShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
+    return this.saidShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
   }
 
-  private toastShows(): boolean {
-    return !!this.toast && this.toast.until > Date.now();
+  private saidShows(): boolean {
+    return !!this.said && this.said.until > Date.now();
   }
 
-  /** The chromeless line shows only for a toast: it came by itself, so it has nothing to click (see chromeClick). */
-  private stripIsToast(): boolean {
+  /** The chromeless line shows only for something said: it came by itself, so it has nothing to click (see chromeClick). */
+  private stripIsSaid(): boolean {
     const p = this.prompt;
     return (!p || p.kind === "url") && this.mode !== "prefix" && this.mode !== "resize" && this.mode !== "spaces" && !this.focused?.crashed;
   }
 
-  /** Chromeless: a toast, with the whole top row to itself. */
-  private toastLine(col: number, w: number): string {
-    return at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${this.toast?.text ?? ""} `, w) + RESET;
+  /** Chromeless: what's said, with the whole top row to itself. */
+  private saidLine(col: number, w: number): string {
+    return at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${this.said?.text ?? ""} `, w) + RESET;
   }
 
   /** The update news (and what it was about) the chromeless line last showed. */
@@ -1970,13 +1999,13 @@ export class App {
     return this.updateBox && this.updatesShown ? `${this.updateBox.state} ${this.updateBox.tag}` : "";
   }
 
-  /** Chromeless, update news has no bar to stay in: a toast says it once (then it's in the Ctrl+B line). */
+  /** Chromeless, update news has no bar to stay in: the line over the top says it once (then it's in the Ctrl+B line). */
   private sayNews(): void {
     const key = this.newsKey();
-    if (!this.chromeless || key === this.newsSaid || (key && (this.toastShows() || this.mode !== "normal" || this.prompt))) return;
+    if (!this.chromeless || key === this.newsSaid || (key && (this.saidShows() || this.mode !== "normal" || this.prompt))) return;
     this.newsSaid = key;
     const text = this.notice(this.cols - this.mainCol() - 1).text.trim();
-    if (text) this.showToast(text, 6000);
+    if (text) this.say(text, 6000);
   }
 
   /** Recomputes pane geometry and fixes every page's viewport and screencast. */
@@ -2611,6 +2640,8 @@ export class App {
       const skip = t.row === r.row && this.underStrip(r) ? 1 : 0;
       if (moved) s += placeholderCells(this.phHigh, this.phColour(indexes[i]!), this.phRgb, t.row, t.col, cols, rows, skip);
     });
+    // Placeholder cells written over toasts: draw those again.
+    if (moved) s += this.toastSeq();
     this.phTiles.set(page, tiles.map((t, i) => ({ row: t.row, col: t.col, cols: t.cols, rows: t.rows, index: indexes[i]! })));
     // Cells written just now over an open menu or a preview: they go back on top.
     if (moved) s += this.drawOverlays();
@@ -2644,6 +2675,7 @@ export class App {
     // so nothing is ever deleted wholesale.
     const s = SYNC_START + RESET + this.takeStale();
     for (const page of this.pages.values()) page.placed = null;
+    this.toastBoxes = [];
     out(s + "\x1b[2J");
     this.redrawing = true;
     try {
@@ -2713,9 +2745,10 @@ export class App {
       this.clicks.clearRow(1);
       this.hover.forgetRow(1);
       this.padHits = this.padHits.filter((h) => h.row !== 1);
-      return this.stripIsToast() ? this.toastLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
+      return this.stripIsSaid() ? this.saidLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     };
     if (strip) s += stripLine();
+    if (this.covered()) this.toastBoxes = []; // (drawn over; back in place once the pages are)
     const palette = this.palette();
     if (!palette) this.paletteHits = null;
     if (this.paletteShown && !palette) {
@@ -2741,8 +2774,9 @@ export class App {
       out(this.sync(s + RESET + box + over + this.hover.end() + this.cursorSeq()));
       return;
     }
-    s += this.drawPaneChrome();
-    s += this.dialogPanel();
+    // Where toasts were is cleared first: the panes' borders under them are drawn again after.
+    const panel = this.dialogPanel();
+    s += this.placeToasts() + this.drawPaneChrome() + panel + this.toastSeq();
     if (strip) s += stripLine();
     s += this.drawOverlays();
     const m = this.menu;
@@ -2970,11 +3004,10 @@ export class App {
     let s = at(row, col) + barBg;
     const mode = this.modeLabel();
     const zoom = this.zoom !== 1 ? ` ${Math.round(this.zoom * 100)}% ` : "";
-    const toast = this.toast && this.toast.until > Date.now() ? ` ${this.toast.text} ` : "";
     const modeW = width(mode);
-    // Update news, unless a toast has something to say right now; the address keeps 20 columns.
-    const notice = toast ? { text: "", style: "" } : this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
-    const right = (toast || notice.text) + zoom;
+    // Update news; the address keeps 20 columns.
+    const notice = this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
+    const right = notice.text + zoom;
     const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 18 - modeW)));
 
     const prompt = this.prompt;
@@ -3112,7 +3145,7 @@ export class App {
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    // (A notice is worded to fit; a toast may be cut.)
+    // (A notice is worded to fit.)
     if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
     if (this.noticeHit) {
       const nw = this.noticeHit[1] - this.noticeHit[0];
@@ -3294,7 +3327,8 @@ export class App {
     const bar = this.geom.get(page)?.bar;
     if (!bar || !this.started || !this.attached || this.closingAll || this.covered()) return;
     const s = this.scrollbarSeq(page, bar, false);
-    if (s) out(this.sync(s + this.cursorSeq()));
+    // (A toast may lie over it.)
+    if (s) out(this.sync(s + this.toastSeq() + this.cursorSeq()));
   }
 
   /** The page's scrollbar (an empty column when it doesn't scroll); "" if unchanged and not `always`. */
@@ -4121,16 +4155,25 @@ export class App {
     return s + RESET;
   }
 
-  /** A loading / loaded toast (or a hint): never in place of another toast still showing. */
-  private navToast(text: string, ms: number, hint = false): void {
-    const t = this.toast;
-    if (t && !t.nav && t.until > Date.now()) return;
-    this.showToast(text, ms);
-    this.toast!.nav = true;
-    if (hint && this.attached) this.toast!.hint = Date.now();
+  /** Chromeless: says it on the line over the top, as the hidden bars would (see stripWanted). */
+  private say(text: string, ms = 3000): void {
+    this.noteHint();
+    this.said = { text, until: Date.now() + ms };
+    if (this.saidTimer) clearTimeout(this.saidTimer);
+    this.saidTimer = setTimeout(() => this.queueChrome(), ms + 20);
+    this.queueChrome();
   }
 
-  /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */
+  /** Says that a page is loading or loaded (or a hint): never in place of anything else still showing. */
+  private sayNav(text: string, ms: number, hint = false): void {
+    const t = this.said;
+    if (t && !t.nav && t.until > Date.now()) return;
+    this.say(text, ms);
+    this.said!.nav = true;
+    if (hint && this.attached) this.said!.hint = Date.now();
+  }
+
+  /** Chromeless, there's no tab bar to say which tab shows: the line over the top does. (Call before the redraw: one redraw shows it.) */
   private sayTab(): void {
     const space = this.space;
     const tab = this.tab;
@@ -4138,16 +4181,162 @@ export class App {
     const where = this.spaces.length > 1 ? `${space.name}: ` : "";
     // (A tab just opened has no title yet: see sayTitle.)
     const title = displayUrl(tab.focused) ? `: ${pageTitle(tab.focused)}` : "";
-    this.showToast(`${where}Tab ${space.active + 1} of ${space.tabs.length}${title}`, 1500);
-    this.toast!.tab = tab.focused;
+    this.say(`${where}Tab ${space.active + 1} of ${space.tabs.length}${title}`, 1500);
+    this.said!.tab = tab.focused;
   }
 
-  showToast(text: string, ms = 3000): void {
-    this.noteHint();
-    this.toast = { text, until: Date.now() + ms };
-    if (this.toastTimer) clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this.queueChrome(), ms + 20);
+  /**
+   * Shows a toast for `ms` (longer while hovered), stacked over the pages'
+   * bottom-right corner. A click dismisses it; with an action, a click on
+   * its label runs it first. Returns its id (for dismissToast).
+   */
+  showToast(text: string, ms = 3000, action?: ToastAction): number {
+    const now = Date.now();
+    // The same note again starts over rather than stacking a copy.
+    const same = action ? -1 : this.toasts.findIndex((t) => t.text === text && !t.action);
+    if (same >= 0) this.toasts.splice(same, 1);
+    this.holdToasts();
+    const toast: Toast = { id: this.nextToast++, text, ms, left: ms, since: this.toastsHeld ? null : now, action };
+    // Under the others, or (they grow upwards) over the one the pointer is on: it stays where it is.
+    const at = this.toastHover ? this.toasts.indexOf(this.toastHover) : -1;
+    this.toasts.splice(at >= 0 ? at : this.toasts.length, 0, toast);
+    while (this.toasts.length > TOAST_MAX) this.toasts.splice(this.toasts.indexOf(dropToast(this.toasts, this.toastHover)), 1);
+    this.toastChanged();
+    this.startToasts();
+    return toast.id;
+  }
+
+  private startToasts(): void {
+    if (this.toasts.length && !this.toastTick) this.toastTick = setInterval(() => this.tickToasts(), 40);
+  }
+
+  private stopToasts(): void {
+    if (this.toastTick) clearInterval(this.toastTick);
+    this.toastTick = null;
+  }
+
+  dismissToast(id: number): void {
+    const before = this.toasts.length;
+    this.toasts = this.toasts.filter((t) => t.id !== id);
+    if (this.toasts.length !== before) this.toastChanged();
+  }
+
+  private toastChanged(): void {
+    if (this.toastHover && !this.toasts.includes(this.toastHover)) this.toastHover = null;
     this.queueChrome();
+  }
+
+  /** Stops the toasts' timers while they can't be seen, and starts them again after. */
+  private holdToasts(): void {
+    // (With no terminal attached they run on: what happened then is old news in the next one.)
+    const held = this.attached && (this.covered() || !!this.panelPage || !!this.menu || !!this.preview);
+    if (held === this.toastsHeld) return;
+    this.toastsHeld = held;
+    const now = Date.now();
+    for (const t of this.toasts) {
+      if (held) pause(t, now);
+      else if (t !== this.toastHover) resume(t, now);
+    }
+  }
+
+  /** Shrinks the timer lines and lets expired toasts go. */
+  private tickToasts(): void {
+    if (!this.attached) return this.stopToasts(); // (attach starts it again)
+    this.holdToasts();
+    const now = Date.now();
+    if (this.toastHover && this.pointer && now - this.pointer.at > HOVER_MS) {
+      this.pointer = null;
+      this.hoverToast(null);
+    }
+    const live = this.toasts.filter((t) => remaining(t, now) > 0);
+    if (live.length !== this.toasts.length) {
+      this.toasts = live;
+      this.toastChanged();
+    }
+    if (!this.toasts.length && !this.toastBoxes.length) {
+      return this.stopToasts();
+    }
+    if (!this.started || this.closingAll || !this.attached || this.covered()) return;
+    const boxes = this.layToasts();
+    if (boxes.length !== this.toastBoxes.length || boxes.some((b, i) => !sameBox(b, this.toastBoxes[i]!))) return this.queueChrome();
+    this.toastBoxes = boxes;
+    const last = this.toastLast;
+    const s = this.toastSeq();
+    if (s !== last) out(this.sync(s + this.cursorSeq()));
+  }
+
+  /** Where toasts go now: the bottom-right corner of the pages (over every pane: one may be too small). */
+  private layToasts(): ToastBox[] {
+    this.holdToasts();
+    if (this.toastsHeld) return [];
+    const now = Date.now();
+    // Up to the scrollbar in the last column. (Chromeless there's none, but in placeholder
+    // cells a row's cells count on from the one to their left: none may come after a toast.)
+    return layoutToasts(this.toasts.filter((t) => remaining(t, now) > 0), this.paneArea(), this.chromeless && this.placeholders ? 0 : 1, this.toastHover);
+  }
+
+  /** Lays the toasts out anew and clears the cells they've left. */
+  private placeToasts(): string {
+    const boxes = this.layToasts();
+    // Toasts shift as others come and go: the one under the pointer now waits.
+    const p = this.pointer;
+    this.hoverToast((p && boxes.find((b) => inRect(b, p.col, p.row))?.toast) ?? null);
+    const gone = this.toastBoxes.filter((old) => !boxes.some((b) => sameBox(b, old)));
+    let s = "";
+    for (const r of gone) for (let y = 0; y < r.rows; y++) s += at(r.row + y, r.col) + RESET + " ".repeat(r.cols);
+    if (gone.length && this.placeholders) {
+      // Cleared cells were part of a picture: write its placeholders again.
+      setTimeout(() => {
+        for (const page of this.geom.keys()) page.placed = null;
+        for (const page of this.geom.keys()) this.paint(page);
+      }, 0);
+    }
+    this.toastBoxes = boxes;
+    return s;
+  }
+
+  /** The toasts' cells, where they were last placed. */
+  private toastSeq(): string {
+    const now = Date.now();
+    let s = "";
+    for (const b of this.toastBoxes) {
+      const t = b.toast;
+      const boxBg = bg(t === this.toastHover ? C.hover : C.surface);
+      const { action, close } = b;
+      const textW = b.cols - 1 - width(action + close);
+      b.lines.forEach((line, i) => {
+        s += at(b.row + i, b.col) + boxBg + fg(C.text) + " " + fit(line, textW);
+        s += i > 0 ? " ".repeat(width(action + close)) : fg(C.link) + BOLD + action + RESET + boxBg + fg(C.dim) + close;
+      });
+      s += at(b.row + b.lines.length, b.col) + boxBg + fg(C.orange) + timerBar(remaining(t, now) / t.ms, b.cols) + RESET;
+    }
+    this.toastLast = s;
+    return s;
+  }
+
+  /** A press on a toast: its action (on the label), and it goes. */
+  private toastClick(ev: MouseEvent, box: ToastBox, col: number, row: number): void {
+    const t = box.toast;
+    if (ev.button > 2 || !this.toasts.includes(t)) return; // (gone since it was drawn)
+    this.dismissToast(t.id);
+    const a = box.actionHit;
+    if (t.action && ev.button === 0 && a && row === box.row && col >= a[0] && col < a[1]) {
+      try {
+        t.action.run();
+      } catch (e) {
+        this.opts.log(`toast action failed: ${e}`);
+      }
+    }
+  }
+
+  /** Pauses the timer of the toast under the pointer (only); true if that changed. */
+  private hoverToast(t: Toast | null): boolean {
+    if (t === this.toastHover) return false;
+    const now = Date.now();
+    if (this.toastHover && !this.toastsHeld) resume(this.toastHover, now);
+    if (t) pause(t, now);
+    this.toastHover = t;
+    return true;
   }
 
   // ---------------------------------------------------------- input
@@ -4375,7 +4564,7 @@ export class App {
         return;
       case "b":
         this.sidebar = !this.sidebar;
-        if (this.chromeless) return this.showToast(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
+        if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
       case "f":
         if (page) this.openFind(page);
@@ -4550,7 +4739,7 @@ export class App {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
     this.noteHint();
-    if (this.chromeless && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
+    if (this.chromeless && this.hintedFor !== this.leader) this.sayNav(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 
@@ -4955,7 +5144,7 @@ export class App {
   private setZoom(z: number): void {
     this.zoom = Math.max(0.3, Math.min(5, Math.round(z * 100) / 100));
     if (Math.abs(this.zoom - 1) < 0.04) this.zoom = 1;
-    if (this.chromeless) this.showToast(`Zoom ${Math.round(this.zoom * 100)}%`, 1500);
+    if (this.chromeless) this.say(`Zoom ${Math.round(this.zoom * 100)}%`, 1500);
     this.relayoutAndRedraw();
   }
 
@@ -5178,6 +5367,9 @@ export class App {
 
     // Pointer captured by a page while a button is held.
     const captured = this.mouseCapture;
+    this.pointer = captured ? null : { col, row, at: Date.now() };
+    const toast = captured ? undefined : this.toastBoxes.find((b) => inRect(b, col, row));
+    if (this.hoverToast(toast?.toast ?? null)) this.queueChrome();
     if (captured && (ev.action === "move" || ev.action === "release")) {
       this.pageMouse(captured, ev, px, py);
       if (!this.mouseCapture) this.hover.move(col, row);
@@ -5191,6 +5383,33 @@ export class App {
       return;
     }
     if (palette) return this.paletteMouse(palette, ev, col, row);
+    // Toasts take clicks and motion over them; the wheel scrolls the page below.
+    // A click begun on a toast stays its own after the toast goes: the page
+    // under it gets neither the drag nor the release.
+    // (A new press, or a move with no button held, means its release was missed.)
+    if (ev.action === "press" || (ev.action === "move" && ev.button === 3)) this.toastPressed = false;
+    if (this.toastPressed && (ev.action === "move" || ev.action === "release")) {
+      if (ev.action === "release") this.toastPressed = false;
+      return;
+    }
+    // The second press of a double-click on a toast that's gone since is no click on what's there now
+    // (the page, or the toast that moved down there; the page gets none of a longer run of clicks).
+    const c = this.toastClicked;
+    if (ev.action === "press" && c && Math.abs(c.col - col) <= 1 && Math.abs(c.row - row) <= 1 && Date.now() - c.at < AGAIN_MS) {
+      this.toastPressed = true;
+      this.toastClicked = toast ? null : { ...c, at: Date.now() };
+      return;
+    }
+    // (Back and Forward act on the pane there.)
+    if (toast && ev.action !== "wheel" && ev.button < 7) {
+      if (ev.action === "move" && this.hoverPage) this.leaveHover();
+      if (ev.action === "press") {
+        this.toastPressed = true;
+        this.toastClicked = { col, row, at: Date.now() };
+        this.toastClick(ev, toast, col, row);
+      }
+      return;
+    }
 
     if (ev.action === "move") {
       const hover = row === 1 ? (this.tabHits.find((h) => col >= h.start && col < h.end)?.index ?? -1) : -1;
@@ -5307,10 +5526,10 @@ export class App {
       }
       return true;
     }
-    if (row === 1 && this.strip && this.stripIsToast()) {
+    if (row === 1 && this.strip && this.stripIsSaid()) {
       // It may have come up just under the pointer: a click only puts it away.
       this.noteHint();
-      this.toast = null;
+      this.said = null;
       this.queueChrome();
       return true;
     }
