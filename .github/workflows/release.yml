@@ -222,7 +222,7 @@ jobs:
           # install.sh prefers arm64 on Apple silicon; force the Intel archive.
           TERMIUM_TARGET=x86_64-apple-darwin TERMIUM_DOWNLOAD_BASE="file://$PWD/out/dist" \
             TERMIUM_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
-          file "$RUNNER_TEMP/bin/termium" | grep -q x86_64
+          grep -q x86_64 < <(file "$RUNNER_TEMP/bin/termium")
           arch -x86_64 "$RUNNER_TEMP/bin/termium" --version
       - name: install.sh (Alpine, musl)
         if: ${{ matrix.mode == 'alpine' }}

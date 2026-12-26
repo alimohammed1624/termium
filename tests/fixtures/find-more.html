@@ -1,0 +1,18 @@
+<!doctype html>
+<title>find more</title>
+<style>body { margin: 0; font: 16px sans-serif; } .auto { content-visibility: auto; contain-intrinsic-size: auto 200px; } .auto div { height: 900px; }</style>
+<body></body>
+<script>
+  // Pages for tests/find.py, by #fragment.
+  const kind = location.hash.slice(1);
+  const lines = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("");
+  document.body.innerHTML = {
+    // Two matches show: the summary and the open one's text.
+    details: "<details><summary>needle</summary>needle <p>needle</p></details><details open><summary>open</summary>needle</details>" +
+      "<div style='content-visibility: hidden; height: 50px'>needle</div><div hidden='until-found'>needle</div>",
+    // Many lines: a search takes a while.
+    lines: lines(12000, (i) => `<p>line ${i} <b>some</b> <i>more</i> text ${i % 10 ? "" : "needle"}</p>`),
+    // Sections laid out only when near the viewport (their height is a guess until then).
+    sections: lines(60, (i) => `<section class="auto"><div>section ${i}</div><p>${i % 7 ? "" : "needle"}</p></section>`),
+  }[kind];
+</script>

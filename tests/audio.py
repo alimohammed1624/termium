@@ -269,13 +269,13 @@ try:
     check("worker: sound again", q > 1000, f"rms {q:.0f}")
     ctl("unmute", str(ids["media"]))
 
-    # 6. A tab bar too narrow for the icon: clicking what's left of the tab (its "…") never mutes.
+    # 6. A tab bar too narrow for the icon: clicking what's left of the tab never mutes.
     prefix("b")  # no sidebar
-    t.resize(9, t.rows)
+    t.resize(8, t.rows)
     time.sleep(1.5)
     line = tabbar()
-    cut = [x for x in range(1, t.cols + 1) if line[x - 1:x] == "…"]
-    check("narrow: the tab is cut before its icon", "♪" not in line and cut, line)
+    cut = list(range(line.find("‹") + 2, line.find("›") + 1))
+    check("narrow: the tab is cut before its icon", "♪" not in line and "2" in line and cut, line)
     for x in cut:
         t.click_cell(x, 1)
     time.sleep(1)
