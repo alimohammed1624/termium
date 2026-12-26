@@ -85,6 +85,10 @@ SLOW = {
     # A link swapped, and one added, by a script that leaves the title alone.
     "quiet": '<link rel="icon" href="/red16.png"><script>setTimeout(() => { document.querySelector("link").href = "/green.png"; }, 2500)</script>',
     "added": '<script>setTimeout(() => { const l = document.createElement("link"); l.rel = "icon"; l.href = "/green.png"; document.head.append(l); }, 2500)</script>',
+    # A script swaps the icon for one that takes 0.6 s.
+    "lateswap": '<link rel="icon" href="/red16.png"><script>setTimeout(() => { document.querySelector("link").href = "/slow0.6-c.png"; }, 4000)</script>',
+    # One for light pages, and a later one for dark ones.
+    "media": '<link rel="icon" href="/green.png" media="(prefers-color-scheme: light)"><link rel="icon" href="/red16.png" media="(prefers-color-scheme: dark)">',
     "swapbusy": '<link rel="icon" href="/hang2.png"><script>setTimeout(() => { document.querySelector("link").href = "/red16.png"; document.title = "swapbusy changed"; }, 1000)</script>',
 }
 icon(os.path.join(C, "green.png"), (60, 200, 90, 255))
@@ -271,8 +275,24 @@ try:
         check("a link a script swaps shows, the title unchanged", t.wait_for(lambda: near(tab_icon("quiet"), (60, 200, 90)), 8), tab_icon("quiet"))
         check("a link a script adds shows, the title unchanged", t.wait_for(lambda: near(tab_icon("added"), (60, 200, 90)), 8), tab_icon("added"))
         check("an icon that takes 5 s shows once it comes", t.wait_for(lambda: near(tab_icon("late"), (60, 200, 90)), 10), tab_icon("late"))
-        time.sleep(1.5); t.key("enter")
+        t.key("enter")
         check("an icon that came while a dialog was up shows once it's answered", t.wait_for(lambda: near(tab_icon("alerted"), (60, 200, 90)), 4), (tab_icon("alerted"), t.line(1)))
+
+    # A slow swap doesn't flicker; an icon's colour scheme; another cell size draws them from what was fetched.
+    with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=120, rows=30) as t:
+        t.type(curl("media")); t.key("enter"); time.sleep(0.4)
+        t.key("ctrl+t"); time.sleep(0.4); t.type(curl("lateswap")); t.key("enter")
+        check("(the first icon shows)", t.wait_for(lambda: near(tab_icon("lateswap"), (230, 60, 60)), 8), tab_icon("lateswap"))
+        seen, t0 = [], time.time()
+        while time.time() - t0 < 9 and not near(tab_icon("lateswap"), (60, 200, 90)):
+            seen.append(tab_icon("lateswap")); time.sleep(0.02)
+        check("a slow swap: the old icon stays until the new one is there", near(tab_icon("lateswap"), (60, 200, 90)) and None not in seen, (len(seen), seen.count(None)))
+        check("the icon for the page's colour scheme", near(tab_icon("media"), (60, 200, 90)), tab_icon("media"))
+        os.rename(os.path.join(C, "green.png"), os.path.join(C, "gone.png"))
+        t.cell_w, t.cell_h = 12, 26; t.resize(110, 28)  # (as a bigger font does)
+        size = lambda name: next((Image.open(__import__("io").BytesIO(p)).size for c, p in icons_on_row(t, 1).items() if c == t.line(1).find(f"{name} page") - 1), None)
+        check("another cell size: drawn again, though the site no longer has it", t.wait_for(lambda: size("media") == (24, 26) and size("lateswap") == (24, 26), 6), (size("media"), size("lateswap")))
+        os.rename(os.path.join(C, "gone.png"), os.path.join(C, "green.png"))
 
     # A narrow terminal: help covers the sidebar, and no icon is left on top of it.
     with Term(["bun", os.path.join(ROOT, "src/main.ts"), "--incognito"], cols=60, rows=30) as t:

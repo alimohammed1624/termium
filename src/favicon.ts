@@ -39,7 +39,8 @@ const FIND = `(() => {
   let i = 0;
   for (const l of document.querySelectorAll('link[rel~="icon" i]')) {
     const href = l.href;
-    if (!href || !/^(https?|data|file):/i.test(href)) continue;
+    if (!href || !/^(https?|data):/i.test(href)) continue;
+    if (l.media && !matchMedia(l.media).matches) continue; // (light and dark ones)
     const sizes = (l.getAttribute("sizes") || "").toLowerCase();
     const svg = /svg/i.test(l.type) || /\\.svg([?#]|$)/i.test(href) || /(^|\\s)any(\\s|$)/.test(sizes);
     const px = Math.max(0, ...sizes.split(/\\s+/).map((s) => parseInt(s, 10) || 0));
@@ -71,7 +72,7 @@ const RENDER = `async function (b64, type, w, h, side, url) {
     // CSP allows (one of another origin taints the canvas: no icon).
     const blobUrl = URL.createObjectURL(blob);
     try {
-      for (const s of [blobUrl, "data:" + type + ";base64," + b64, /^(https?|file):/i.test(url) ? url : ""]) {
+      for (const s of [blobUrl, "data:" + type + ";base64," + b64, /^https?:/i.test(url) ? url : ""]) {
         if (!s) continue;
         const img = new Image();
         img.src = s;
@@ -110,7 +111,7 @@ const WATCH = `new Promise((done) => {
     seen.disconnect();
     done(true);
   });
-  seen.observe(document.head || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "rel", "sizes", "type"] });
+  seen.observe(document.head || document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ["href", "rel", "sizes", "type", "media"] });
 })`;
 /** Changed icon links are looked at again this much later, at most this often (some sites animate theirs). */
 const WATCH_MS = 300;
@@ -148,10 +149,18 @@ function siteOf(url: string): string {
   }
 }
 
+/** An icon file: its bytes (base64) and type. */
+interface Source {
+  data: string;
+  type: string;
+}
+
 /** A page's icon, rendered: for the pages of `site` only. */
 interface Icon {
   site: string;
   url: string;
+  /** The file itself, to draw it again at another cell size. */
+  src: Source;
   png: string;
   w: number;
   h: number;
@@ -171,7 +180,7 @@ interface PageIcons {
   icon: Icon | null;
   /** The watch on the page's icon links (only the latest counts, see watch). */
   watch?: object;
-  /** A render at another cell size, under way. */
+  /** Another cell size it's being drawn at, or couldn't be. */
   resizing?: string;
 }
 
@@ -197,10 +206,15 @@ export class Favicons {
     return st;
   }
 
-  /** Looks up the page's icon again (its document finished loading). */
-  async refresh(page: IconPage, w: number, h: number): Promise<void> {
+  /**
+   * Looks up the page's icon again (its document finished loading). With
+   * `same`, a script changed the links of the document shown: its old icon
+   * stays until the new one is ready, so nothing flickers.
+   */
+  async refresh(page: IconPage, w: number, h: number, same = false): Promise<void> {
     const st = this.state(page);
     const g = ++st.gen;
+    st.resizing = undefined;
     st.busy = true;
     let icon: Icon | null = null;
     const late: Promise<Icon | null>[] = [];
@@ -209,7 +223,7 @@ export class Favicons {
       if (found && st.gen === g) {
         st.candidates = found.key;
         // The page no longer links the icon shown: a dot until its own is ready.
-        if (st.icon && !found.hrefs.includes(st.icon.url) && found.fallback !== st.icon.url) {
+        if (!same && st.icon && !found.hrefs.includes(st.icon.url) && found.fallback !== st.icon.url) {
           st.icon = null;
           this.changed();
         }
@@ -229,7 +243,7 @@ export class Favicons {
           const drawn = async (): Promise<Icon | null> => {
             const src = await source;
             const png = src && st.gen === g ? await this.draw(page, src, url, w, h).catch(() => null) : null;
-            return png ? { site: siteOf(found.href), url, png, w, h, serial: ++this.serial } : null;
+            return src && png ? { site: siteOf(found.href), url, src, png, w, h, serial: ++this.serial } : null;
           };
           let timer: ReturnType<typeof setTimeout> | undefined;
           const came = await Promise.race([
@@ -292,7 +306,7 @@ export class Favicons {
     const found = await this.find(page).catch(() => null);
     if (!found) return;
     if (st.busy) st.again = true;
-    else if (found.key !== st.candidates) await this.refresh(page, w, h);
+    else if (found.key !== st.candidates) await this.refresh(page, w, h, true);
   }
 
   /**
@@ -305,20 +319,17 @@ export class Favicons {
     const icon = st?.icon;
     if (!st || !icon || icon.site !== siteOf(pageUrl)) return null;
     if (icon.w === w && icon.h === h) return { key: String(icon.serial), png: icon.png };
-    // A new cell size: render again, and redraw once that's done.
+    // A new cell size: draw it again, and redraw once that's done.
     const size = `${w}x${h}`;
     if (st.resizing !== size) {
       st.resizing = size;
       const g = st.gen;
-      void this.render(page, icon.url, w, h)
-        .then((png) => {
-          if (!png || st.gen !== g || st.icon !== icon) return;
-          st.icon = { ...icon, png, w, h, serial: ++this.serial };
-          this.changed();
-        }, () => {})
-        .finally(() => {
-          if (st.resizing === size) st.resizing = undefined;
-        });
+      void this.draw(page, icon.src, icon.url, w, h).then((png) => {
+        if (!png || st.gen !== g || st.icon !== icon || st.resizing !== size) return;
+        st.resizing = undefined;
+        st.icon = { ...icon, png, w, h, serial: ++this.serial };
+        this.changed();
+      }, () => {});
     }
     return null;
   }
@@ -350,13 +361,8 @@ export class Favicons {
     return executionContextId;
   }
 
-  private async render(page: IconPage, url: string, w: number, h: number): Promise<string | null> {
-    const src = await this.source(page, url);
-    return src && this.draw(page, src, url, w, h);
-  }
-
   /** An icon file as a w x h PNG (base64), or null if it can't be decoded. */
-  private async draw(page: IconPage, src: { data: string; type: string }, url: string, w: number, h: number): Promise<string | null> {
+  private async draw(page: IconPage, src: Source, url: string, w: number, h: number): Promise<string | null> {
     const side = Math.max(8, Math.round(Math.min(w, h) * 0.85));
     const { result } = await this.cdp.send(
       "Runtime.callFunctionOn",
@@ -373,7 +379,7 @@ export class Favicons {
   }
 
   /** The icon file, fetched by the browser for the page (its cookies, its proxy). */
-  private async source(page: IconPage, url: string): Promise<{ data: string; type: string } | null> {
+  private async source(page: IconPage, url: string): Promise<Source | null> {
     if (url.startsWith("data:")) return parseDataUrl(url);
     const { resource } = await this.cdp.send(
       "Network.loadNetworkResource",
