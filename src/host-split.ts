@@ -1,8 +1,8 @@
 // Splits of the host terminal: `termium open --split right|down` and
 // `termium ctl split`. The terminal multiplexer (or terminal) termium runs
-// in is asked for a real split of the current pane, which then runs
-// `termium attach NAME`. One small adapter per host: tmux and herdr, and
-// kitty (through its remote control). Hosts with no command to ask for a
+// in is asked for a real split of the current pane, which then runs termium
+// for the session. One small adapter per host: tmux and herdr, and kitty
+// (through its remote control). Hosts with no command to ask for a
 // split (Ghostty, WezTerm for now) fail with a message saying what to do.
 // (termium's own split panes, inside its window, are in layout.ts.)
 

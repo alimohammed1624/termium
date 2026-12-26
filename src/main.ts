@@ -337,9 +337,9 @@ async function update(): Promise<never> {
 }
 
 /**
- * `termium open --split DIR`: starts the session if needed (as `termium
- * start` does, so its errors show here), then asks the host terminal for a
- * split next to this pane that attaches to it.
+ * `termium open --split DIR`: asks the host terminal for a split next to this
+ * pane, and the termium there attaches to the session or starts it. What can
+ * be refused beforehand is refused here, with nothing done.
  */
 async function openSplit(args: Args): Promise<never> {
   const cannot = (why: string): never => {
