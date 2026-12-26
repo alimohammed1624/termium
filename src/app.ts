@@ -52,6 +52,7 @@ import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb,
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type TermColors } from "./theme";
+import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -325,13 +326,18 @@ const BROWSER_SHORTCUTS = new Set([
   "alt+shift+p", "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8", "ctrl+9",
 ]);
 
-/** The key behind a palette or menu action that wants one (none of them read it, except Ctrl+B's). */
+/** The key behind a palette or menu action that wants one (only the leader's own action reads it, see leaderKey). */
 const PALETTE_KEY: KeyEvent = {
   type: "key", key: "", code: "", vk: 0, text: "", event: "press", location: 0, legacy: false,
   mods: { shift: false, alt: false, ctrl: false, meta: false },
 };
-/** "Send Ctrl+B to the page", from the palette or a menu. */
-const PALETTE_CTRL_B: KeyEvent = { ...PALETTE_KEY, key: "b", code: "KeyB", vk: 66, mods: { ...PALETTE_KEY.mods, ctrl: true } };
+/** The key press the leader `combo` is ("ctrl+b", "ctrl+space"), to send it to a page. */
+function leaderKey(combo: string): KeyEvent {
+  const name = combo.replace(/^ctrl\+/, "");
+  const letter = name.toUpperCase();
+  const [key, code, vk] = name === "space" ? [" ", "Space", 32] : [name, `Key${letter}`, letter.charCodeAt(0)];
+  return { ...PALETTE_KEY, key, code, vk, mods: { ...PALETTE_KEY.mods, ctrl: true } };
+}
 /** A plain letter key, for a click that does what that key does. */
 const letterKey = (k: string): KeyEvent => ({ ...PALETTE_KEY, key: k, code: `Key${k.toUpperCase()}`, vk: k.toUpperCase().charCodeAt(0), text: k });
 
@@ -355,12 +361,12 @@ const menuStyle = (): MenuStyle => ({
 type Answer = [label: string, key: string, run: () => void];
 
 const SIDEBAR_W = 22;
-const CHROMELESS_HINT = "Chromeless: Ctrl+L for the address, Ctrl+B F shows the bars";
 const TOP_ROWS = 2;
 /** URL fragment that marks pages termium created; random so real URLs never match. */
 const MARKER = `#termium-${crypto.randomUUID().slice(0, 8)}-`;
 
-const HELP: [string, string][] = [
+/** The key reference, for the leader shown as `leader` ("Ctrl+B", "Ctrl+Space"). */
+const helpTable = (leader: string): [string, string][] => [
   ["Ctrl+L / F6 / Alt+D", "address & commands"],
   ["Ctrl+T", "new tab"],
   ["Ctrl+W", "close pane"],
@@ -371,7 +377,7 @@ const HELP: [string, string][] = [
   ["Ctrl+F", "find in page (Enter / Shift+Enter, Esc)"],
   ["Ctrl+Q", "quit"],
   ["", ""],
-  ["Ctrl+B then…", ""],
+  [`${leader} then…`, ""],
   ["c", "new tab"],
   ["n / p / 1-9", "next / previous / go to tab"],
   ["X", "close tab"],
@@ -385,7 +391,7 @@ const HELP: [string, string][] = [
   ["b", "toggle sidebar"],
   ["f", "find in page"],
   ["F", "chromeless (hide tab & address bars)"],
-  ["Ctrl+B", "send Ctrl+B to the page"],
+  [leader, `send ${leader} to the page`],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
   ["q", "quit"],
@@ -411,6 +417,8 @@ export class App {
   cwd = process.cwd();
   /** Draw pages with unicode placeholders (inside tmux) rather than placing images at cells. */
   placeholders = false;
+  /** The key that starts key commands, for the attached terminal (a combo, "ctrl+b"; see src/leader.ts). */
+  leader = DEFAULT_LEADER;
   /** Whether a terminal is attached; detached, nothing is drawn and screencasts stop. */
   attached = false;
   private phInUse = new Set<number>();
@@ -444,8 +452,8 @@ export class App {
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
-  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. */
-  private toast: { text: string; until: number; nav?: boolean; tab?: Page } | null = null;
+  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. `hint`: says how to get the bars, since then. */
+  private toast: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -1687,12 +1695,14 @@ export class App {
    * A terminal attached: draw everything for it from scratch, at its size.
    * Image ids and positions from an earlier terminal mean nothing to it.
    */
-  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean }): void {
+  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean; leader?: string }): void {
     if (t.cwd) this.cwd = t.cwd;
     TRUECOLOR = !!t.truecolor;
     this.setPalette(resolvePalette(t.theme, t.colors));
+    this.noteHint();
+    this.leader = t.leader ?? DEFAULT_LEADER;
     // Nothing half-typed on the previous terminal carries over (a pending
-    // Ctrl+B prefix would turn this one's first key into a command), nor
+    // leader key would turn this one's first key into a command), nor
     // anything it had open that takes keys (the update box, help, address
     // editing, a yes/no question): this terminal starts typing into the
     // page. (A page's own dialog or file chooser stays: the page waits on it.)
@@ -1735,6 +1745,7 @@ export class App {
     this.rows = t.rows;
     this.cellW = t.cellW;
     this.cellH = t.cellH;
+    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     if (this.started) {
       this.relayoutAndRedraw();
       this.repaintSoon();
@@ -1879,33 +1890,53 @@ export class App {
 
   /**
    * Turns chromeless mode on or off (null: the other way round); says so in
-   * a toast. Without `redraw`, a terminal about to attach draws it.
+   * a toast.
    */
-  setChromeless(on: boolean | null = null, redraw = true): boolean {
+  setChromeless(on: boolean | null = null): boolean {
     const next = on ?? !this.chromeless;
     if (next !== this.chromeless) {
       this.chromeless = next;
       // (The bars showed any update news so far.)
-      if (redraw) this.newsSaid = this.newsKey();
+      this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
-      if (next) this.hinted = this.navToast(CHROMELESS_HINT, 2500) || this.hinted;
-      else if (this.toast?.text === CHROMELESS_HINT) this.toast = null;
-      if (redraw) this.relayoutAndRedraw();
+      // (With no terminal attached, the next one gets it.)
+      if (next) this.hintedFor = "";
+      if (next) this.navToast(this.chromelessHint(), 2500, true);
+      else if (this.toast?.hint) this.toast = null;
+      this.relayoutAndRedraw();
     }
     return this.chromeless;
   }
 
-  /** The hint was shown since this session started (termium --chromeless: with the first page's title, or its first address box). */
-  private hinted = false;
+  /** Chromeless from the start for a terminal about to attach (termium --chromeless), which draws it and shows the hint. */
+  startChromeless(): void {
+    if (this.chromeless) return;
+    this.chromeless = true;
+    this.hintedFor = "";
+  }
+
+  private chromelessHint(): string {
+    const full = `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
+    return width(full) + 2 <= this.cols ? full : `Ctrl+L: address · ${this.leaderLabel(true)} F: bars`;
+  }
+
+  /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
+  private noteHint(): void {
+    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hintedFor = this.leader;
+  }
+
+  /** The leader the hint last named (termium --chromeless: with the first page's title, or its first address box): another terminal's may be another key. */
+  private hintedFor = "";
 
   /** Chromeless: a page finished loading (a blank one has nothing to say). */
   private sayTitle(page: Page): void {
     if (!displayUrl(page)) return;
     if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
     const title = pageTitle(page);
-    if (this.hinted) return void this.navToast(title, 1500);
-    const hint = " · Ctrl+B F shows the bars";
-    this.hinted = this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
+    this.noteHint();
+    if (this.hintedFor === this.leader) return void this.navToast(title, 1500);
+    const hint = ` · ${this.leaderLabel()} F shows the bars`;
+    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
 
   /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
@@ -2790,7 +2821,7 @@ export class App {
       row++;
     }
     for (; row < this.rows; row++) line(row, "", base);
-    const hint = this.mode === "spaces" ? " j/k Enter Esc" : " ^B ? for keys";
+    const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
     line(this.rows, hint, base + fg(C.dim));
     if (this.mode !== "spaces") {
       this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
@@ -2901,9 +2932,23 @@ export class App {
     return s + RESET;
   }
 
+  /**
+   * The attached terminal's leader as shown: "Ctrl+B" / "Ctrl+Space", or
+   * `short`, "^B" / "^Space". Text naming the leader uses this, never a
+   * fixed "Ctrl+B": inside tmux or herdr it may be another key.
+   */
+  leaderLabel(short = false): string {
+    return labelOf(this.leader, short);
+  }
+
+  /** The keys of a leader command as menus show them ("^B v"). */
+  private leaderKeys(key: string): string {
+    return `${this.leaderLabel(true)} ${key}`;
+  }
+
   private modeLabel(): string {
     switch (this.mode) {
-      case "prefix": return " ^B ";
+      case "prefix": return ` ${this.leaderLabel(true)} `;
       case "resize": return " RESIZE ";
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
@@ -2923,7 +2968,7 @@ export class App {
     // Update news, unless a toast has something to say right now; the address keeps 20 columns.
     const notice = toast ? { text: "", style: "" } : this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
     const right = (toast || notice.text) + zoom;
-    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
+    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 18 - modeW)));
 
     const prompt = this.prompt;
     // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
@@ -3323,6 +3368,7 @@ export class App {
    */
   private helpOverlay(): string {
     let area = this.paneArea();
+    const HELP = helpTable(this.leaderLabel());
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
@@ -3334,10 +3380,10 @@ export class App {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
       news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([{ color: C.text }, "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
+      news.push([{ color: C.text }, `  installed; this session runs the old one until it restarts: ${this.leaderLabel()} U`]);
     } else if (this.updateLatest) {
       news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([{ color: C.text }, "  Ctrl+B U updates, or run:"]);
+      news.push([{ color: C.text }, `  ${this.leaderLabel()} U updates, or run:`]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
@@ -3431,7 +3477,10 @@ export class App {
       }
       const style = index === p.sel ? bg(C.hover) + fg(C.text) + BOLD : panel;
       // (An address keeps its end, where pages of one site differ.)
-      const hint = item.kind === "history" ? truncateStart(item.hint ?? "", Math.floor(boxW / 2)) : truncate(item.hint ?? "", Math.floor(boxW / 2));
+      let keys = item.hint ?? "";
+      // Short of room, "^Space v" rather than cutting what the action is.
+      if (item.kind === "action" && width(item.text) + width(keys) + 6 > boxW) keys = keys.replaceAll(this.leaderLabel(), this.leaderLabel(true));
+      const hint = (item.kind === "history" ? truncateStart : truncate)(keys, Math.floor(boxW / 2));
       const textW = Math.max(1, boxW - 4 - (hint ? width(hint) + 2 : 0));
       const text = (icon: string, dim: string) =>
         fg(icon) + ` ${icons[item.kind]} ` + fg(C.text) + fit(item.text, textW) + "\x1b[22m" + fg(dim) + (hint ? `  ${hint}` : "") + " ";
@@ -3461,7 +3510,10 @@ export class App {
   private paletteList(p: UrlPrompt): PaletteItem[] {
     const typed = p.edit.text.trim();
     const commands = !p.edit.selectAll && typed.startsWith(">");
-    const query = p.edit.selectAll ? "" : commands ? typed.slice(1) : typed;
+    let query = p.edit.selectAll ? "" : commands ? typed.slice(1).trim() : typed;
+    // ("^Space v", as a narrow box shows it, finds "Ctrl+Space v".)
+    const short = this.leaderLabel(true).toLowerCase();
+    query = query.split(/\s+/).map((k) => (k.toLowerCase() === short ? this.leaderLabel() : k)).join(" ");
     let go: PaletteItem | null = null;
     const url = commands ? null : toUrl(typed, this.opts.search);
     if (url) {
@@ -3505,7 +3557,7 @@ export class App {
       space.tabs.forEach((tab, i) => {
         for (const page of leaves(tab.root)) {
           if (page === this.focused) continue;
-          let where = space === this.space ? (i < 9 ? `Ctrl+B ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
+          let where = space === this.space ? (i < 9 ? `${this.leaderLabel()} ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
           // A pane its tab's shortcut wouldn't focus.
           if (tab === this.tab) where = "in this tab";
           else if (page !== tab.focused) where = `${space === this.space ? "" : `${space.name} · `}tab ${i + 1}, other pane`;
@@ -3546,20 +3598,21 @@ export class App {
 
   /**
    * Everything termium can do from the keyboard, with its shortcut: the
-   * command palette's actions (every Ctrl+B action and the global ones).
+   * command palette's actions (every one after the leader and the global ones).
    */
   commandActions(): PaletteAction[] {
     const g = (combo: string) => () => void this.globalShortcut(combo);
+    const L = this.leaderLabel();
     const b = (combo: string, ev?: KeyEvent) => () => this.prefixAction(combo, ev ?? PALETTE_KEY);
     return [
-      { label: "New tab", keys: "Ctrl+T", keywords: "Ctrl+B c open", run: g("ctrl+t") },
-      { label: "Close pane", keys: "Ctrl+W", keywords: "Ctrl+B x", run: g("ctrl+w") },
-      { label: "Close tab", keys: "Ctrl+B X", run: b("shift+x") },
+      { label: "New tab", keys: "Ctrl+T", keywords: `${L} c open`, run: g("ctrl+t") },
+      { label: "Close pane", keys: "Ctrl+W", keywords: `${L} x`, run: g("ctrl+w") },
+      { label: "Close tab", keys: `${L} X`, run: b("shift+x") },
       { label: "Back", keys: "Alt+←", keywords: "history previous page", run: g("alt+arrowleft") },
       { label: "Forward", keys: "Alt+→", keywords: "history next page", run: g("alt+arrowright") },
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
-      { label: "Find in page", keys: "Ctrl+B f", keywords: "search text", run: b("f") },
+      { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
         label: "Copy page address", keys: "", keywords: "url link clipboard",
@@ -3568,30 +3621,30 @@ export class App {
       { label: "Zoom in", keys: "Alt+=", keywords: "bigger larger", run: g("alt+=") },
       { label: "Zoom out", keys: "Alt+-", keywords: "smaller", run: g("alt+-") },
       { label: "Reset zoom", keys: "Alt+0", keywords: "actual size", run: g("alt+0") },
-      { label: "Next tab", keys: "Ctrl+B n", run: b("n") },
-      { label: "Previous tab", keys: "Ctrl+B p", run: b("p") },
-      { label: "Split right", keys: "Ctrl+B v", keywords: "pane vertical", run: b("v") },
-      { label: "Split down", keys: "Ctrl+B -", keywords: "pane horizontal", run: b("-") },
+      { label: "Next tab", keys: `${L} n`, run: b("n") },
+      { label: "Previous tab", keys: `${L} p`, run: b("p") },
+      { label: "Split right", keys: `${L} v`, keywords: "pane vertical", run: b("v") },
+      { label: "Split down", keys: `${L} -`, keywords: "pane horizontal", run: b("-") },
       { label: "Split left", keys: "", keywords: "pane vertical", run: () => this.focused && this.splitSide(this.focused, "left") },
       { label: "Split up", keys: "", keywords: "pane horizontal", run: () => this.focused && this.splitSide(this.focused, "up") },
       { label: "Equalize panes", keys: "", keywords: "even same size reset", run: () => this.equalizeTab() },
-      { label: "Focus pane left", keys: "Ctrl+B h", run: b("h") },
-      { label: "Focus pane down", keys: "Ctrl+B j", run: b("j") },
-      { label: "Focus pane up", keys: "Ctrl+B k", run: b("k") },
-      { label: "Focus pane right", keys: "Ctrl+B l", run: b("l") },
-      { label: "Zoom pane", keys: "Ctrl+B z", keywords: "maximize fullscreen", run: b("z") },
-      { label: "Resize panes", keys: "Ctrl+B r", run: b("r") },
-      { label: "Switch space", keys: "Ctrl+B w", keywords: "spaces workspace", run: b("w") },
-      { label: "New space", keys: "Ctrl+B N", keywords: "workspace", run: b("shift+n") },
-      { label: "Rename space", keys: "Ctrl+B W", keywords: "workspace", run: b("shift+w") },
-      { label: "Close space", keys: "Ctrl+B D", keywords: "workspace", run: b("shift+d") },
-      { label: "Toggle sidebar", keys: "Ctrl+B b", keywords: "spaces hide show", run: b("b") },
-      { label: "Toggle chromeless", keys: "Ctrl+B F", keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
-      { label: "Send Ctrl+B to the page", keys: "Ctrl+B Ctrl+B", run: b("ctrl+b", PALETTE_CTRL_B) },
-      { label: "Detach", keys: "Ctrl+B d", keywords: "attach background", run: b("d") },
-      { label: "Update termium", keys: "Ctrl+B U", keywords: "upgrade restart", run: b("shift+u") },
-      { label: "Keyboard shortcuts", keys: "Ctrl+B ?", keywords: "help keys", run: b("?") },
-      { label: "Quit", keys: "Ctrl+Q", keywords: "Ctrl+B q exit", run: g("ctrl+q") },
+      { label: "Focus pane left", keys: `${L} h`, run: b("h") },
+      { label: "Focus pane down", keys: `${L} j`, run: b("j") },
+      { label: "Focus pane up", keys: `${L} k`, run: b("k") },
+      { label: "Focus pane right", keys: `${L} l`, run: b("l") },
+      { label: "Zoom pane", keys: `${L} z`, keywords: "maximize fullscreen", run: b("z") },
+      { label: "Resize panes", keys: `${L} r`, run: b("r") },
+      { label: "Switch space", keys: `${L} w`, keywords: "spaces workspace", run: b("w") },
+      { label: "New space", keys: `${L} N`, keywords: "workspace", run: b("shift+n") },
+      { label: "Rename space", keys: `${L} W`, keywords: "workspace", run: b("shift+w") },
+      { label: "Close space", keys: `${L} D`, keywords: "workspace", run: b("shift+d") },
+      { label: "Toggle sidebar", keys: `${L} b`, keywords: "spaces hide show", run: b("b") },
+      { label: "Toggle chromeless", keys: `${L} F`, keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
+      { label: `Send ${L} to the page`, keys: `${L} ${L}`, run: b(this.leader, leaderKey(this.leader)) },
+      { label: "Detach", keys: `${L} d`, keywords: "attach background", run: b("d") },
+      { label: "Update termium", keys: `${L} U`, keywords: "upgrade restart", run: b("shift+u") },
+      { label: "Keyboard shortcuts", keys: `${L} ?`, keywords: "help keys", run: b("?") },
+      { label: "Quit", keys: "Ctrl+Q", keywords: `${L} q exit`, run: g("ctrl+q") },
     ];
   }
 
@@ -3834,7 +3887,7 @@ export class App {
           void this.requestRestart();
         } else if (combo === "l") {
           this.closeUpdate(true);
-          this.showToast(`This session runs termium ${this.opts.version} until it restarts (Ctrl+B U restarts it)`, 5000);
+          this.showToast(`This session runs termium ${this.opts.version} until it restarts (${this.leaderLabel()} U restarts it)`, 5000);
         } else pass();
         return;
       case "failed":
@@ -3894,18 +3947,20 @@ export class App {
     if (!box || !this.updatesShown || !quiet || this.prompt) return { text: "", style: "" };
     const nv = displayVersion(box.tag);
     const cur = this.opts.version;
+    const L = this.leaderLabel();
+    const S = this.leaderLabel(true);
     const [style, options] =
       box.state === "offer" ? [fg(C.green) + BOLD, [
-        `↑ termium ${nv} is available (you have ${cur}) · Ctrl+B U`,
-        `↑ termium ${nv} is available · Ctrl+B U`,
-        `↑ ${nv} · ^B U`,
+        `↑ termium ${nv} is available (you have ${cur}) · ${L} U`,
+        `↑ termium ${nv} is available · ${L} U`,
+        `↑ ${nv} · ${S} U`,
       ]] :
       box.state === "working" ? [fg(C.yellow), [`updating to termium ${nv}: ${stepLabel(box.step ?? "downloading")}`, `updating…`]] :
-      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · Ctrl+B U`, `✗ update failed · ^B U`, `✗ ^B U`]] :
+      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · ${L} U`, `✗ update failed · ${S} U`, `✗ ${S} U`]] :
       [fg(C.yellow) + BOLD, [
-        `↻ termium ${nv} is installed; this session runs ${cur} · Ctrl+B U restarts`,
-        `↻ termium ${nv} installed · Ctrl+B U restarts`,
-        `↻ ${nv} · ^B U`,
+        `↻ termium ${nv} is installed; this session runs ${cur} · ${L} U restarts`,
+        `↻ termium ${nv} installed · ${L} U restarts`,
+        `↻ ${nv} · ${S} U`,
       ]];
     const text = (options as string[]).map((t) => ` ${t} `).find((t) => width(t) <= room) ?? "";
     return { text, style: style as string };
@@ -3997,7 +4052,7 @@ export class App {
         blank();
         choice("r", "restart now: reopens your spaces, tabs and splits");
         add([txt, "       (pages reload; text typed into them is lost)"]);
-        choice("l", "later: Ctrl+B U restarts it any time");
+        choice("l", `later: ${this.leaderLabel()} U restarts it any time`);
         footer = "r restart · l later · Esc close";
         break;
       case "failed":
@@ -4058,13 +4113,13 @@ export class App {
     return s + RESET;
   }
 
-  /** A loading / loaded toast (or a hint): never in place of another toast still showing (then false). */
-  private navToast(text: string, ms: number): boolean {
+  /** A loading / loaded toast (or a hint): never in place of another toast still showing. */
+  private navToast(text: string, ms: number, hint = false): void {
     const t = this.toast;
-    if (t && !t.nav && t.until > Date.now()) return false;
+    if (t && !t.nav && t.until > Date.now()) return;
     this.showToast(text, ms);
     this.toast!.nav = true;
-    return true;
+    if (hint && this.attached) this.toast!.hint = Date.now();
   }
 
   /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */
@@ -4080,6 +4135,7 @@ export class App {
   }
 
   showToast(text: string, ms = 3000): void {
+    this.noteHint();
     this.toast = { text, until: Date.now() + ms };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.queueChrome(), ms + 20);
@@ -4177,7 +4233,7 @@ export class App {
     }
     if (this.mode === "resize") return this.resizeKey(combo);
     if (this.mode === "spaces") return this.spacesKey(combo);
-    if (combo === "ctrl+b") {
+    if (combo === this.leader) {
       this.mode = "prefix";
       this.queueChrome();
       return;
@@ -4268,14 +4324,16 @@ export class App {
     const page = this.focused;
     const space = this.space;
     if (/^[1-9]$/.test(combo)) return this.selectTab(Number(combo) - 1);
+    if (combo === this.leader) {
+      // The leader twice: the page gets it.
+      if (page) {
+        this.sendKey(page, ev);
+        this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
+        this.sendKey(page, { ...ev, event: "release" });
+      }
+      return;
+    }
     switch (combo) {
-      case "ctrl+b":
-        if (page) {
-          this.sendKey(page, ev);
-          this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
-          this.sendKey(page, { ...ev, event: "release" });
-        }
-        return;
       case "c": return this.newTab();
       case "n": return this.selectTab((space?.active ?? 0) + 1, true);
       case "p": return this.selectTab((space?.active ?? 0) - 1, true);
@@ -4309,7 +4367,7 @@ export class App {
         return;
       case "b":
         this.sidebar = !this.sidebar;
-        if (this.chromeless) return this.showToast(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (Ctrl+B F)`);
+        if (this.chromeless) return this.showToast(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
       case "f":
         if (page) this.openFind(page);
@@ -4483,7 +4541,8 @@ export class App {
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
-    if (this.chromeless && !this.hinted) this.hinted = this.navToast(CHROMELESS_HINT, 4000);
+    this.noteHint();
+    if (this.chromeless && this.hintedFor !== this.leader) this.navToast(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 
@@ -5242,6 +5301,7 @@ export class App {
     }
     if (row === 1 && this.strip && this.stripIsToast()) {
       // It may have come up just under the pointer: a click only puts it away.
+      this.noteHint();
       this.toast = null;
       this.queueChrome();
       return true;
@@ -5363,7 +5423,7 @@ export class App {
 
   /** The split items of a menu for `page` (each previews its divider while highlighted). */
   private splitItems(page: Page, live: (run: () => void) => () => void): MenuEntry[] {
-    const keys: Partial<Record<Side, string>> = { right: "^B v", down: "^B -" };
+    const keys: Partial<Record<Side, string>> = { right: this.leaderKeys("v"), down: this.leaderKeys("-") };
     return SIDES.map(([side, arrow]) => {
       const item: MenuItem = {
         label: `${arrow} Split ${side}`,
@@ -5553,7 +5613,7 @@ export class App {
     this.queueChrome();
   }
 
-  /** What Ctrl+B then `combo` does, from a button or menu. */
+  /** What the leader then `combo` does, from a button or menu. */
   private chromeAction(combo: string): void {
     if (this.mode !== "normal") this.setMode("normal");
     this.prefixAction(combo, PALETTE_KEY);
@@ -5579,7 +5639,7 @@ export class App {
         if (!a) continue;
         left.delete(label);
         const blank = label === "Copy page address" && !!page?.url.includes(MARKER);
-        entries.push({ label, key: a.keys.replaceAll("Ctrl+B", "^B"), disabled: disabled || blank, run: () => this.runAction(a.run) });
+        entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
       }
     };
     group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
@@ -5599,7 +5659,7 @@ export class App {
     entries.push("-");
     group(false, "Switch space", "New space", "Rename space", "Close space", "Toggle sidebar", "Toggle chromeless");
     entries.push("-");
-    group(!page, "Send Ctrl+B to the page");
+    group(!page, `Send ${this.leaderLabel()} to the page`);
     group(false, ...left.keys()); // (the rest, any added later included)
     this.openMenu(entries, { col: rightCol, row: this.barRow() + 1 }, { align: "right", title: "termium" });
   }
@@ -5620,13 +5680,13 @@ export class App {
       { label: "Duplicate", run: live(() => this.newTab(url)) },
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
       "-",
-      { label: "Split right", key: "^B v", run: live(() => this.chromeAction("v")) },
-      { label: "Split down", key: "^B -", run: live(() => this.chromeAction("-")) },
+      { label: "Split right", key: this.leaderKeys("v"), run: live(() => this.chromeAction("v")) },
+      { label: "Split down", key: this.leaderKeys("-"), run: live(() => this.chromeAction("-")) },
       "-",
       ...this.spaces.filter((s) => s !== space).map((s): MenuEntry => ({ label: `Move to ${s.name}`, run: live(() => this.moveTab(tab, s)) })),
       { label: "Move to a new space", disabled: space.tabs.length < 2, run: live(() => this.moveTab(tab, null)) },
       "-",
-      { label: "Close tab", key: "^B X", run: live(() => this.closeTab(tab)) },
+      { label: "Close tab", key: this.leaderKeys("X"), run: live(() => this.closeTab(tab)) },
       {
         label: "Close other tabs",
         disabled: space.tabs.length < 2,
@@ -5641,10 +5701,10 @@ export class App {
     this.switchSpace(i);
     this.openMenu([
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
-      { label: "Rename space", key: "^B W", run: () => this.chromeAction("shift+w") },
-      { label: "Close space", key: "^B D", run: () => this.chromeAction("shift+d") },
+      { label: "Rename space", key: this.leaderKeys("W"), run: () => this.chromeAction("shift+w") },
+      { label: "Close space", key: this.leaderKeys("D"), run: () => this.chromeAction("shift+d") },
       "-",
-      { label: "New space", key: "^B N", run: () => this.chromeAction("shift+n") },
+      { label: "New space", key: this.leaderKeys("N"), run: () => this.chromeAction("shift+n") },
     ], { col, row: row + 1 }, { title: this.spaces[i]?.name });
   }
 
@@ -5661,7 +5721,7 @@ export class App {
     this.openMenu([
       ...this.splitItems(page, live),
       { label: "Equalize panes", disabled: !tab || leaves(tab.root).length < 2, run: () => this.equalizeTab() },
-      { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: "^B z", run: live(() => this.chromeAction("z")) },
+      { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: this.leaderKeys("z"), run: live(() => this.chromeAction("z")) },
       "-",
       { label: "Close pane", key: "Ctrl+W", run: live(() => this.closePage(page)) },
     ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30), under: row });
@@ -5730,7 +5790,7 @@ export class App {
       ...(info.selection ? [{ label: "Copy", key: "Ctrl+C", run: live(() => void this.copySelection(page)) }] : []),
       { label: "Copy page address", disabled: page.url.includes(MARKER), run: live(() => this.copyText(page.url, "address")) },
       // Chromeless there's no ≡: the way back to it.
-      ...(this.chromeless ? ["-" as const, { label: "Show the bars", key: "^B F", run: () => void this.setChromeless(false) }] : []),
+      ...(this.chromeless ? ["-" as const, { label: "Show the bars", key: this.leaderKeys("F"), run: () => void this.setChromeless(false) }] : []),
     ], { col, row });
   }
 
