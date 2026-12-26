@@ -439,8 +439,13 @@ spaces, the back, forward and reload buttons, the address, pane titles and
 the answers of dialogs and the find bar, and drag the divider between panes. The `≡` button at
 the end of the address line lists every action with its keys; right-click a
 tab, a space, a pane title or the page for a menu (a page with its own menu
-shows that instead). Drag tabs and spaces to reorder them; the wheel scrolls
-the tab bar.
+shows that instead). Right-click ← or → for the earlier or later pages of
+the focused pane, and click one to jump straight there. Drag tabs and spaces
+to reorder them; the wheel scrolls the tab bar.
+
+Point at `⊞` in a pane title for arrows that split the pane on that side (a
+click on `⊞` lists the same as a menu). Point at a divider for a `=` button
+that makes its panes equal; double-click a divider to put it back half way.
 
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the
