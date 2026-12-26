@@ -382,8 +382,8 @@ export class App {
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
-  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). */
-  private toast: { text: string; until: number; nav?: boolean } | null = null;
+  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. */
+  private toast: { text: string; until: number; nav?: boolean; tab?: Page } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -986,7 +986,7 @@ export class App {
       } else {
         space.active = index;
         this.activeSpace = Math.max(0, this.spaces.indexOf(space));
-        if (this.ready && space.tabs.length > 1 && !placement.editUrl) this.sayTab();
+        if (this.ready && space.tabs.length > 1) this.sayTab();
       }
     } else {
       const tab = placement.tab;
@@ -1680,25 +1680,24 @@ export class App {
       // (The bars showed any update news so far.)
       if (redraw) this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
-      if (next) this.navToast(CHROMELESS_HINT, 2500);
-      if (next) this.hinted = true;
+      if (next) this.hinted = this.navToast(CHROMELESS_HINT, 2500) || this.hinted;
       else if (this.toast?.text === CHROMELESS_HINT) this.toast = null;
       if (redraw) this.relayoutAndRedraw();
     }
     return this.chromeless;
   }
 
-  /** The hint was shown since this session started (termium --chromeless: with the first page's title). */
+  /** The hint was shown since this session started (termium --chromeless: with the first page's title, or its first address box). */
   private hinted = false;
 
-  /** Chromeless: a page finished loading. */
+  /** Chromeless: a page finished loading (a blank one has nothing to say). */
   private sayTitle(page: Page): void {
+    if (!displayUrl(page)) return;
+    if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
     const title = pageTitle(page);
-    if (this.hinted) return this.navToast(title, 1500);
-    // (Not a blank page's, which the first address may replace at once.)
-    this.hinted = !!displayUrl(page);
+    if (this.hinted) return void this.navToast(title, 1500);
     const hint = " · Ctrl+B F shows the bars";
-    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
+    this.hinted = this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
   }
 
   /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
@@ -3432,12 +3431,13 @@ export class App {
     return s + RESET;
   }
 
-  /** A loading / loaded toast (or a hint): never in place of another toast still showing. */
-  private navToast(text: string, ms: number): void {
+  /** A loading / loaded toast (or a hint): never in place of another toast still showing (then false). */
+  private navToast(text: string, ms: number): boolean {
     const t = this.toast;
-    if (t && !t.nav && t.until > Date.now()) return;
+    if (t && !t.nav && t.until > Date.now()) return false;
     this.showToast(text, ms);
     this.toast!.nav = true;
+    return true;
   }
 
   /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */
@@ -3446,7 +3446,10 @@ export class App {
     const tab = this.tab;
     if (!this.chromeless || !space || !tab) return;
     const where = this.spaces.length > 1 ? `${space.name}: ` : "";
-    this.showToast(`${where}Tab ${space.active + 1} of ${space.tabs.length}: ${pageTitle(tab.focused)}`, 1500);
+    // (A tab just opened has no title yet: see sayTitle.)
+    const title = displayUrl(tab.focused) ? `: ${pageTitle(tab.focused)}` : "";
+    this.showToast(`${where}Tab ${space.active + 1} of ${space.tabs.length}${title}`, 1500);
+    this.toast!.tab = tab.focused;
   }
 
   showToast(text: string, ms = 3000): void {
@@ -3837,6 +3840,7 @@ export class App {
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
+    if (this.chromeless && !this.hinted) this.hinted = this.navToast(CHROMELESS_HINT, 4000);
     this.queueChrome();
   }
 
@@ -3885,11 +3889,15 @@ export class App {
     if (!inside) {
       // A click on the address keeps the draft (as it always did).
       const n = this.navHits;
-      if (row === this.barRow() && n && col >= n.url[0] && col < n.url[1]) return;
+      if (row === this.barRow() && n && col >= n.url[0] && col < n.url[1]) {
+        if (this.mode !== "normal") this.setMode("normal");
+        return;
+      }
       // Anywhere else closes it; a click on the bars (a tab, a space, a button) also does what it says there.
       this.prompt = null;
       this.queueChrome();
-      if (!inRect(this.paneArea(), col, row)) this.chromeClick(ev, col, row);
+      const onStrip = this.strip && row === 1 && hits.box.row > 1;
+      if (onStrip || !inRect(this.paneArea(), col, row)) this.chromeClick(ev, col, row);
       else if (this.mode !== "normal") this.setMode("normal");
       return;
     }
@@ -4277,16 +4285,20 @@ export class App {
         this.prompt = null;
         this.queueChrome();
       }
+      // (Leaving spaces mode can take the sidebar away and move the page: this click was aimed at it where it was.)
+      const moves = this.mode === "spaces" && (!this.sidebar || this.chromeless);
       if (this.mode !== "normal") this.setMode("normal");
       this.focusPage(g.item);
+      if (moves) return;
     }
     this.pageMouse(g.item, ev, px, py);
   }
 
-  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key. */
+  /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key, and the address line's any mode that takes keys. */
   private chromeClick(ev: MouseEvent, col: number, row: number): boolean {
     const taken = this.barClick(ev, col, row);
-    if (taken && this.mode === "prefix") this.setMode("normal");
+    const onLine = row === this.barRow() && col >= this.mainCol() && (this.mode === "resize" || this.mode === "spaces");
+    if (taken && (this.mode === "prefix" || onLine)) this.setMode("normal");
     return taken;
   }
 
