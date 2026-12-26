@@ -10,18 +10,24 @@ import type { InputEvent, KeyEvent, MouseEvent, Mods } from "./input";
 import {
   computeLayout,
   enclosingSplit,
+  equalize,
   inRect,
   leaf,
   leaves,
   neighbor,
   removeLeaf,
   replaceLeaf,
+  rowOf,
+  sideDir,
   splitLeaf,
+  splitPreview,
   type Dir,
   type Node,
   type PaneGeom,
   type Rect,
   type SepGeom,
+  type Side,
+  type Split,
 } from "./layout";
 import {
   PLACEHOLDER_IDS,
@@ -43,7 +49,7 @@ import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
-import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuStyle } from "./menu";
+import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
@@ -184,7 +190,7 @@ interface Space {
 
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
-  | { kind: "split"; tab: Tab; next: Page; dir: Dir; editUrl: boolean; url?: string }
+  | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string }
   | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
@@ -267,6 +273,14 @@ const fg = (hex: string) => `\x1b[38;2;${rgb(hex)}m`;
 const bg = (hex: string) => `\x1b[48;2;${rgb(hex)}m`;
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
+/** The split arrows in a pane header, in order. */
+const SIDES: [Side, string][] = [["left", "←"], ["up", "↑"], ["down", "↓"], ["right", "→"]];
+/** Their width: " ← ↑ ↓ → ". */
+const PAD_W = 1 + SIDES.length * 2;
+/** Two presses this close together are a double-click (as on pages). */
+const DOUBLE_CLICK_MS = 450;
+type SepPress = { split: Split<any> | null; time: number; col: number; row: number; undo?: Map<Split<any>, number> };
+const NO_SEP_PRESS: SepPress = { split: null, time: 0, col: 0, row: 0 };
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
 
 /** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
@@ -477,7 +491,36 @@ export class App {
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  /**
+   * A divider being dragged: where it was pressed, whether the pointer left
+   * that cell, whether that was its `=`, and whether it's a double-click's second press.
+   */
+  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean; undo?: SepPress["undo"] } | null = null;
+  /** Where the `=` of the divider pointed at is, from the last draw. */
+  private equalHit: Rect | null = null;
+  /** Where the last press was. */
+  private clickedAt = { col: 0, row: 0 };
+  /** The last split arrow clicked: a double-click's second press there does nothing (the panes moved under it). */
+  private arrowPress: { col: number; row: number; time: number } | null = null;
+  /**
+   * The last click (press and release in one cell) on a divider: a second one there soon after resets it to
+   * 50/50. `undo`: the sizes before that click, on `=`, made the row equal (only the divider is reset).
+   */
+  private sepPress: SepPress = NO_SEP_PRESS;
+  /** The divider under the pointer: it shows a grip and an equalize button. */
+  private sepHover: Split<Page> | null = null;
+  /** The pane whose header shows the four split arrows (the pointer went to its ⊞), and the arrow pointed at. */
+  private splitPad: { page: Page; side: Side | null } | null = null;
+  /** Where the panes and dividers were at the last relayout. */
+  private layoutKey = "";
+  /** Each header's title area (left of its buttons), from the last draw: where a divider's grip can go. */
+  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string }>();
+  /** Where the ⊞ buttons and split arrows are, from the last draw. */
+  private padHits: { page: Page; side: Side | null; row: number; col: number; cols: number }[] = [];
+  /** The split being pointed at (an arrow or a menu item): its new divider is drawn over the pane. */
+  private preview: { page: Page; side: Side; menu: boolean } | null = null;
+  /** Menu items that split a pane, for the preview while one is highlighted. */
+  private menuSplits = new WeakMap<MenuItem, { page: Page; side: Side }>();
   /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
   private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
@@ -1107,7 +1150,7 @@ export class App {
     } else {
       const tab = placement.tab;
       if (this.locateTab(tab)) {
-        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir);
+        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir, placement.before);
         tab.focused = page;
         tab.zoomed = false;
       } else {
@@ -1729,6 +1772,10 @@ export class App {
     this.menu = null;
     this.reorder = null;
     this.tabHover = -1;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
+    this.sepPress = NO_SEP_PRESS;
     for (const { page, ev } of this.pageKeysDown.values()) {
       if (this.pages.has(page.sessionId)) this.sendKey(page, { ...ev, event: "release" });
     }
@@ -1904,6 +1951,25 @@ export class App {
       }
       this.seps = tab.zoomed ? [] : seps;
     }
+    // Panes or dividers moved: what the pointer was on (an arrow, a divider) may be elsewhere now; it shows again on the next move.
+    const key = [...[...this.geom.values()].map((g) => g.rect), ...this.seps.map((x) => x.rect)]
+      .map((r) => `${r.col},${r.row},${r.cols},${r.rows}`).join(";");
+    if (key !== this.layoutKey) {
+      this.layoutKey = key;
+      const shown = !!this.preview && !this.preview.menu;
+      if (this.splitPad || this.sepHover) this.queueChrome();
+      this.splitPad = null;
+      this.sepHover = null;
+      if (shown) {
+        this.preview = null;
+        setTimeout(() => this.fullRedraw(), 0);
+      }
+    }
+    // (Another tab may be laid out just the same: its panes and dividers aren't the ones pointed at.)
+    if (this.preview && !this.geom.has(this.preview.page)) this.preview = null;
+    if (this.splitPad && !this.geom.has(this.splitPad.page)) this.splitPad = null;
+    if (this.sepHover && !this.seps.some((x) => x.split === this.sepHover)) this.sepHover = null;
+    if (this.drag && !this.seps.some((x) => x.split === this.drag!.sep.split)) this.drag = null;
     // The page a button is held on isn't shown any more, so it wouldn't get the release either.
     if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
@@ -2382,9 +2448,10 @@ export class App {
       out(this.sync(this.takeStale() + this.cursorSeq()));
       return false;
     }
-    // An open menu over the pane: the picture goes around it (it would hide the menu's text).
+    // An open menu or a split preview over the pane: the picture goes around it (it would hide the text).
     const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
-    const pieces = this.menu ? around(whole, this.menu.rect) : [whole];
+    let pieces = [whole];
+    for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
     const size = pieces.length === 1 && pieces[0] === whole ? null : pngSize(page.lastFrame);
     const draw = size
       ? drawImagePieces(page.lastFrame, id, replaces, pieces.map((p) => {
@@ -2415,7 +2482,7 @@ export class App {
       if (r.row !== 1 || page === this.panelPage) continue;
       const skip = this.strip ? 1 : 0;
       const id = page.imageIds[0];
-      if (this.menu || !page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
+      if (this.holes().length || !page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
         this.paint(page);
       } else if (!this.placeholders) {
         const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
@@ -2496,8 +2563,8 @@ export class App {
       if (moved) s += placeholderCells(this.phHigh, this.phColour(indexes[i]!), this.phRgb, t.row, t.col, cols, rows, skip);
     });
     this.phTiles.set(page, tiles.map((t, i) => ({ row: t.row, col: t.col, cols: t.cols, rows: t.rows, index: indexes[i]! })));
-    // Cells written just now over an open menu: the menu goes back on top.
-    if (moved && this.menu) s += this.drawMenu();
+    // Cells written just now over an open menu or a preview: they go back on top.
+    if (moved) s += this.drawOverlays();
     out(this.sync(s + this.cursorSeq()), done);
     page.imageIds = ids;
     page.placed = { ...r };
@@ -2568,6 +2635,7 @@ export class App {
     this.syncFind();
     let s = "\x1b[?25l";
     this.clicks.clear();
+    this.padHits = [];
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
     if (mainCol > 1) s += this.drawSidebar();
@@ -2593,6 +2661,7 @@ export class App {
     // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
     const stripLine = () => {
       this.clicks.clearRow(1);
+      this.padHits = this.padHits.filter((h) => h.row !== 1);
       return this.stripIsToast() ? this.toastLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     };
     if (strip) s += stripLine();
@@ -2622,7 +2691,7 @@ export class App {
     s += this.drawPaneChrome();
     s += this.dialogPanel();
     if (strip) s += stripLine();
-    if (this.menu) s += this.drawMenu();
+    s += this.drawOverlays();
     out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
   }
 
@@ -2938,6 +3007,8 @@ export class App {
 
   private drawPaneChrome(): string {
     let s = "";
+    this.headerFree.clear();
+    this.equalHit = null;
     const tab = this.tab;
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
@@ -2953,16 +3024,82 @@ export class App {
         s += at(row, col) + style + clip(text, cols, ink, on, true) + RESET;
         continue;
       }
-      // A close button at the right end (right-click the header for more).
-      s += at(row, col) + style + clip(text, cols - 3, ink, on, true) + " × " + RESET;
+      // A close button at the right end (right-click the header for more),
+      // and ⊞ beside it: pointed at, it shows four arrows, one per side to split on.
+      const splitBtn = cols >= 14;
+      const pad = splitBtn && this.splitPad?.page === page && cols >= 7 + PAD_W;
+      const textW = cols - 3 - (splitBtn ? 3 : 0) - (pad ? PAD_W : 0);
+      // (The accent reads on a plain title; on the focused one's color, not in every theme.)
+      const mark = focused ? C.text : C.accent;
+      this.headerFree.set(page, { row, col, cols: textW, on, mark });
+      s += at(row, col) + style + clip(text, textW, ink, on, true);
+      if (pad) {
+        const start = col + textW;
+        s += " ";
+        SIDES.forEach(([side, arrow], i) => {
+          const lit = this.splitPad?.side === side;
+          s += (lit ? bg(C.accent) + fg(C.onAccent) : style + fg(mark)) + arrow + style + " ";
+          this.padHits.push({ page, side, row, col: start + i * 2, cols: 2 });
+          this.clicks.add(row, start + i * 2, 2, (b) => (b === 0 ? this.splitSide(page, side) : this.headerButton(start + i * 2, row, b)));
+        });
+      }
+      if (splitBtn) {
+        s += style + " ⊞ ";
+        this.padHits.push({ page, side: null, row, col: col + cols - 6, cols: 3 });
+        this.clicks.add(row, col + cols - 6, 3, (b) => (b === 0 ? this.splitMenu(page, col + cols - 4, row) : this.headerButton(col + cols - 6, row, b)));
+      }
+      s += style + " × " + RESET;
       this.clicks.add(row, col + cols - 3, 3, (b) => (b === 2 ? this.paneMenu(page, col + cols - 3, row) : this.closePage(page)));
     }
     for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
     for (const sep of this.seps) {
-      if (sep.split.dir !== "h") continue;
-      for (let r = 0; r < sep.rect.rows; r++) {
-        s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.line) + "│";
+      const hover = sep.split === this.sepHover;
+      const { row, col, cols, rows } = sep.rect;
+      if (sep.split.dir === "h") {
+        // A thick line while pointed at, with an equalize button half way down.
+        const mid = row + Math.floor(rows / 2);
+        for (let r = 0; r < rows; r++) {
+          const button = hover && rows >= 3 && row + r === mid;
+          s += at(row + r, col) + (button ? bg(C.accent) + fg(C.onAccent) + BOLD + "=" + RESET : hover ? bg(C.backdrop) + fg(C.accent) + "┃" : bg(C.backdrop) + fg(C.line) + "│");
+          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+        }
+      } else if (hover) {
+        // Stacked panes: the lower pane's header is the divider; a grip in the
+        // middle of its title (clear of the header's buttons and arrows).
+        const mid = col + Math.floor(cols / 2);
+        const frees = [...this.headerFree.values()].filter((f) => f.row === row && f.col >= col && f.col < col + cols);
+        const free = frees.find((f) => mid >= f.col && mid < f.col + f.cols) ?? frees[0];
+        if (!free) continue;
+        const grip = free.cols >= 13 ? "━━━" : "";
+        if (free.cols < 5) continue;
+        const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
+        s += at(row, c) + fg(free.mark) + bg(free.on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + RESET + fg(free.mark) + bg(free.on) + grip;
+        this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
+    }
+    return s + RESET;
+  }
+
+  /** The new divider of the split being pointed at, drawn over the pane (the picture goes around it). */
+  private previewRect(): Rect | null {
+    const p = this.preview;
+    // (A zoomed pane isn't where the split will put it: the split unzooms the tab.
+    // A menu's preview goes with the menu, however it went away.)
+    if (!p || this.tab?.zoomed || (p.menu && !this.menu) || p.page === this.panelPage) return null;
+    const g = this.geom.get(p.page);
+    return g ? splitPreview(g.rect, g.content, sideDir(p.side).dir) : null;
+  }
+
+  private drawPreview(): string {
+    const r = this.previewRect();
+    if (!r || !this.preview) return "";
+    const style = bg(C.background) + fg(C.accent) + BOLD;
+    let s = "";
+    if (sideDir(this.preview.side).dir === "h") {
+      // (Not over the chromeless address line.)
+      for (let i = this.strip && r.row === 1 ? 1 : 0; i < r.rows; i++) s += at(r.row + i, r.col) + style + "┊";
+    } else {
+      s += at(r.row, r.col) + style + "┄".repeat(r.cols);
     }
     return s + RESET;
   }
@@ -3027,6 +3164,15 @@ export class App {
       s += at(bar.row + r, bar.col) + (c ? bg(colour[c.bg]) + fg(colour[c.fg]) + c.ch : bg(C.backdrop) + " ");
     }
     return s + RESET;
+  }
+
+  /** Cells the pages' pictures leave uncovered: an open menu, a split preview. */
+  private holes(): Rect[] {
+    const holes: Rect[] = [];
+    if (this.menu) holes.push(this.menu.rect);
+    const p = this.previewRect();
+    if (p) holes.push(p);
+    return holes;
   }
 
   /** The page whose pane shows a long dialog message in full (its picture is hidden meanwhile). */
@@ -3326,6 +3472,9 @@ export class App {
       { label: "Previous tab", keys: "Ctrl+B p", run: b("p") },
       { label: "Split right", keys: "Ctrl+B v", keywords: "pane vertical", run: b("v") },
       { label: "Split down", keys: "Ctrl+B -", keywords: "pane horizontal", run: b("-") },
+      { label: "Split left", keys: "", keywords: "pane vertical", run: () => this.focused && this.splitSide(this.focused, "left") },
+      { label: "Split up", keys: "", keywords: "pane horizontal", run: () => this.focused && this.splitSide(this.focused, "up") },
+      { label: "Equalize panes", keys: "", keywords: "even same size reset", run: () => this.equalizeTab() },
       { label: "Focus pane left", keys: "Ctrl+B h", run: b("h") },
       { label: "Focus pane down", keys: "Ctrl+B j", run: b("j") },
       { label: "Focus pane up", keys: "Ctrl+B k", run: b("k") },
@@ -4706,6 +4855,7 @@ export class App {
     const py = this.pixelMouse ? ev.y - 1 : (ev.y - 0.5) * this.cellH;
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
+    if (ev.action === "press") this.clickedAt = { col, row };
 
     // A thumb drag ends when the button is let go, wherever (a move without
     // it held means the release went elsewhere).
@@ -4741,6 +4891,18 @@ export class App {
       return;
     }
 
+    // The same for a split arrow: the new pane's popup is up by then. (Presses
+    // wait while the pane opens: more than a double-click's time may have passed.)
+    const arrow = this.arrowPress;
+    if (arrow && ev.action !== "release") {
+      const same = arrow.col === col && arrow.row === row;
+      if (ev.action === "press" || !same) this.arrowPress = null;
+      if (ev.action === "press" && ev.button === 0 && same && Date.now() - arrow.time < 2000) {
+        this.paletteHeld.add(ev.button);
+        return;
+      }
+    }
+
     if (this.mode === "help") {
       if (ev.action === "press") {
         this.mode = "normal";
@@ -4766,10 +4928,37 @@ export class App {
     }
 
     if (this.drag) {
-      if (ev.action === "move") return this.dragTo(col, row);
-      if (ev.action === "release") {
+      const d = this.drag;
+      if (ev.action === "move" && ev.button === 3) {
+        // No button down: the release went elsewhere (outside the window or tmux pane).
         this.drag = null;
         this.relayoutAndRedraw();
+        return this.chromeHover(col, row);
+      }
+      if (ev.action === "move") {
+        if (col !== d.at.col || row !== d.at.row) d.travelled = true;
+        if (d.travelled) this.dragTo(col, row);
+        return;
+      }
+      // Another button pressed meanwhile: not a click any more.
+      if (ev.action === "press") d.travelled = true;
+      if (ev.action === "release") {
+        this.drag = null;
+        // A left click that stayed in its cell (released there too).
+        const still = !d.travelled && ev.button === 0 && col === d.at.col && row === d.at.row;
+        const quick = still && Date.now() - d.at.time < DOUBLE_CLICK_MS;
+        if (quick && d.double) {
+          d.undo?.forEach((ratio, split) => (split.ratio = ratio));
+          d.sep.split.ratio = 0.5;
+        } else {
+          const undo = still && d.equal ? new Map(this.seps.map((x) => [x.split, x.split.ratio])) : undefined;
+          if (undo) this.equalizeSplit(d.sep.split);
+          // Only a quick click can be the first half of a double-click.
+          if (quick) this.sepPress = { split: d.sep.split, ...d.at, undo };
+        }
+        this.relayoutAndRedraw();
+        // The pointer may have left the divider while dragging.
+        this.chromeHover(col, row);
       }
       return;
     }
@@ -4800,11 +4989,27 @@ export class App {
         this.tabHover = hover;
         this.queueChrome();
       }
+      if (ev.button === 3) this.chromeHover(col, row); // (not while a button is held)
     }
     if (ev.action === "wheel" && row === 1 && !this.chromeless && col >= this.mainCol()) {
       return this.scrollTabs(ev.wheel === "up" || ev.wheel === "left" ? -1 : 1);
     }
-    if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
+    if (ev.action === "press") {
+      // Any other press in between: the next divider press isn't a double-click.
+      const { split, undo, ...first } = this.sepPress;
+      this.sepPress = NO_SEP_PRESS;
+      const now = Date.now();
+      if (ev.button === 0 && first.col === col && first.row === row && now - first.time < DOUBLE_CLICK_MS) {
+        // A double-click (in the same cell, without moving) resets the divider to half way, on its
+        // release; also when its first click, on `=`, moved the divider away from the pointer.
+        const sep = this.seps.find((s) => s.split === split);
+        if (sep) {
+          this.drag = { sep, moved: false, at: { col, row, time: now }, travelled: false, equal: false, double: true, undo };
+          return;
+        }
+      }
+      if (this.chromeClick(ev, col, row)) return;
+    }
 
     const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
     const g = barPane ?? [...this.geom.values()].find((p) => this.onPage(p, col, row));
@@ -4844,9 +5049,11 @@ export class App {
 
   private barClick(ev: MouseEvent, col: number, row: number): boolean {
     const asked = this.prompt;
+    const pads = this.padHits;
     if (this.clicks.click(col, row, ev.button)) {
       // A button that answered a prompt: a double-click's second click isn't for the address line now there.
       if (asked && row === this.barRow() && this.prompt !== asked) this.rowClick = { time: Date.now(), col, row };
+      if (ev.button === 0 && pads.some((h) => h.side && h.row === row && col >= h.col && col < h.col + h.cols)) this.arrowPress = { col, row, time: Date.now() };
       return true;
     }
     const mainCol = this.mainCol();
@@ -4921,17 +5128,22 @@ export class App {
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false };
+      // (On its `=` too: a click there makes the panes equal, on release; a drag still drags.)
+      const equal = !!this.equalHit && inRect(this.equalHit, col, row);
+      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false };
       return true;
     }
+    return this.headerButton(col, row, ev.button);
+  }
+
+  /** A click on a pane header: middle closes the pane, right opens its menu, left focuses it. */
+  private headerButton(col: number, row: number, button: number): boolean {
     const header = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
-    if (header) {
-      if (ev.button === 1) this.closePage(header.item);
-      else if (ev.button === 2) this.paneMenu(header.item, col, row);
-      else this.focusPage(header.item);
-      return true;
-    }
-    return false;
+    if (!header) return false;
+    if (button === 1) this.closePage(header.item);
+    else if (button === 2) this.paneMenu(header.item, col, row);
+    else this.focusPage(header.item);
+    return true;
   }
 
   private dragTo(col: number, row: number): void {
@@ -4949,6 +5161,93 @@ export class App {
     // Keep dragging the same split after the relayout rebuilt the handles.
     const same = this.seps.find((s) => s.split === split);
     if (same) d.sep = same;
+  }
+
+  /** The pointer over the pane chrome: split arrows on a header's ⊞, a divider's grip. */
+  private chromeHover(col: number, row: number): void {
+    const hit = this.padHits.find((h) => h.row === row && col >= h.col && col < h.col + h.cols);
+    let pad = this.splitPad;
+    if (hit) pad = { page: hit.page, side: hit.side };
+    else if (pad) {
+      // The arrows stay while the pointer is on that header.
+      const header = this.geom.get(pad.page)?.header;
+      pad = header && inRect(header, col, row) ? { page: pad.page, side: null } : null;
+    }
+    const sep = this.seps.find((s) => inRect(s.rect, col, row))?.split ?? null;
+    if (pad?.page === this.splitPad?.page && pad?.side === this.splitPad?.side && sep === this.sepHover) return;
+    this.splitPad = pad;
+    this.sepHover = sep;
+    this.queueChrome();
+    this.updatePreview();
+  }
+
+  /** Shows the divider of the split pointed at (an arrow, or a highlighted menu item); a redraw when it changes. */
+  private updatePreview(): void {
+    const m = this.menu;
+    const pad = this.splitPad;
+    const entry = m ? m.entries[m.active] : undefined;
+    const item = m && entry && entry !== "-" ? this.menuSplits.get(entry) : undefined;
+    const next = item ? { ...item, menu: true } : !m && pad?.side ? { page: pad.page, side: pad.side, menu: false } : null;
+    if (next?.page === this.preview?.page && next?.side === this.preview?.side && next?.menu === this.preview?.menu) return;
+    this.preview = next;
+    this.fullRedraw();
+  }
+
+  /** Splits `page` with a new pane on `side` (it gets focus and the address bar). */
+  private splitSide(page: Page, side: Side): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    if (this.mode !== "normal") this.setMode("normal");
+    this.splitPad = null;
+    this.updatePreview();
+    this.focusPage(page);
+    const { dir, before } = sideDir(side);
+    void this.createPage({ kind: "split", tab, next: page, dir, before, editUrl: true });
+  }
+
+  /** Gives every pane in the row (or column) a divider is in the same size. */
+  private equalizeSplit(split: Split<Page>): void {
+    const row = this.tab && rowOf(this.tab.root, split);
+    const parent = this.seps.find((s) => s.split === row)?.parent;
+    if (row && parent) equalize(row, parent);
+  }
+
+  /** The split items of a menu for `page` (each previews its divider while highlighted). */
+  private splitItems(page: Page, live: (run: () => void) => () => void): MenuEntry[] {
+    const keys: Partial<Record<Side, string>> = { right: "^B v", down: "^B -" };
+    return SIDES.map(([side, arrow]) => {
+      const item: MenuItem = {
+        label: `${arrow} Split ${side}`,
+        key: keys[side],
+        run: live(() => this.splitSide(page, side)),
+      };
+      this.menuSplits.set(item, { page, side });
+      return item;
+    });
+  }
+
+  /** A click on a pane's ⊞: the four splits (and equalize) as a menu, for when there's no pointing at the arrows. */
+  private splitMenu(page: Page, col: number, row: number): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    this.focusPage(page);
+    const live = (run: () => void) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    };
+    this.openMenu([
+      ...this.splitItems(page, live),
+      "-",
+      { label: "Equalize panes", disabled: leaves(tab.root).length < 2, run: () => this.equalizeTab() },
+    ], { col, row: row + 1 }, { title: "Split", under: row });
+    this.rowClick = { time: Date.now(), col: this.clickedAt.col, row: this.clickedAt.row }; // (a double-click opens it, no more)
+  }
+
+  /** Every pane in the tab the same size along its row or column. */
+  private equalizeTab(): void {
+    const tab = this.tab;
+    if (!tab) return;
+    equalize(tab.root, this.paneArea(), true);
+    this.relayoutAndRedraw();
   }
 
   /** Moves the tab or space being dragged to where the pointer is (it may have closed meanwhile). */
@@ -4986,26 +5285,37 @@ export class App {
   // Right-click menus (tabs, spaces, pane headers, pages) and the ≡ menu:
   // every action has a click, and each shows its keys.
 
-  /** Where each page's placeholder images are (tmux): see drawMenu. */
+  /** Where each page's placeholder images are (tmux): see drawOverlays. */
   private phTiles = new Map<Page, (Rect & { index: number })[]>();
 
   /**
-   * The open menu. With placeholders, a placeholder cell carries on from the
-   * one to its left: the cells right of the menu (on its rows) are written
-   * again, each row starting from an explicit column.
+   * Text over the pages' pictures: a split preview, then the open menu.
+   * With placeholders, a placeholder cell carries on from the one to its
+   * left, which the text replaced: the picture cells right of each piece of
+   * text (up to the next piece) are written again, each from an explicit column.
    */
-  private drawMenu(): string {
-    const m = this.menu!;
-    let s = m.draw(menuStyle());
-    if (!this.placeholders) return s;
-    const right = m.rect.col + m.rect.cols;
+  private drawOverlays(): string {
+    let s = this.drawPreview();
+    if (this.menu) s += this.menu.draw(menuStyle());
+    const holes = this.placeholders ? this.holes() : [];
+    if (!holes.length) return s;
     for (const page of this.geom.keys()) {
+      if (page === this.panelPage) continue; // (its pane shows a dialog message, not its picture)
       for (const t of this.phTiles.get(page) ?? []) {
-        if (right <= t.col || right >= t.col + t.cols) continue;
         const colour = this.phColour(t.index);
-        for (let row = Math.max(t.row, m.rect.row); row < Math.min(t.row + t.rows, m.rect.row + m.rect.rows); row++) {
+        const tileEnd = t.col + t.cols;
+        for (let row = t.row; row < t.row + t.rows; row++) {
           if (this.strip && row === 1) continue; // (the chromeless address line is there)
-          s += placeholderSpan(this.phHigh, colour, this.phRgb, row, right, row - t.row, right - t.col, t.col + t.cols - right);
+          const cuts = holes
+            .filter((h) => row >= h.row && row < h.row + h.rows && h.col < tileEnd && h.col + h.cols > t.col)
+            .map((h) => [Math.max(h.col, t.col), Math.min(h.col + h.cols, tileEnd)] as const)
+            .sort((a, b) => a[0] - b[0]);
+          let end = 0;
+          cuts.forEach(([, cutEnd], k) => {
+            end = Math.max(end, cutEnd);
+            const next = k + 1 < cuts.length ? cuts[k + 1]![0] : tileEnd;
+            if (next > end) s += placeholderSpan(this.phHigh, colour, this.phRgb, row, end, row - t.row, end - t.col, next - end);
+          });
         }
       }
     }
@@ -5015,7 +5325,7 @@ export class App {
   private openMenu(
     entries: MenuEntry[],
     point: { col: number; row: number },
-    opts: { title?: string; align?: "left" | "right"; bounds?: Rect } = {},
+    opts: { title?: string; align?: "left" | "right"; under?: number; bounds?: Rect } = {},
   ): void {
     if (!this.attached || this.covered()) return;
     if (this.mode !== "normal") this.setMode("normal");
@@ -5023,6 +5333,9 @@ export class App {
     this.releaseMouse(true);
     this.menu = new Menu(entries, point, opts.bounds ?? { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
     this.menuTab = this.tab;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
     this.menuPrompt = this.prompt;
     // Pages under it are drawn around it from now on.
     this.fullRedraw();
@@ -5031,6 +5344,7 @@ export class App {
   private closeMenu(): void {
     if (!this.menu) return;
     this.menu = null;
+    this.preview = null;
     this.fullRedraw();
   }
 
@@ -5041,10 +5355,12 @@ export class App {
       if (i !== m.active && m.contains(col, row)) {
         m.active = i;
         this.queueChrome();
+        this.updatePreview();
       }
     } else if (ev.action === "wheel") {
       m.scroll(ev.wheel === "up" ? -1 : ev.wheel === "down" ? 1 : 0);
       this.queueChrome();
+      this.updatePreview();
     } else if (ev.action === "press") {
       // A click outside only closes the menu; inside, only the left button chooses.
       if (m.contains(col, row) && ev.button !== 0) return;
@@ -5058,15 +5374,18 @@ export class App {
       else if (page) {
         m.scroll(page * m.visible);
         this.queueChrome();
-      }
-      else if (!m.contains(col, row)) this.closeMenu();
+        this.updatePreview();
+      } else if (!m.contains(col, row)) this.closeMenu();
     }
   }
 
   /** Arrows, Enter and Escape work the menu; any other key closes it and does what it does. */
   private menuKey(ev: KeyEvent, combo: string): void {
     const r = this.menu!.key(combo);
-    if (r === "handled") return this.queueChrome();
+    if (r === "handled") {
+      this.updatePreview();
+      return this.queueChrome();
+    }
     if (r && r !== "close") {
       // Held down, Enter mustn't answer what the item opens ("Quit anyway?").
       if (ev.key === "Enter") {
@@ -5119,8 +5438,12 @@ export class App {
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
     entries.push("-");
-    group(!page, "Split right", "Split down");
-    group(!tab || leaves(tab.root).length < 2, "Focus pane left", "Focus pane down", "Focus pane up", "Focus pane right", "Zoom pane", "Resize panes");
+    // (With arrows, and a preview of the new divider while one is highlighted.)
+    if (page) entries.push(...this.splitItems(page, (run) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    }));
+    for (const [side] of SIDES) left.delete(`Split ${side}`);
+    group(!tab || leaves(tab.root).length < 2, "Equalize panes", "Focus pane left", "Focus pane down", "Focus pane up", "Focus pane right", "Zoom pane", "Resize panes");
     group(!page, "Close pane");
     entries.push("-");
     group(false, "Zoom in", "Zoom out", "Reset zoom");
@@ -5187,12 +5510,12 @@ export class App {
       run();
     };
     this.openMenu([
-      { label: "Split right", key: "^B v", run: live(() => this.chromeAction("v")) },
-      { label: "Split down", key: "^B -", run: live(() => this.chromeAction("-")) },
+      ...this.splitItems(page, live),
+      { label: "Equalize panes", disabled: !tab || leaves(tab.root).length < 2, run: () => this.equalizeTab() },
       { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: "^B z", run: live(() => this.chromeAction("z")) },
       "-",
       { label: "Close pane", key: "Ctrl+W", run: live(() => this.closePage(page)) },
-    ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30) });
+    ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30), under: row });
   }
 
   private menuSeq = 0;

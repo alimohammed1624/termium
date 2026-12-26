@@ -441,6 +441,10 @@ shows that instead). Right-click ← or → for the earlier or later pages of
 the focused pane, and click one to jump straight there. Drag tabs and spaces
 to reorder them; the wheel scrolls the tab bar.
 
+Point at `⊞` in a pane title for arrows that split the pane on that side (a
+click on `⊞` lists the same as a menu). Point at a divider for a `=` button
+that makes its panes equal; double-click a divider to put it back half way.
+
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the
 browser's own scrollbar of the page (scroll boxes inside the page keep
