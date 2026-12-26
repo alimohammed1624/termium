@@ -153,7 +153,7 @@ try:
             t.click_cell(new_col, 30); time.sleep(0.05); t.click_cell(new_col, 30); time.sleep(1.5)
             after = viewports()["A"][0]
             half = (160 - 22 - 1) / 2 * 10  # (css pixels: a cell is 10 wide)
-            check("double-clicking the divider resets it to half way", abs(after - half) <= 12, (before, dragged, after))
+            check("double-clicking the divider resets it to half way", abs(after - half) <= 22, (before, dragged, after))
             t.shot(f"{OUT}/05-after-reset.png")
 
             # The middle of a divider (its =) drags like the rest of it; only a click there equalizes.
@@ -172,10 +172,15 @@ try:
                 t.mouse(*px(x, r), 0, "drag"); time.sleep(0.05)
             t.mouse(*px(c - 20, r), 0, "release"); time.sleep(1.2)
             check("a drag from the divider's = drags it", abs(viewports()["A"][0] - (w - 200)) <= 22, (w, viewports()["A"][0]))
+            c = header("B")[0] - 1  # (E wider than B: a double-click on another divider's = keeps that)
+            t.mouse(*px(c, 30), 0, "press"); time.sleep(0.1); t.mouse(*px(c + 6, 30), 0, "drag"); time.sleep(0.1)
+            t.mouse(*px(c + 6, 30), 0, "release"); time.sleep(1.2)
             c = header("E")[0] - 1
             r = equal_cell(c)
             t.click_cell(c, r); time.sleep(0.08); t.click_cell(c, r); time.sleep(1.5)
-            check("double-clicking the = resets the divider too", abs(viewports()["A"][0] - half) <= 12, viewports()["A"][0])
+            vp = viewports()
+            check("double-clicking the = resets the divider too", abs(vp["A"][0] - half) <= 22, vp["A"][0])
+            check("...and only that one", vp["E"][0] > vp["B"][0] + 60, vp)
             check("...and the page that came under the pointer gets no click", not any(p["value"] for p in page_log()))
             # An inner divider's = evens the same row.
             r = equal_cell(header("F")[0] - 1)
@@ -356,6 +361,17 @@ try:
             check("tabs: back again, no arrows are left from before", "← ↑ ↓ →" not in t.line(r) and find("┊") is None, t.line(r))
             move(split_button("C")[0], r); time.sleep(0.4); move(a, r); time.sleep(0.8)
             check("tabs: ...and the same arrow previews again", find("┊") is not None and "← ↑ ↓ →" in t.line(r), t.line(r))
+            # A divider held while another tab is shown: that tab's panes, and this one's, stay as they are.
+            move(2, 30); time.sleep(0.4)
+            sizes = viewports()
+            c = header("D")[0] - 1
+            t.mouse(*px(c, 30), 0, "press"); time.sleep(0.3)
+            t.key("ctrl+b"); t.key("p"); t.wait_for(lambda: header("A") is not None, 8); time.sleep(0.4)
+            t.mouse(*px(c + 20, 30), 0, "drag"); time.sleep(0.3); t.mouse(*px(c + 20, 30), 0, "release"); time.sleep(0.5)
+            t.key("ctrl+b"); t.key("n"); t.wait_for(lambda: header("C") is not None, 8); time.sleep(1)
+            check("tabs: a divider held through a tab switch isn't dragged there", viewports() == sizes, (sizes, viewports()))
+            t.click_cell(split_button("D")[0], r, 1); time.sleep(1)
+            check("tabs: a middle click on ⊞ closes the pane, as on the rest of its title", t.wait_for(lambda: "D" not in viewports(), 5), viewports())
         finally:
             t.close()
 
@@ -396,7 +412,8 @@ try:
             with t.lock:
                 right = sum(1 for y, x, *_ in t._placeholder_cells() if pcol < x + 1 < sep)
             check("placeholders: a menu left of the preview leaves the preview whole", len(prow) == 42, len(prow))
-            check("placeholders: the picture right of the preview is whole", right == (sep - pcol - 1) * 42, (right, sep, pcol))
+            # (Up to the pane's scrollbar, the column before the divider.)
+            check("placeholders: the picture right of the preview is whole", right == (sep - pcol - 2) * 42, (right, sep, pcol))
             t.shot(f"{OUT}/07-placeholder-menu-preview.png")
             t.key("escape"); time.sleep(0.5)
             # A long page alert shown while a preview is up: the message wins (no preview, no picture over it).

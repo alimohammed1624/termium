@@ -3,7 +3,7 @@
 Helium in a Ghostty-like PTY, driven only by clicks, right-clicks, the wheel
 and drags.
 
-Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, placeholders, update (default: all)
+Usage: python3 tests/mouse.py [outdir [part...]]    parts: main, tabs, narrow, overlap, bars, placeholders, update (default: all)
 """
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-mouse-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "placeholders", "update"]
+PARTS = sys.argv[2:] or ["main", "tabs", "narrow", "overlap", "bars", "placeholders", "update"]
 profile = tempfile.mkdtemp(prefix="termium-mouse-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -311,6 +311,52 @@ try:
             time.sleep(1)
             t.click(220 + 30, 40 + 28, button=2)
             check("a document written with document.write has the page menu", t.wait_text("Open link in new tab", 5))
+        finally:
+            t.close()
+
+    if "bars" in PARTS:
+        # The find bar and the scrollbar beside menus and buttons, in a light theme.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse-bars", "--profile", profile, "--theme", "catppuccin-latte", f"{BASE}/find.html"],
+                 cols=120, rows=40, cwd=ROOT)
+        cell = lambda col, row: t.screen.buffer[row - 1][col - 1]
+        try:
+            t.wait_text("find page", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            t.click_cell(119, 2); time.sleep(0.6)
+            check("≡ lists Find in page", find("Find in page") is not None)
+            at = find("Find in page")
+            check("the menu is in the light theme's colors", cell(at[0], at[1]).bg == "ccd0da" and cell(at[0], at[1]).fg == "4c4f69", (cell(*at).fg, cell(*at).bg))
+            # The scrollbar's column is under the menu: scrolling redraws it, but not over the menu.
+            menu_cells = lambda: [(cell(120, r).data, cell(120, r).bg) for r in range(3, at[1] + 3)]
+            shown = menu_cells()
+            for y in (400, 900, 1500):
+                evaluate(f"scrollTo(0, {y}), 1", "find.html"); time.sleep(0.5)
+            check("a page scrolling under an open menu doesn't draw its scrollbar over it", menu_cells() == shown, menu_cells())
+            evaluate("scrollTo(0, 0), 1", "find.html"); time.sleep(0.4)
+            click_text("Find in page"); time.sleep(0.6)
+            check("the find bar opens, with its buttons", t.wait_text("Find:", 5) and all(x in t.line(2) for x in ("↑", "↓", "×")), t.line(2))
+            t.type("e"); t.wait_for(lambda: "1/" in t.line(2), 5)
+            click_text(" ↓ ", row=2)
+            check("clicking ↓ goes to the next match", t.wait_for(lambda: " 2/" in t.line(2), 5), t.line(2))
+            click_text(" ↑ ", row=2)
+            check("clicking ↑ goes to the previous one", t.wait_for(lambda: " 1/" in t.line(2), 5), t.line(2))
+            # A menu opened over the find bar and put away leaves it as it was.
+            t.click_cell(119, 2); time.sleep(0.6); t.key("escape"); time.sleep(0.5)
+            check("≡ over the find bar, then Escape: the find bar is still there", " 1/" in t.line(2), t.line(2))
+            click_text(" × ", row=2); time.sleep(0.5)
+            check("clicking × closes the find bar", "Find:" not in t.line(2), t.line(2))
+            # The scrollbar takes its own clicks and drags: no page menu on it, and a drag scrolls.
+            t.click_cell(120, 30, 2); time.sleep(1)
+            check("a right-click on the scrollbar opens no page menu", find("Copy page address") is None)
+            t.mouse(1195, 45, 0, "press"); time.sleep(0.2)
+            for y in range(60, 400, 40):
+                t.mouse(1195, y, 0, "drag"); time.sleep(0.04)
+            t.mouse(1195, 400, 0, "release"); time.sleep(0.8)
+            y = evaluate("scrollY", "find.html")
+            check("dragging the scrollbar scrolls the page", y and y[0] > 200, y)
+            t.click(600, 400, button=2)
+            check("...and the page menu still opens after it", t.wait_text("Copy page address", 5))
+            t.key("escape"); time.sleep(0.4)
         finally:
             t.close()
 
