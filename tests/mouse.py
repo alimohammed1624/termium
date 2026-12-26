@@ -54,7 +54,7 @@ def ctl(*args):  # the tabs part's session
 try:
     if "main" in PARTS:
         t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse", "--profile", profile, f"{BASE}/menu.html"],
-                 cols=160, rows=45, cwd=ROOT)
+                 cols=160, rows=47, cwd=ROOT)
         try:
             t.wait_text("menu test", 25); t.wait_idle(0.8, 10); time.sleep(1)
             check("the active tab shows a close button", "×" in t.line(1), t.line(1))

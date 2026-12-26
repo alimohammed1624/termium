@@ -20,6 +20,11 @@ All notable changes to termium are documented here. The format follows
 - Chromeless mode hides the tab bar, address bar and sidebar, so the page
   fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
   on|off|toggle`. The session keeps it across restarts.
+- Tab audio: a tab playing sound shows `♪` on the tab bar and on its space
+  in the sidebar; clicking the tab's `♪`, `Ctrl+B m` or `termium ctl mute`
+  mutes the tab (`🔇`) with the browser's own tab mute, which covers
+  iframes and Web Audio and survives tab switches. `termium ctl tabs`
+  shows `playing sound` or `muted`.
 - Element picker: Ctrl+B g outlines the element under the mouse, and a
   click copies a description of it for an agent (the click never reaches
   the page). `termium ctl picked [--wait]` reads the last or next pick,

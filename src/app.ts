@@ -49,6 +49,7 @@ import {
 import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { Favicons, IconLayer, siteColour } from "./favicon";
+import { TabAudio, type AudioState } from "./audio";
 import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
@@ -160,6 +161,12 @@ export interface Page {
   foreignTries?: number;
   loadingTries?: number;
   foreignPolls?: number;
+  /** Sound is coming out of it (the browser's own measure; see audio.ts). */
+  audible?: boolean;
+  /** Muted (the browser's tab mute: it stays until unmuted). */
+  muted?: boolean;
+  /** Being muted or unmuted: shown, and toggled from, before the browser has answered. */
+  muting?: { muted: boolean };
   /** How far it's scrolled, for its scrollbar (see trackScroll). */
   scroll?: ScrollMetrics;
   /** Document positions (CSS px from the top) marked in its scrollbar. */
@@ -188,6 +195,9 @@ export interface AgentTab {
   pane: number;
   loading: boolean;
   dialog: { type: string; message: string } | null;
+  /** Playing sound (muted or not). */
+  audible: boolean;
+  muted: boolean;
 }
 
 interface Tab {
@@ -270,6 +280,8 @@ export interface AppOptions {
   downloadDir: string;
   /** Where downloads land (under generated names) before being moved to downloadDir. */
   downloadStaging: string;
+  /** Where termium's tab audio extension is written (no audio indicator or muting without it). */
+  audioExtension?: string;
   quit: () => void;
   /** Detaches the terminal; the session keeps running. */
   detach: () => void;
@@ -315,6 +327,20 @@ const pageFlags = (dialog: boolean, driven: boolean, loading: boolean): { flags:
 const withDot = (text: string, i: number, ink: string, dot: string) =>
   i >= 0 && text[i] === "●" ? text.slice(0, i) + dot + "●\x1b[22m" + ink + text.slice(i + 1) : text;
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
+
+/**
+ * The sound of a tab's (or space's) pages: "playing" if sound comes out of
+ * any of them, else "muted" if any is muted, else null. Its icon, and what
+ * clicking it does: ♪ mutes, 🔇 unmutes.
+ */
+function audioOf(pages: Page[]): "playing" | "muted" | null {
+  const muted = (p: Page) => (p.muting ? p.muting.muted : p.muted);
+  return pages.some((p) => p.audible && !muted(p)) ? "playing" : pages.some(muted) ? "muted" : null;
+}
+function audioIcon(pages: Page[]): string {
+  const a = audioOf(pages);
+  return a === "playing" ? "♪" : a === "muted" ? "🔇" : "";
+}
 
 /** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
 let TRUECOLOR = false;
@@ -420,6 +446,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["w", "spaces (j/k, Enter, 1-9, Esc)"],
   ["N / W / D", "new / rename / close space"],
   ["b", "toggle sidebar"],
+  ["m", "mute / unmute tab"],
   ["g", "pick an element for an agent (Esc cancels)"],
   ["f", "find in page"],
   ["F", "chromeless (hide tab & address bars)"],
@@ -758,6 +785,11 @@ export class App {
     await cdp
       .send("Browser.setPermission", { permission: { name: "notifications" }, setting: "prompt" })
       .catch((e) => this.opts.log(`permissions: ${e}`));
+    // Which tabs play sound, and muting them (in the background: startup doesn't wait for it).
+    if (this.opts.audioExtension) {
+      this.audio = new TabAudio(cdp, this.opts.audioExtension, this.opts.log, (states) => this.onAudio(states), () => this.pages.values().next().value?.sessionId);
+      void this.audio.run();
+    }
 
     // Present as regular Chrome: "HeadlessChrome" in the user agent and
     // client hints gets pages to serve bot checks (DuckDuckGo does).
@@ -1522,6 +1554,48 @@ export class App {
   }
 
   private titlePoll: ReturnType<typeof setInterval> | null = null;
+  private audio: TabAudio | null = null;
+  /** Where the audio icons on the tab bar are, to click (index: the tab). */
+  private audioHits: { start: number; end: number; index: number }[] = [];
+
+  private onAudio(states: Map<string, AudioState>): void {
+    let changed = false;
+    for (const page of this.pages.values()) {
+      const st = states.get(page.targetId);
+      const audible = !!st?.audible;
+      const muted = !!st?.muted;
+      if (page.audible !== audible || page.muted !== muted) changed = true;
+      page.audible = audible;
+      page.muted = muted;
+    }
+    if (changed) this.queueChrome();
+  }
+
+  /** Mutes or unmutes a page (the browser's tab mute: it covers its frames, and stays across tab switches and navigation). */
+  async setMuted(page: Page, muted: boolean, stillOk?: () => boolean): Promise<void> {
+    if (!this.audio) throw new Error("muting isn't available in this session");
+    // Shown at once; the browser confirms it (and anything else that changed) right after.
+    const mine = (page.muting = { muted });
+    this.queueChrome();
+    try {
+      if (!(await this.audio.setMuted(page.targetId, muted, stillOk))) throw new Error(`tab ${page.num} isn't a browser tab that can be muted`);
+      page.muted = muted;
+    } finally {
+      if (page.muting === mine) page.muting = undefined;
+      this.queueChrome();
+    }
+  }
+
+  /** As its icon says: mutes every page of a tab if sound comes out of it (or there's no icon), else unmutes them. */
+  private toggleMute(tab: Tab): void {
+    const pages = leaves(tab.root);
+    const mute = audioOf(pages) !== "muted";
+    void Promise.all(pages.map((p) => this.setMuted(p, mute))).then(
+      // (Chromeless, there's no tab bar whose icon would show it.)
+      () => this.chromeless && this.showToast(mute ? "🔇 Tab muted" : "Tab unmuted", 1500),
+      (e) => this.showToast(e instanceof Error ? e.message : String(e)),
+    );
+  }
 
   private async pollTitles(): Promise<void> {
     if (this.closingAll || this.cdp.closed) return;
@@ -2956,6 +3030,7 @@ export class App {
     } else {
       // (Nothing of the bars to click, unless the address line shows.)
       this.tabHits = [];
+      this.audioHits = [];
       this.newTabHit = null;
       this.badgeHit = null;
       this.navHits = null;
@@ -3077,7 +3152,8 @@ export class App {
       const marker = cursor ? "▸" : active ? "●" : " ";
       // An agent acting on one of its pages: a pulsing dot by its count.
       const driven = space.tabs.some((t) => leaves(t.root).some((p) => this.agentDriven(p)));
-      const count = `${driven ? "● " : ""}${space.tabs.length}`;
+      const sound = audioIcon(space.tabs.flatMap((t) => leaves(t.root)));
+      const count = `${driven ? "● " : ""}${sound ? `${sound} ` : ""}${space.tabs.length}`;
       const bold = cursor || active ? BOLD : "";
       const on = cursor ? C.hover : active ? C.surface : C.panel;
       const ink = cursor || active ? C.text : C.muted;
@@ -3089,8 +3165,8 @@ export class App {
       // " name count ": a blank before, between and after.
       const icon = site ? { page: site, at: 1 + head.length } : undefined;
       const text = (ink: string, on: string) => {
-        const name = clip(`${head}${loading ? "◌ " : site ? "  " : ""}${space.name}`, w - count.length - 3, ink, on);
-        const line = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
+        const name = clip(`${head}${loading ? "◌ " : site ? "  " : ""}${space.name}`, w - width(count) - 3, ink, on);
+        const line = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - width(count)))}${count} `;
         const marked = this.siteDot(line, icon, fg(ink) + bold, on);
         return driven ? withDot(marked, marked.lastIndexOf("●"), fg(ink) + bold, this.agentDot()) : marked;
       };
@@ -3125,6 +3201,8 @@ export class App {
     this.badgeHit = badge && bw ? [col + w, col + full] : null;
     const space = this.space;
     const tabs = space?.tabs ?? [];
+    // Where each tab's audio icon sits in its text (it's clicked to mute).
+    const sounds: { at: number; icon: string }[] = [];
     const active = space?.active ?? 0;
     const agentDot = this.agentDot();
     // A tab's flags (see pageFlags), and its text with the agent's (or its site's) dot, if it has one, coloured.
@@ -3149,9 +3227,21 @@ export class App {
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       // The active tab and the one under the pointer show a close button (its room is kept on every tab, so tabs don't shift).
       const close = i === active || i === this.tabHover ? "× " : "  ";
-      return ` ${i + 1} ${flags(i).flags || (icon(i) ? "  " : "")}${clip(title, max, ink, on)}${extra} ${close}`;
+      const head = ` ${i + 1} ${flags(i).flags || (icon(i) ? "  " : "")}`;
+      const sound = audioIcon(pages);
+      sounds[i] = { at: width(head), icon: sound };
+      return `${head}${sound ? `${sound} ` : ""}${clip(title, max, ink, on)}${extra} ${close}`;
     };
     const items = tabs.map((_, i) => item(i, 22));
+    // Only where the icon is drawn (a tab cut short may end before it).
+    const soundHit = (i: number, start: number, text: string, style: string, on: string) => {
+      const { at: off, icon } = sounds[i]!;
+      const w = width(icon);
+      if (!w || Bun.stripANSI(Bun.sliceAnsi(text, off, off + w)) !== icon) return;
+      this.audioHits.push({ start: start + off, end: start + off + w, index: i });
+      // (A button on the tab, as its × is.)
+      this.zone(`mute:${tabs[i]!.id}`, 1, start + off, icon, style, on);
+    };
     const plus = " + ";
     // Scroll so the active tab is visible.
     let first = 0;
@@ -3167,6 +3257,7 @@ export class App {
     let s = at(1, col) + bg(C.backdrop);
     let used = 0;
     this.tabHits = [];
+    this.audioHits = [];
     if (first > 0) {
       // Tabs scrolled off to the left.
       s += fg(C.orange) + "‹";
@@ -3187,6 +3278,7 @@ export class App {
       s += style + this.placeIcon(shown, 1, col + used, style, icon(i)) + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
       this.tabZone(tabs[i]!, col + used, shown, style, on, dotted(i, item(i, 22, C.text, this.hoverBg(on)), C.text, this.hoverBg(on)));
+      soundHit(i, col + used, text, style, on);
       const x = col + used + tw - 2;
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += tw + 1;
@@ -3204,6 +3296,7 @@ export class App {
       s += style + this.placeIcon(text, 1, col + used, style, icon(first)) + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: first });
       this.tabZone(tabs[first]!, col + used, text, style, on, label(C.text, this.hoverBg(on)));
+      soundHit(first, col + used, text, style, on);
       const [i, x] = [first, col + used + width(text) - 2];
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += width(text);
@@ -3992,6 +4085,7 @@ export class App {
       { label: "Close space", keys: `${L} D`, keywords: "workspace", run: b("shift+d") },
       { label: "Toggle sidebar", keys: `${L} b`, keywords: "spaces hide show", run: b("b") },
       { label: "Toggle chromeless", keys: `${L} F`, keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
+      { label: "Mute / unmute tab", keys: `${L} m`, keywords: "sound audio silence volume", run: b("m") },
       { label: `Send ${L} to the page`, keys: `${L} ${L}`, run: b(this.leader, leaderKey(this.leader)) },
       { label: "Detach", keys: `${L} d`, keywords: "attach background", run: b("d") },
       { label: "Update termium", keys: `${L} U`, keywords: "upgrade restart", run: b("shift+u") },
@@ -4882,6 +4976,7 @@ export class App {
         this.sidebar = !this.sidebar;
         if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
+      case "m": if (tab) this.toggleMute(tab); return;
       case "f":
         if (page) this.openFind(page);
         return;
@@ -5848,6 +5943,12 @@ export class App {
         if (ev.button === 0) this.openUpdate();
         return true;
       }
+      const sound = this.audioHits.find((h) => col >= h.start && col < h.end);
+      const soundTab = sound && this.space?.tabs[sound.index];
+      if (soundTab && ev.button === 0) {
+        this.toggleMute(soundTab);
+        return true;
+      }
       const hit = this.tabHits.find((h) => col >= h.start && col < h.end);
       if (hit) {
         const tab = this.space?.tabs[hit.index];
@@ -6244,6 +6345,7 @@ export class App {
       { label: "Reload", key: "Ctrl+R", disabled: !!tab.focused.dialog, run: live(() => this.reload(tab.focused)) },
       { label: "Duplicate", run: live(() => this.newTab(url)) },
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
+      { label: audioOf(leaves(tab.root)) === "muted" ? "Unmute" : "Mute", key: this.leaderKeys("m"), run: live(() => this.toggleMute(tab)) },
       "-",
       { label: "Split right", key: this.leaderKeys("v"), run: live(() => this.chromeAction("v")) },
       { label: "Split down", key: this.leaderKeys("-"), run: live(() => this.chromeAction("-")) },
@@ -6845,6 +6947,8 @@ export class App {
             pane: pi + 1,
             loading: page.loading,
             dialog: page.dialog ? { type: page.dialog.type, message: page.dialog.message } : null,
+            audible: !!page.audible,
+            muted: !!page.muted,
           });
         });
       });
