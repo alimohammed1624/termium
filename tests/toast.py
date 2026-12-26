@@ -139,6 +139,14 @@ try:
     t.wait_text(OFF, 5)
     check("an untouched toast expires", t.wait_for(lambda: OFF not in t.text(), 8))
 
+    # A mouse menu over the pages: toasts wait, and are back once it's closed.
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    t.click((t.line(1).index("termium test") + 3) * t.cell_w, 5, button=2)
+    check("a menu opens, and the toast waits", t.wait_text("Close", 5) and t.wait_for(lambda: OFF not in t.text(), 2), t.text()[:800])
+    time.sleep(5.5); t.key("escape")
+    check("...and is back once it's closed", t.wait_text(OFF, 3), t.text()[-600:])
+    t.wait_for(lambda: OFF not in t.text(), 8)
+
     # While a long dialog message covers the page, toasts aren't drawn over it, and wait.
     t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
     c = page_eval("(() => { const r = document.getElementById('longmsg').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")

@@ -185,7 +185,9 @@ try:
         t.shot(f"{OUT}/fade-{name.replace(' ', '-')}.png")
         with t.lock:
             cells = [t.screen.buffer[1][x] for x in range(t.cols)]
-        end = max(x for x, cell in enumerate(cells) if cell.data.strip())
+        # (The address ends before the ≡ button, the line's last mark.)
+        menu = max(x for x, cell in enumerate(cells) if cell.data == "≡")
+        end = max(x for x, cell in enumerate(cells[:menu]) if cell.data.strip())
         if name == "truecolor":
             far = [sum(abs(int(cells[x].fg[i:i + 2], 16) - int(cells[x].bg[i:i + 2], 16)) for i in (0, 2, 4)) for x in range(end - 3, end + 1)]
             check("a cut-off address fades out over its last cells", cells[end].data != "…" and far == sorted(far, reverse=True) and far[3] < far[0] / 2, (cells[end].data, far))
