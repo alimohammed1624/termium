@@ -28,8 +28,8 @@ export interface Zone {
   hovered?: string;
   /** The SGR it is normally drawn with, background included. */
   style: string;
-  /** Its normal background already is the hover color (a focused pane title, say): hover lifts it further. */
-  lit?: boolean;
+  /** The SGR it is hovered with, if not the usual (its normal background is the hover color already, say). */
+  over?: string;
   /** What a click does, for a status line. */
   hint?: string;
 }
@@ -40,8 +40,6 @@ export type ZoneState = "hover" | "press";
 export interface HoverStyles {
   /** Background (and text color) over a hovered span. */
   hover: string;
-  /** Background over a hovered span whose background is the hover color already. */
-  hoverLit: string;
   /** Background and text color while a click flashes. */
   press: string;
 }
@@ -63,7 +61,7 @@ export const PRESS_MS = 120;
 export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles): string {
   const go = `\x1b[${z.row};${z.col}H`;
   if (state === "press") return go + z.style + styles.press + z.text.replace(SGR, "") + RESET;
-  if (state === "hover") return go + z.style + (z.lit ? styles.hoverLit : styles.hover) + (z.hovered ?? z.text) + RESET;
+  if (state === "hover") return go + z.style + (z.over ?? styles.hover) + (z.hovered ?? z.text) + RESET;
   return go + z.style + z.text + RESET;
 }
 

@@ -58,7 +58,7 @@ def move(t, col, row, settle=0.25):
         return bytes(t.raw[n:])
 
 try:
-    t = Term(MAIN + ["-s", "pr16-hover", "--profile", profile, URL], cols=140, rows=40, cwd=ROOT, env=ENV)
+    t = Term(MAIN + ["-s", "pr16-hover", "--profile", profile, URL], cols=140, rows=39, cwd=ROOT, env=ENV)
     check("page loads", t.wait_text("termium test page", 40))
     t.wait_frames(1, 30); t.wait_idle(1.5)
     tab = find(t, 1, " 1 ")
@@ -161,6 +161,12 @@ try:
     move(t, tab + 3, 1)
     check("hover works after a release under an overlay", bg(t, tab + 3, 1) == HOVER, bg(t, tab + 3, 1))
 
+    # A button let go where termium can't see it: moves without it end the page's hold, and hover comes back.
+    plus = find(t, 1, " + ")
+    t.mouse(700, 400, action="press"); t.mouse(640, 380, action="drag"); time.sleep(0.2)
+    move(t, plus + 1, 1)
+    check("hover comes back after a release that never came", bg(t, plus + 1, 1) == HOVER, bg(t, plus + 1, 1))
+
     # Stacked panes: the lower title is the divider too. It flashes when clicked, not when dragged.
     move(t, 70, 20)
     t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); t.wait_idle(0.8)
@@ -175,6 +181,11 @@ try:
             with t.lock:
                 return PRESS_SGR in bytes(t.raw[n:])
         check("a lower pane's title flashes when clicked", flashed(lambda: t.click_cell(60, lower)))
+        def wobble():
+            x, y = 60 * t.cell_w, (lower - 1) * t.cell_h + 5
+            t.mouse(x, y, action="press"); t.mouse(x + 1, y + 2, action="drag"); time.sleep(0.03)
+            t.mouse(x + 1, y + 2, action="release")
+        check("...with the pointer moving within the row too", flashed(wobble))
         def drag():
             x = 60 * t.cell_w
             t.mouse(x, (lower - 1) * t.cell_h + 5, action="press")

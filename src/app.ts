@@ -41,7 +41,7 @@ import { decodePng, encodeRegion, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
-import { CATPPUCCIN_MOCHA, mix, resolvePalette, type Palette, type TermColors } from "./theme";
+import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -411,7 +411,6 @@ export class App {
     () => ({
       // The text brightens too: dim labels would hardly read on the hover color.
       hover: bg(C.hover) + fg(C.text),
-      hoverLit: bg(this.hoverBg(C.hover)) + fg(C.text),
       press: bg(C.accent) + fg(C.onAccent),
     }),
   );
@@ -437,7 +436,8 @@ export class App {
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  private drag: { sep: SepGeom<Page>; moved: boolean; zone?: Zone } | null = null;
+  /** A divider being dragged from cell `from` (along its split); `zone`: the pane title clicked with it. */
+  private drag: { sep: SepGeom<Page>; from: number; moved: boolean; zone?: Zone } | null = null;
   /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
   private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
@@ -2359,12 +2359,12 @@ export class App {
    * `hovered`: its text then, if a fade in it depends on the background.
    */
   private zone(id: string, row: number, col: number, text: string, style: string, normalBg: string, o: { width?: number; hovered?: string } = {}): void {
-    this.hover.add({ id, row, col, text, style, ...o, lit: normalBg === C.hover });
+    this.hover.add({ id, row, col, text, style, ...o, over: bg(this.hoverBg(normalBg)) + fg(C.text) });
   }
 
-  /** The background a span normally drawn on `on` gets under the pointer. */
+  /** The background a span normally drawn on `on` gets under the pointer: the hover color, or past it where that would hardly show. */
   private hoverBg(on: string): string {
-    return on === C.hover ? mix(C.hover, C.text, 0.25) : C.hover;
+    return on === C.hover ? mix(C.hover, C.text, 0.25) : contrast(on, C.hover) < 1.15 ? mix(C.hover, C.text, 0.15) : C.hover;
   }
 
   private drawSidebar(): string {
@@ -2457,7 +2457,7 @@ export class App {
       const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
       s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
-      this.zone(`tab:${tabs[i]!.id}`, 1, col + used, text, style, i === active ? C.background : C.backdrop, { width: tw, hovered: item(i, 22, C.text, C.hover) });
+      this.zone(`tab:${tabs[i]!.id}`, 1, col + used, text, style, i === active ? C.background : C.backdrop, { width: tw, hovered: item(i, 22, C.text, this.hoverBg(i === active ? C.background : C.backdrop)) });
       used += tw + 1;
     }
     if (last < first && items.length > 0) {
@@ -2470,7 +2470,7 @@ export class App {
       const text = label(C.background);
       s += bg(C.background) + fg(C.text) + BOLD + text + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: active });
-      this.zone(`tab:${tabs[active]!.id}`, 1, col + used, text, bg(C.background) + fg(C.text) + BOLD, C.background, { hovered: label(C.hover) });
+      this.zone(`tab:${tabs[active]!.id}`, 1, col + used, text, bg(C.background) + fg(C.text) + BOLD, C.background, { hovered: label(this.hoverBg(C.background)) });
       used += width(text);
       last = active;
     }
@@ -4062,6 +4062,15 @@ export class App {
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
 
+    // A move with no button held: what was being dragged was let go elsewhere (outside the terminal, in another tmux pane).
+    if (ev.action === "move" && ev.button === 3) {
+      if (this.mouseCapture) this.releaseMouse(true);
+      if (this.drag) {
+        this.drag = null;
+        this.relayoutAndRedraw();
+      }
+    }
+
     // Chrome under the pointer lights up, except while a button drags a page, a divider or a scrollbar.
     if (ev.action === "move") {
       if (this.drag || this.barDrag || this.mouseCapture) this.hover.leave();
@@ -4215,7 +4224,7 @@ export class App {
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false, zone: this.hover.at(col, row) };
+      this.drag = { sep, from: sep.split.dir === "h" ? col : row, moved: false, zone: this.hover.at(col, row) };
       return true;
     }
     const header = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
@@ -4230,6 +4239,7 @@ export class App {
   private dragTo(col: number, row: number): void {
     const d = this.drag!;
     const { split, parent } = d.sep;
+    if (!d.moved && (split.dir === "h" ? col : row) === d.from) return; // still on the divider
     const ratio =
       split.dir === "h"
         ? (col - parent.col) / Math.max(1, parent.cols - 1)
