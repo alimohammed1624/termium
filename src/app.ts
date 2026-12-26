@@ -3229,7 +3229,9 @@ export class App {
     if (same >= 0) this.toasts.splice(same, 1);
     this.holdToasts();
     const toast: Toast = { id: this.nextToast++, text, ms, left: ms, since: this.toastsHeld ? null : now, action };
-    this.toasts.push(toast);
+    // Under the others, or (they grow upwards) over the one the pointer is on: it stays where it is.
+    const at = this.toastHover ? this.toasts.indexOf(this.toastHover) : -1;
+    this.toasts.splice(at >= 0 ? at : this.toasts.length, 0, toast);
     while (this.toasts.length > TOAST_MAX) this.toasts.splice(this.toasts.indexOf(dropToast(this.toasts, this.toastHover)), 1);
     this.toastChanged();
     this.startToasts();
@@ -3302,7 +3304,7 @@ export class App {
     const now = Date.now();
     // Up to the scrollbar in the last column. (In placeholder cells, a row's
     // cells count on from the one to their left: none may come after a toast.)
-    return layoutToasts(this.toasts.filter((t) => remaining(t, now) > 0), this.paneArea(), 1);
+    return layoutToasts(this.toasts.filter((t) => remaining(t, now) > 0), this.paneArea(), 1, this.toastHover);
   }
 
   /** Lays the toasts out anew and clears the cells they've left. */
@@ -3346,8 +3348,8 @@ export class App {
 
   /** A press on a toast: its action (on the label), and it goes. */
   private toastClick(ev: MouseEvent, box: ToastBox, col: number, row: number): void {
-    if (ev.button > 2) return;
     const t = box.toast;
+    if (ev.button > 2 || !this.toasts.includes(t)) return; // (gone since it was drawn)
     this.dismissToast(t.id);
     const a = box.actionHit;
     if (t.action && ev.button === 0 && a && row === box.row && col >= a[0] && col < a[1]) {

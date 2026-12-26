@@ -105,8 +105,17 @@ test("too many toasts: the oldest plain one goes, not one hovered or with an act
   expect(dropToast([a, b, c, t(4)], b)).toBe(c);
   expect(dropToast([a, t(4)], null)).toBe(a);
   const d = t(5, true);
-  expect(dropToast([a, d, t(4)], a)).toBe(d);
+  expect(dropToast([a, d, t(6)], a)).toBe(d);
   expect(dropToast([a, t(4)], a)).toBe(a);
+});
+
+test("where not all fit, one with an action is shown before plain ones", () => {
+  const t = (id: number, action = false): Toast => ({ id, text: `toast ${id}`, ms: 1, left: 1, since: 0, action: action ? { label: "Undo", run() {} } : undefined });
+  const area = { row: 3, col: 1, cols: 80, rows: 6 }; // room for two
+  expect(layoutToasts([t(1, true), t(2), t(3)], area, 1).map((b) => b.toast.id)).toEqual([3, 1]);
+  expect(layoutToasts([t(1), t(2), t(3)], area, 1).map((b) => b.toast.id)).toEqual([3, 2]);
+  expect(layoutToasts([t(1)], { ...area, rows: 1 }, 1)).toEqual([]);
+  expect(layoutToasts([t(1), { ...t(2), text: "word ".repeat(40) }], { ...area, rows: 3 }, 1)).toEqual([]);
 });
 
 test("control characters don't cut the text short", () => {

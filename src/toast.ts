@@ -63,8 +63,9 @@ export function resume(t: Toast, now: number): void {
 
 /** Which toast goes when there are too many: the oldest, but one with an action or under the pointer only if all others are (never the newest). */
 export function dropToast(toasts: Toast[], hovered: Toast | null): Toast {
-  const old = toasts.slice(0, -1);
-  return old.find((t) => t !== hovered && !t.action) ?? old.find((t) => t !== hovered) ?? old[0]!;
+  const newest = Math.max(...toasts.map((t) => t.id));
+  const old = toasts.filter((t) => t.id !== newest).sort((a, b) => a.id - b.id);
+  return old.find((t) => t !== hovered && !t.action) ?? old.find((t) => t !== hovered) ?? old[0] ?? toasts[0]!;
 }
 
 /** Wraps text at spaces into lines at most `max` columns wide; past `most` lines, the last ends with "…". */
@@ -99,42 +100,43 @@ export function wrap(text: string, max: number, most: number): string[] {
 }
 
 /**
- * Lays toasts out in the bottom-right corner of `area`, the newest at the
- * bottom, older ones above; those that don't fit aren't shown.
+ * Lays toasts out in the bottom-right corner of `area`, the last at the
+ * bottom, the ones before above; if they don't all fit, some aren't shown
+ * (see dropToast).
  */
-export function layoutToasts(toasts: Toast[], area: Rect, margin: number): ToastBox[] {
-  const boxes: ToastBox[] = [];
+export function layoutToasts(toasts: Toast[], area: Rect, margin: number, hovered: Toast | null = null): ToastBox[] {
   const maxCols = Math.min(TOAST_MAX_COLS, area.cols - margin);
-  if (maxCols < 12 || area.rows < 2) return boxes;
+  if (maxCols < 12 || area.rows < 2) return [];
   const right = area.col + area.cols - margin; // one past the last column
-  let bottom = area.row + area.rows - 1; // last row free for a toast
-  for (let i = toasts.length - 1; i >= 0; i--) {
-    const t = toasts[i]!;
+  let boxes = toasts.map((t): ToastBox => {
     // The label gets at most half the room, the text the rest.
     const action = t.action ? ` ${truncate(t.action.label, Math.floor((maxCols - 1 - width(CLOSE)) / 2) - 2)} ` : "";
-    const close = CLOSE;
-    const tail = action + close;
-    const textMax = maxCols - 1 - width(tail);
-    const wrapped = wrap(t.text, Math.max(4, textMax), TOAST_MAX_LINES);
+    const tail = action + CLOSE;
+    const wrapped = wrap(t.text, Math.max(4, maxCols - 1 - width(tail)), TOAST_MAX_LINES);
     const lines = wrapped.length ? wrapped : [""]; // blank text: still a toast (its action, its close mark)
     const cols = Math.min(maxCols, 1 + Math.max(...lines.map(width)) + width(tail));
-    const rows = lines.length + 1;
-    const row = bottom - rows + 1;
-    if (row < area.row) break;
-    const col = right - cols;
-    const actionStart = col + cols - width(tail);
-    boxes.push({
+    const actionStart = right - width(tail);
+    return {
       toast: t,
-      row,
-      col,
+      row: 0,
+      col: right - cols,
       cols,
-      rows,
+      rows: lines.length + 1,
       lines,
       action,
-      close,
+      close: CLOSE,
       actionHit: action ? [actionStart, actionStart + width(action)] : null,
-    });
-    bottom = row - 2; // a blank row between toasts
+    };
+  });
+  // (A blank row between toasts.)
+  while (boxes.reduce((n, b) => n + b.rows + 1, -1) > area.rows) {
+    const drop = dropToast(boxes.map((b) => b.toast), hovered);
+    boxes = boxes.filter((b) => b.toast !== drop);
+  }
+  let bottom = area.row + area.rows; // one past the last row free for a toast
+  for (const b of boxes.reverse()) {
+    b.row = bottom - b.rows;
+    bottom = b.row - 1;
   }
   return boxes;
 }

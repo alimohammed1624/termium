@@ -122,6 +122,16 @@ try:
     check("...but not forever", t.wait_for(lambda: not rows_with("Copied"), 9))
     hover(10, 10)
 
+    # A new toast doesn't move the one the pointer is on (a click meant for it would miss).
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    col, row = toast_cell("Update news"); hover(col + 2, row); time.sleep(0.2)
+    t.key("ctrl+a"); t.key("ctrl+c")
+    check("a new toast goes above the one under the pointer", t.wait_text("Copied", 5) and toast_cell("Update news") == (col, row)
+          and toast_cell("Copied")[1] < row, (toast_cell("Update news"), toast_cell("Copied"), (col, row)))
+    t.click((col + 1) * t.cell_w + 5, (row - 1) * t.cell_h + 8)
+    check("...which a click dismisses", t.wait_for(lambda: OFF not in t.text(), 2) and rows_with("Copied"))
+    hover(10, 10); t.wait_for(lambda: not rows_with("Copied"), 5)
+
     # Expiry: one left alone goes by itself (the pointer off it: a toast
     # that comes up under the pointer waits too).
     hover(10, 10)
