@@ -86,6 +86,18 @@ describe("Hover", () => {
     h.reset();
   });
 
+  test("a span may show another text when hovered (a fade into the hover's background)", () => {
+    const { h, writes, draw } = setup();
+    draw();
+    h.begin();
+    h.add({ id: "tab:9", row: 1, col: 1, text: " lo", hovered: " LO", style: "<tab>" });
+    h.end();
+    h.move(2, 1);
+    expect(writes.at(-1)).toContain("<tab><H> LO\x1b[0m");
+    h.move(30, 30);
+    expect(writes.at(-1)).toContain("<tab> lo\x1b[0m");
+  });
+
   test("a flash pinned to the clicked cell stays there when the button moves", () => {
     const { h, draw } = setup(1000);
     draw();

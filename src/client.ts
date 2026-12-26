@@ -75,6 +75,11 @@ function tmuxPassthroughSetting(): string | null {
   }
 }
 
+/** Whether the terminal (outside tmux) says it shows 24-bit color. */
+export function trueColor(env: Record<string, string | undefined>): boolean {
+  return /^(truecolor|24bit)$/i.test(env.COLORTERM ?? "") || /-direct$|^xterm-(kitty|ghostty)$|^(alacritty|wezterm|foot)/.test(env.TERM ?? "");
+}
+
 /** Inside tmux: its options for a copy, asked at each one (they can change while termium runs); "" if it doesn't say. */
 function tmuxCopyOptions(): { setClipboard: string; passthrough: string; maxBytes: number } {
   let out = "";
@@ -1016,6 +1021,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     pixelMouse: caps.pixelMouse,
     placeholders,
     rgbIds: pane0.rgb,
+    truecolor: inTmux ? pane0.rgb : trueColor(process.env),
     cwd: process.cwd(),
     theme: o.theme,
     colors: caps.colors,

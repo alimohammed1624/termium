@@ -24,6 +24,8 @@ export interface Zone {
    * the hover's.
    */
   text: string;
+  /** What it shows when hovered, where that differs (a fade into the hover's background). */
+  hovered?: string;
   /** The SGR it is normally drawn with, background included. */
   style: string;
   /** Its normal background already is the hover color (a focused pane title, say): hover lifts it further. */
@@ -61,7 +63,7 @@ export const PRESS_MS = 120;
 export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles): string {
   const go = `\x1b[${z.row};${z.col}H`;
   if (state === "press") return go + z.style + styles.press + z.text.replace(SGR, "") + RESET;
-  if (state === "hover") return go + z.style + (z.lit ? styles.hoverLit : styles.hover) + z.text + RESET;
+  if (state === "hover") return go + z.style + (z.lit ? styles.hoverLit : styles.hover) + (z.hovered ?? z.text) + RESET;
   return go + z.style + z.text + RESET;
 }
 
