@@ -579,6 +579,7 @@ export class App {
   /** Out-of-process frames' sessions, by frame id (for links inside them). */
   private frameSessions = new Map<string, string>();
   private chromeQueued = false;
+  private statusQueued = false;
   private started = false;
   private startedAt = Date.now();
   /** Per-page user agent override without "HeadlessChrome". */
@@ -2964,7 +2965,24 @@ export class App {
   private setHint(hint: string | null): void {
     if (hint === this.chromeHint) return;
     this.chromeHint = hint;
-    this.queueChrome();
+    this.queueStatus();
+  }
+
+  /** The status line changed: only the address row is drawn again, where it shows (a pointer moving along writes little). */
+  private queueStatus(): void {
+    if (this.statusQueued || this.chromeQueued) return;
+    this.statusQueued = true;
+    setTimeout(() => {
+      this.statusQueued = false;
+      if (this.chromeQueued) return; // (that draws it too)
+      if (this.chromeless || this.menu || this.prompt || this.covered()) return this.drawChrome();
+      if (!this.started || this.closingAll || !this.attached) return;
+      this.clicks.clearRow(2);
+      this.hover.forgetRow(2);
+      const mainCol = this.mainCol();
+      const s = this.drawUrlBar(mainCol, this.cols - mainCol + 1);
+      out(this.sync("\x1b[?25l" + s + this.hover.end() + this.cursorSeq()));
+    }, 16);
   }
 
   /** Finds the link under the pointer at (x, y) of `page`, for the address row. */
@@ -3116,7 +3134,7 @@ export class App {
       if (this.linkHover?.page === page && this.linkHover.url === url) return;
       this.linkHover = { page, url };
     }
-    this.queueChrome();
+    this.queueStatus();
   }
 
   private drawSidebar(): string {

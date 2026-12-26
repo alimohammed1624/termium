@@ -32,6 +32,7 @@ python3 tests/find.py                    # find in page and its marks on the scr
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 python3 tests/hover.py                   # hover and click feedback on the chrome, pointer shape
+python3 tests/status.py                  # the address row as a status line: links and control hints
 ```
 
 `tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part

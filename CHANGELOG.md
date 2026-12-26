@@ -16,6 +16,10 @@ All notable changes to termium are documented here. The format follows
   on|off|toggle`. The session keeps it across restarts.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
+- The address row is a status line for the mouse: it shows where a link
+  under the pointer goes, and, after a short pause over a button, tab,
+  space or pane title, what it does and its keys. In chromeless mode it
+  shows on the last row while there's something to say.
 
 ### Changed
 - Inside tmux or herdr, when their prefix is Ctrl+B, the leader is

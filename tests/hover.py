@@ -79,11 +79,14 @@ try:
     print(f"  bytes for entering a span: {len(w)}")
     t.shot(f"{OUT}/1-hover-plus.png")
 
-    # Within the same span: nothing to redraw.
+    # Within the same span: nothing to redraw (once its hint in the address row, status.py's business, is there).
+    time.sleep(0.6)
     w = move(t, plus + 2, 1)
     check("move within a span writes nothing", len(w) == 0, f"{len(w)} bytes: {w[:80]!r}")
 
-    # Onto the tab: the tab lights, the "+" goes back.
+    # Onto the tab: the tab lights, the "+" goes back (both too soon for a hint).
+    move(t, 70, 20, 0.8)
+    move(t, plus + 1, 1, 0.15)
     w = move(t, tab + 3, 1)
     check("tab lit on hover", bg(t, tab + 3, 1) == HOVER, bg(t, tab + 3, 1))
     check("+ back to normal", bg(t, plus + 1, 1) == BACKDROP, bg(t, plus + 1, 1))

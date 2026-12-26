@@ -201,8 +201,18 @@ try:
 
     # Moving along the tabs once a hint shows: the next one's comes at once.
     move(t, tab + 2, 1, 0.8)
+    with t.lock:
+        n = len(t.raw)
     move(t, plus + 1, 1, 0.15)
     check("next control's hint at once", "New tab  ^T" in t.line(2), t.line(2))
+    with t.lock:
+        w = bytes(t.raw[n:])
+    check("a hint draws the address row, not the rest of the chrome", b"SPACES" not in w and len(w) < 1500, f"{len(w)} bytes")
+    print(f"  bytes for the next hint: {len(w)}")
+    # The row drawn on its own still takes clicks, and the sidebar beside it too.
+    t.click_cell(t.line(2).find("≡") + 1, 2); time.sleep(0.5)
+    check("≡ works after a hint", "Edit address" in t.text())
+    t.key("escape"); time.sleep(0.4)
 
     # Off the chrome: the hint goes.
     move(t, col, band(0.5), 0.6)
