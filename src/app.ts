@@ -2568,10 +2568,11 @@ export class App {
       return;
     }
     this.capturing.add(page);
-    let same = false;
+    let changed = false; // (a capture that failed or hung isn't: a crashed page would be tried forever)
     void this.serial(page, async () => {
       const { data } = await this.cdp.send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true }, page.sessionId);
-      if ((same = again && data === page.lastFrame)) return;
+      if (again && data === page.lastFrame) return;
+      changed = true;
       await new Promise<void>((resolve) => {
         page.lastFrame = data;
         if (!this.paint(page, resolve)) resolve();
@@ -2580,8 +2581,10 @@ export class App {
         this.capturing.delete(page);
         if (!this.pages.has(page.sessionId)) return void this.captureAgain.delete(page);
         if (this.captureAgain.delete(page)) this.captureSharp(page);
-        else if (!same) {
+        else if (changed) {
           page.lastLook = setTimeout(() => {
+            // (With a dialog open, a capture hangs until it's answered.)
+            if (page.crashed || page.dialog) return;
             if (this.attached && this.geom.has(page) && this.pages.has(page.sessionId)) this.captureSharp(page, true);
           }, 150);
         }

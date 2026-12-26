@@ -182,6 +182,23 @@ def zoomed(run):
         run.same_as_repaint(f"zoomed out {step}x the picture equals a full repaint")
 
 
+def hidpi(run):
+    """Pictures come from screenshots; a page that can't give one isn't asked over and over."""
+    run.go(True)
+    run.patches_come("small changes go as patches")
+    run.same_as_repaint("the patched picture equals a full repaint")
+    log = os.path.join(run.t.own_root, "state", "termium", "termium.log")
+    errors = lambda: open(log).read().count("captureScreenshot") if os.path.exists(log) else -1
+    ps = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True).stdout.splitlines()
+    pids = [int(p.split()[0]) for p in ps if "--type=renderer" in p and os.path.join(www, "profile-" + run.label) in p]
+    for pid in pids:
+        os.kill(pid, 9)
+    run.check("the page's crash shows", bool(pids) and run.t.wait_for(lambda: "crashed" in run.t.text(), 8), (pids, run.t.line(2)))
+    time.sleep(2)
+    before = errors(); time.sleep(3)
+    run.check("a crashed page isn't captured again and again", before >= 0 and errors() - before <= 1, (before, errors()))
+
+
 def chromeless(run):
     t = run.t
     run.ctl("chromeless", "on")
@@ -211,6 +228,7 @@ def chromeless(run):
 SIZES = {
     "bars": (bars, dict(cols=120, rows=36, cell_w=10, cell_h=20)),
     "chromeless": (chromeless, dict(cols=100, rows=30, cell_w=10, cell_h=20)),
+    "hidpi": (hidpi, dict(cols=80, rows=24, cell_w=20, cell_h=40)),
     "zoomed": (zoomed, dict(cols=121, rows=37, cell_w=10, cell_h=20)),
     # Fractional scale factors (1.25, 1.75): frames are a pixel or two bigger than the pane.
     "scale125": (bars, dict(cols=120, rows=36, cell_w=11, cell_h=24)),
