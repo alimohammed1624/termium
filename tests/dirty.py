@@ -176,7 +176,7 @@ def bars(run):
 def zoomed(run):
     """Zoomed out: the browser scales frames down to the pane."""
     for step in (1, 2):
-        run.t.key("ctrl+minus"); time.sleep(1.0)
+        run.t.key("alt+minus"); time.sleep(1.0)
         run.go(True)
         run.patches_come(f"zoomed out {step}x: small changes go as patches")
         run.same_as_repaint(f"zoomed out {step}x the picture equals a full repaint")
