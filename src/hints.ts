@@ -61,15 +61,21 @@ export interface HintInfo {
  */
 const INSTALL = String.raw`(() => {
   if (globalThis.__termiumHints) return;
-  const SEL = 'a[href],area[href],button,input:not([type=hidden]),select,textarea,summary,label,' +
-    '[contenteditable]:not([contenteditable=false]),[onclick],[onmousedown],[tabindex]:not([tabindex^="-"]),' +
+  // (An SVG link's address may be an xlink:href.)
+  const ACTS = 'a[*|href],area[href],button,input:not([type=hidden]),select,textarea,summary,' +
+    '[contenteditable]:not([contenteditable=false]),[onclick],[onmousedown],' +
     'video[controls],audio[controls],' +
     ['button','link','checkbox','radio','tab','menuitem','menuitemcheckbox','menuitemradio','option','switch',
      'treeitem','combobox','textbox','searchbox','slider','spinbutton'].map((r) => '[role=' + r + ']').join(',');
+  const SEL = ACTS + ',label,[tabindex]:not([tabindex^="-"])';
+  // (An SVG element's tagName is in lower case.)
+  const tag = (el) => el.localName.toUpperCase();
+  // What an element is drawn in: the slot it's put in (a web component's), its parent, or its shadow root's host.
+  const above = (n) => n.assignedSlot || n.parentNode || n.host;
   const NATIVE = new Set(['A','AREA','BUTTON','INPUT','SELECT','TEXTAREA','SUMMARY','VIDEO','AUDIO']);
   // Whether a click on n is the element's: not another target's inside it (a button in a clickable card).
   const owns = (el, n, targets) => {
-    for (; n; n = n.parentNode || n.host) {
+    for (; n; n = above(n)) {
       if (n === el) return true;
       if (targets && targets.has(n)) return false;
     }
@@ -87,6 +93,13 @@ const INSTALL = String.raw`(() => {
     const px = (v) => parseFloat(v) || 0;
     return { dx: b.left + (f.clientLeft + px(cs.paddingLeft)) * sx, dy: b.top + (f.clientTop + px(cs.paddingTop)) * sy, sx, sy };
   };
+  const textBoxes = (t) => {
+    const range = t.ownerDocument.createRange();
+    range.selectNodeContents(t);
+    return [...range.getClientRects()];
+  };
+  // What's been put in the slots in an element.
+  const slotted = (el) => (el.querySelectorAll ? [...el.querySelectorAll('slot')] : []).flatMap((s) => s.assignedNodes({ flatten: true }));
   // What a click at (x, y) of the top viewport lands on: through shadow roots and same-origin frames.
   const hitAt = (x, y) => {
     let e = document.elementFromPoint(x, y);
@@ -103,6 +116,12 @@ const INSTALL = String.raw`(() => {
       const s = d.elementFromPoint(x, y);
       if (!s) break;
       e = s;
+    }
+    // Text put straight in a web component's slot is hit as the component: it's the slot that was meant. (The same in coverAt.)
+    if (e && e.shadowRoot) {
+      for (const t of e.childNodes) {
+        if (t.nodeType === 3 && t.assignedSlot && textBoxes(t).some((r) => x >= r.left && x < r.right && y >= r.top && y < r.bottom)) return t.assignedSlot;
+      }
     }
     return e;
   };
@@ -142,12 +161,10 @@ const INSTALL = String.raw`(() => {
   // Where the element shows, in its own frame's viewport: its boxes, or what's in it if it has none
   // to speak of (display: contents, or only a floated or positioned child).
   const boxes = (el) => {
-    if (el.tagName === 'AREA') return areaBoxes(el);
+    if (tag(el) === 'AREA') return areaBoxes(el);
     const own = [...el.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
     if (own.length || !el.firstChild) return own;
-    const range = el.ownerDocument.createRange();
-    range.selectNodeContents(el);
-    return range.getClientRects();
+    return [...textBoxes(el), ...slotted(el).flatMap((n) => (n.nodeType === 3 ? textBoxes(n) : n.nodeType === 1 ? [...n.getClientRects()] : []))];
   };
   // The part of the element in view, and a point there where it's on top (top viewport CSS px).
   const place = (el, targets) => {
@@ -164,7 +181,12 @@ const INSTALL = String.raw`(() => {
     }
     return null;
   };
-  const isLink = (el) => (el.tagName === 'A' || el.tagName === 'AREA') && !!el.href;
+  const hrefOf = (el) => {
+    if (!/^(A|AREA)$/.test(tag(el)) || !el.href) return '';
+    if (typeof el.href === 'string') return el.href;
+    try { return new URL(el.href.baseVal, el.baseURI).href; } catch { return ''; }
+  };
+  const isLink = (el) => !!hrefOf(el);
   const clip = (s) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 80);
   const nameOf = (el) => {
     const field = el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
@@ -174,7 +196,7 @@ const INSTALL = String.raw`(() => {
     if (field) return clip(attr('placeholder') || attr('name'));
     if (el.tagName === 'AREA') return clip(el.alt);
     const img = el.querySelector && el.querySelector('img[alt]');
-    return clip(el.innerText || (img && img.alt) || '');
+    return clip((el.innerText ?? el.textContent) || slotted(el).map((n) => n.textContent).join(' ') || (img && img.alt) || '');
   };
   // A label stands in for a checkbox, radio or file field that can't be clicked itself (hidden, for a styled one).
   const standsIn = (el) => {
@@ -182,7 +204,7 @@ const INSTALL = String.raw`(() => {
     return !!c && /^(checkbox|radio|file)$/.test(c.type) && !c.matches(':disabled') && !place(c);
   };
   // What a click inside it is a click on: a link or a button.
-  const single = (el) => /^(A|AREA|BUTTON)$/.test(el.tagName) || /^(button|link)$/.test(el.getAttribute('role') || '');
+  const single = (el) => /^(A|AREA|BUTTON)$/.test(tag(el)) || /^(button|link)$/.test(el.getAttribute('role') || '');
   // Each listing's elements (els), and everything clickable then (targets).
   const sets = {};
   // The labels on screen, and whose (the slot that drew them).
@@ -206,9 +228,10 @@ const INSTALL = String.raw`(() => {
       const cand = new Set(found);
       const targets = new Set(found.filter((el) => {
         if (el === el.ownerDocument.body) return false;
-        if (NATIVE.has(el.tagName)) return true;
-        // Something clickable inside a link or button (a span with a tabindex): the outer one is enough.
-        for (let n = el.parentNode || el.host; n; n = n.parentNode || n.host) if (cand.has(n) && single(n)) return false;
+        if (NATIVE.has(tag(el))) return true;
+        // Something in a link or button that can only take the focus (a span with a tabindex): the outer
+        // one is enough. (One that does something of its own, a card's save button, isn't that.)
+        for (let n = el.matches(ACTS) ? null : above(el); n; n = above(n)) if (cand.has(n) && single(n)) return false;
         return el.tagName !== 'LABEL' || el.matches('[onclick],[onmousedown],[tabindex],[role]') || standsIn(el);
       }));
       const items = [];
@@ -221,7 +244,7 @@ const INSTALL = String.raw`(() => {
       sets[slot] = { els: items.map((i) => i.el), targets };
       return items.map(({ el, p }) => ({ x: Math.round(p.x), y: Math.round(p.y), left: Math.round(p.left), top: Math.round(p.top),
         width: Math.round(p.width), height: Math.round(p.height), tag: el.tagName.toLowerCase(),
-        role: el.getAttribute('role') || '', text: nameOf(el), href: isLink(el) ? String(el.href) : '', link: isLink(el) }));
+        role: el.getAttribute('role') || '', text: nameOf(el), href: hrefOf(el), link: isLink(el) }));
     },
     elements(slot) { return sets[slot] ? sets[slot].els : []; },
     draw(slot, labels, fontPx, colors) {
@@ -278,6 +301,8 @@ const INSTALL = String.raw`(() => {
     },
     clear(slot) { if (owner === slot) takeDown(); delete sets[slot]; },
   };
+  // A page left with its labels up, and come back to, would still have them.
+  addEventListener('pagehide', () => { takeDown(); for (const slot in sets) delete sets[slot]; });
   Object.defineProperty(globalThis, '__termiumHints', { value: api });
 })()`;
 

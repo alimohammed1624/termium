@@ -382,7 +382,8 @@ try:
             "first item": "item1", "second item": "item2", "the menu": "menu", "parent item": "parent-item", "child item": "child-item",
             "card menu": "card-menu", "the card": "card", "left area": "area1", "round area": "area2", "slanted area": "area3", "floated child": "floated",
             "absolute child": "absolute", "contents link": "contents", "hidden check": "hidden-label", "clear check": "clear-label",
-            "agree to the long terms of use now": "terms-label", "the long terms of use": "terms", "padded frame button": "pb"}
+            "agree to the long terms of use now": "terms-label", "the long terms of use": "terms", "padded frame button": "pb",
+            "slotted text": "slot-text", "slotted span": "slot-span", "slotted button": "slot-button", "save card": "save", "card link save card": "card-link", "svg link": "svg-link"}
     for name, eid in want.items():
         hints = ctl_json(s4, "hints").get("hints") or []
         n = sum(1 for h in hints if h["text"] == name)
@@ -401,12 +402,22 @@ try:
         page(s4, "window.clicks = []")
         r = ctl(s4, "click", h["id"]) if h else None
         check(f"more: {name}'s id clicks it", r and r.returncode == 0 and page(s4, "window.clicks") == [want[name]], (h, r and r.stderr, page(s4, "window.clicks")))
+    h = by_id(ctl_json(s4, "hints").get("hints") or [], "svg link")
+    check("more: an SVG link says where it goes", h and h.get("href", "").endswith("hints-more.html#svg-link"), h)
     checked = page(s4, "['hidden-check', 'clear-check', 'terms-check'].map((i) => document.getElementById(i).checked)")
     check("more: labels of hidden checkboxes tick them", checked == [True, True, True], checked)
     check("more: nothing for the body itself", not any(h["tag"] == "body" for h in ctl_json(s4, "hints").get("hints") or []))
     frame = page(s4, "(() => { const f = document.getElementById('padded'), b = f.getBoundingClientRect(); return [Math.round(b.left + 61), Math.round(b.top + 31)]; })()")
     h = by_id(ctl_json(s4, "hints").get("hints") or [], "padded frame button")
     check("more: the padded frame's button is listed where it is", h and frame and abs(h["rect"]["x"] - frame[0]) <= 1 and abs(h["rect"]["y"] - frame[1]) <= 1, (h, frame))
+
+    # A page that goes elsewhere with its labels up, and is come back to, doesn't have them any more.
+    page(s4, "window.mark = 1; setTimeout(() => { location.href = 'page.html' }, 2500); 1")
+    hints_up(t, s4); up = overlay_count(s4)
+    t.wait_for(lambda: "page.html" in str(page(s4, "location.href")), 10); time.sleep(0.5)
+    t.key("alt+left"); t.wait_for(lambda: "hints-more" in str(page(s4, "location.href")), 10); time.sleep(0.5)
+    check("more: labels don't come back with a page left while they were up", up == 1 and overlay_count(s4) == 0, (up, overlay_count(s4), page(s4, "window.mark")))
+    ctl(s4, "open", MORE); t.wait_idle(1, 10)
 
     # Two tabs: a label is its own tab's.
     ctl(s4, "open", MORE + "?two", "--new-tab"); t.wait_idle(1, 10)
