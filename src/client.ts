@@ -32,7 +32,9 @@ import {
   graphicsDir,
   sweepGraphicsFiles,
 } from "./session";
-import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough } from "./terminal";
+import { DEFAULT_LEADER, chooseLeader, hostPrefixes } from "./leader";
+import { parseColorSpec, type TermColors, type ThemeName } from "./theme";
+import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, takeCopies, throughTmux } from "./terminal";
 
 export interface ClientOptions {
   name: string;
@@ -47,10 +49,16 @@ export interface ClientOptions {
   version: string;
   /** Wants update news from the session (no --no-update-check, TERMIUM_NO_UPDATE_CHECK or CI). */
   updateCheck: boolean;
+  /** Turn the session's chromeless mode on (--chromeless). */
+  chromeless?: boolean;
   /** argv that runs the termium on disk to start this session again after a restart (see "restart" below). */
   restartArgv: string[];
   /** argv that runs this termium (the binary, or bun and the script). */
   selfArgv: string[];
+  /** The leader asked for (--leader, TERMIUM_LEADER) as a combo; else it's picked for the terminal (see src/leader.ts). */
+  leader?: string;
+  /** The chrome theme (--theme, $TERMIUM_THEME): "auto" follows this terminal's colors. */
+  theme: ThemeName;
 }
 
 function fail(msg: string, code = 2): never {
@@ -70,6 +78,26 @@ function tmuxPassthroughSetting(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Whether the terminal (outside tmux) says it shows 24-bit color. */
+export function trueColor(env: Record<string, string | undefined>): boolean {
+  return /^(truecolor|24bit)$/i.test(env.COLORTERM ?? "") || /-direct$|^xterm-(kitty|ghostty)$|^(alacritty|wezterm|foot)/.test(env.TERM ?? "");
+}
+
+/** Inside tmux: its options for a copy, asked at each one (they can change while termium runs); "" if it doesn't say. */
+function tmuxCopyOptions(): { setClipboard: string; passthrough: string; maxBytes: number } {
+  let out = "";
+  try {
+    const args = ["display-message", "-p"];
+    if (process.env.TMUX_PANE) args.push("-t", process.env.TMUX_PANE);
+    const r = Bun.spawnSync(["tmux", ...args, "#{set-clipboard}|#{allow-passthrough}|#{input-buffer-size}"], { stdout: "pipe", stderr: "ignore" });
+    if (r.exitCode === 0) out = r.stdout.toString().trim();
+  } catch {}
+  const [setClipboard = "", passthrough = "", max] = out.split("|");
+  // tmux drops an escape sequence that doesn't fit its buffer, which grows by
+  // doubling up to this size (fixed before tmux 3.6, at today's default).
+  return { setClipboard, passthrough, maxBytes: 2 ** Math.floor(Math.log2(Number(max) || 1024 * 1024)) };
 }
 
 /**
@@ -168,6 +196,8 @@ export async function runClient(o: ClientOptions): Promise<void> {
   setTmuxPassthrough(inTmux);
   const forced = process.env.TERMIUM_GRAPHICS;
   const placeholders = forced === "placeholders" ? true : forced === "direct" ? false : inTmux;
+  // Inside tmux or herdr, whose prefix is usually Ctrl+B too, termium's leader is another key.
+  const leader = chooseLeader(o.leader, hostPrefixes());
 
   // Already running? Then this terminal just attaches.
   let sock: Socket | null = null;
@@ -311,6 +341,9 @@ export async function runClient(o: ClientOptions): Promise<void> {
           if (info.profile === "(incognito)") argv.push("--incognito");
           else if (typeof info.profile === "string" && info.profile.startsWith("/")) argv.push("--profile", info.profile);
           if (!o.updateCheck) argv.push("--no-update-check");
+          if (o.leader) argv.push("--leader", o.leader);
+          if (o.chromeless) argv.push("--chromeless");
+          argv.push("--theme", o.theme);
           if (o.url) argv.push(o.url);
           try {
             process.execve!(argv[0]!, argv, process.env);
@@ -342,11 +375,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
     kittyFlags: -1,
     cell: null as { width: number; height: number } | null,
     area: null as { width: number; height: number } | null,
+    colors: {} as TermColors,
   };
   let onCapsDone: (() => void) | null = null;
   let onGraphics: (() => void) | null = null;
-  /** The tmux flow-control query being waited for (see pump). */
-  let flowWait: { id: number; done: () => void } | null = null;
+  /** The tmux round trips being waited for, by query id (see pump). */
+  const flowWaits = new Map<number, () => void>();
+  /** The terminal has answered a graphics query: it does, so no answer means tmux dropped it. */
+  let graphicsAnswered = false;
   let onFileProbe: ((ok: boolean) => void) | null = null;
   /** Pictures go to the terminal as temporary files (tmux, terminal on this machine). */
   let fileTransport = false;
@@ -376,13 +412,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const parser = new InputParser((ev) => {
     switch (ev.type) {
       case "kittyGraphics":
+        graphicsAnswered = true;
         if (ev.id === 31) {
           caps.graphics = ev.message === "OK";
           onGraphics?.();
         } else if (ev.id === 32) {
           onFileProbe?.(ev.message === "OK");
-        } else if (flowWait && ev.id === flowWait.id) {
-          flowWait.done();
+        } else {
+          flowWaits.get(ev.id)?.();
         }
         return;
       case "kittyKeyboard":
@@ -398,6 +435,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
       case "textAreaSize":
         caps.area = { width: ev.width, height: ev.height };
         return;
+      case "color": {
+        const c = parseColorSpec(ev.spec);
+        if (!c) return;
+        if (ev.which === "fg") caps.colors.fg = c;
+        else if (ev.which === "bg") caps.colors.bg = c;
+        else (caps.colors.ansi ??= {})[ev.which] = c;
+        return;
+      }
       case "deviceAttributes":
         onCapsDone?.();
         onSizes?.();
@@ -410,9 +455,12 @@ export async function runClient(o: ClientOptions): Promise<void> {
   });
 
   // A session that stopped answering (hung, or stopped with SIGSTOP) must
-  // not trap the terminal: the keys that leave (Ctrl+B d, Ctrl+Q, Ctrl+C)
-  // ask it for a sign of life, and without one the terminal is let go.
-  let afterCtrlB = false;
+  // not trap the terminal: the keys that leave (the leader then d, Ctrl+Q,
+  // Ctrl+C) ask it for a sign of life, and without one the terminal is let go.
+  let afterLeader = false;
+  const keyOf = (combo: string) => (combo === "ctrl+space" ? " " : combo.slice("ctrl+".length));
+  // The session's word for it once it answers (one older than leaders keeps Ctrl+B).
+  let leaderKey = keyOf(leader);
   let pingTimer: ReturnType<typeof setTimeout> | null = null;
   const unresponsive = () =>
     `termium: session "${o.name}" isn't responding${serverPid ? ` (pid ${serverPid})` : ""}; detached. ` +
@@ -421,20 +469,27 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (ev.type !== "key" || ev.event === "release") return;
     const plain = !ev.mods.alt && !ev.mods.meta;
     const ctrlKey = (k: string) => ev.mods.ctrl && plain && ev.key.toLowerCase() === k;
-    const leaving = (afterCtrlB && ev.key === "d" && !ev.mods.ctrl && plain) || ctrlKey("q") || ctrlKey("c");
-    afterCtrlB = ctrlKey("b");
+    const leaving = (afterLeader && ev.key === "d" && !ev.mods.ctrl && plain) || ctrlKey("q") || ctrlKey("c");
+    afterLeader = ctrlKey(leaderKey);
     if (!leaving || pingTimer) return;
     send({ t: "ping" });
     pingTimer = setTimeout(() => void leave(1, unresponsive()), 3000);
   }
   let serverPid = 0;
 
+  /** Resolves once the last copy sent through tmux has arrived or failed (see sendCopy). */
+  let copiesDone: Promise<void> = Promise.resolve();
+  /** Before the terminal is given back: what was sent is written, and a copy's answer in (or the shell would read it as typed). */
+  const settled = async () => {
+    await Promise.race([copiesDone, Bun.sleep(1000)]);
+    await Promise.race([drained(), Bun.sleep(500)]);
+  };
   let leaving = false;
   /** Gives the terminal back and exits, saying why (or, with `then`, runs that instead of exiting). */
   const leave = async (code: number, message?: string, then?: () => Promise<void>) => {
     if (leaving) return;
     leaving = true;
-    await Promise.race([drained(), Bun.sleep(500)]);
+    await settled();
     restoreTerminal();
     try {
       process.stdin.setRawMode(false);
@@ -521,7 +576,8 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const pane0 = inTmux ? tmuxPane() : { active: true, visible: true, rgb: false };
   let paneActive = pane0.active;
   let paneVisible = pane0.visible;
-  queryCapabilities(paneActive);
+  parser.expectColors = o.theme === "auto";
+  queryCapabilities(paneActive, o.theme === "auto");
 
   const graphicsReply = new Promise<void>((r) => (onGraphics = r));
   await Promise.race([new Promise<void>((r) => (onCapsDone = r)), Bun.sleep(1500)]);
@@ -542,21 +598,20 @@ export async function runClient(o: ClientOptions): Promise<void> {
   }
   /** Called when our pane becomes the active one (tmux answers us again). */
   let onPaneActive: (() => void) | null = null;
-  if (inTmux) {
-    const timer = setInterval(() => {
-      const was = paneActive;
-      const wasVisible = paneVisible;
-      ({ active: paneActive, visible: paneVisible } = tmuxPane());
-      if ((paneActive && !was) || (paneVisible && !wasVisible)) onPaneActive?.();
-    }, 1000);
-    timer.unref?.();
-  }
+  const checkPane = () => {
+    const was = paneActive;
+    const wasVisible = paneVisible;
+    ({ active: paneActive, visible: paneVisible } = tmuxPane());
+    if ((paneActive && !was) || (paneVisible && !wasVisible)) onPaneActive?.();
+  };
+  if (inTmux) setInterval(checkPane, 1000).unref?.();
   if (inTmux && placeholders && caps.graphics && process.env.TERMIUM_TMUX_FILES !== "0") {
     fileProbe = unanswered || !paneActive ? "unknown" : await probeFiles();
     fileTransport = fileProbe === "yes";
   }
-  // From here on ESC _ is a legacy Alt+_ keypress, not a reply we're waiting for.
+  // From here on ESC _ and ESC ] are legacy Alt+_ and Alt+] keypresses, not replies we're waiting for.
   parser.expectApc = false;
+  parser.expectColors = false;
 
   /** Stops a server this client started but won't attach to. */
   const stopOwnServer = async () => {
@@ -652,28 +707,73 @@ export async function runClient(o: ClientOptions): Promise<void> {
   // was delivered), and within a picture slices are spaced out in time. A
   // query must never land between the chunks of one picture: the terminal
   // would take it as the end of that transfer.
-  const outQueue: { data: string; done?: () => void }[] = [];
+  const outQueue: { data: string; done?: () => void; copy?: boolean }[] = [];
   let pumping = false;
   let sent = 0;
   let flowSeq = 0;
   /** Round trips work (they don't while tmux has the pane hidden). */
   let flowOk = true;
   const budget = () => Math.max(8192, (process.stdout.columns || 80) * (process.stdout.rows || 24) * 2);
+  const newFlowId = () => 1_000_000 + (flowSeq = (flowSeq + 1) % 1_000_000);
+  const flowQuery = (id: number) => `\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`;
   const roundTrip = async (timeoutMs: number): Promise<boolean> => {
     if (!paneActive) {
       // Its answer would go to another pane: don't ask, just wait a little.
       await Bun.sleep(Math.min(timeoutMs, 300));
       return false;
     }
-    const id = 1_000_000 + (flowSeq = (flowSeq + 1) % 1_000_000);
+    const id = newFlowId();
     let answered = false;
-    const reply = new Promise<void>((r) => (flowWait = { id, done: () => ((answered = true), r()) }));
+    const reply = new Promise<void>((r) => flowWaits.set(id, () => ((answered = true), r())));
     parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
-    out(`\x1b_Gi=${id},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\`);
+    out(flowQuery(id));
     await Promise.race([reply, Bun.sleep(timeoutMs)]);
-    if (flowWait?.id === id) flowWait = null;
-    parser.expectApc = false;
+    flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
     return answered;
+  };
+  /**
+   * Puts a copy (an OSC 52 escape) on the terminal's clipboard through tmux.
+   * tmux only takes it from a program with set-clipboard on (the default is
+   * "external"), so it goes through its passthrough, as pictures do. tmux
+   * drops that while it has a redraw pending: sent again until the query
+   * that goes along is answered (whichever time it was sent: a slow link's
+   * answers come late). The session is told if it can't get there.
+   */
+  const sendCopy = async (copy: string): Promise<void> => {
+    const tmux = tmuxCopyOptions();
+    const failed = (why: string) => send({ t: "copyFailed", why });
+    const off = tmux.passthrough === "off";
+    if (off && tmux.setClipboard !== "on") return failed("tmux has allow-passthrough off");
+    if (copy.length + 100 > tmux.maxBytes) return failed("too long for tmux");
+    if (off) return out(copy);
+    if (tmux.setClipboard === "on") {
+      // tmux would have kept it in a paste buffer too.
+      try {
+        Bun.spawnSync(["tmux", "load-buffer", "-"], { stdin: Buffer.from(copy.replace(/^.*;|\x1b\\$/g, ""), "base64"), stdout: "ignore", stderr: "ignore" });
+      } catch {}
+    }
+    checkPane();
+    if (!paneActive || !graphicsAnswered) return out(throughTmux(copy)); // no way to know
+    const id = newFlowId();
+    let arrived = false;
+    const reply = new Promise<void>((r) => flowWaits.set(id, () => ((arrived = true), r())));
+    parser.expectApc = true; // the answer is an APC, not an Alt+_ keypress
+    for (const ms of [250, 500, 1000, 2000]) {
+      out(throughTmux(copy + flowQuery(id)));
+      await Promise.race([reply, Bun.sleep(ms)]);
+      if (arrived) break;
+      checkPane();
+      if (!paneActive) {
+        // Answers now go to another pane: no more questions, just the copy once more.
+        out(throughTmux(copy));
+        arrived = true;
+        break;
+      }
+    }
+    flowWaits.delete(id);
+    parser.expectApc = flowWaits.size > 0;
+    if (!arrived) failed("tmux didn't pass it on");
   };
   /** tmux answers again: send the pictures once more, and see whether files work now. */
   let probing = false;
@@ -726,7 +826,12 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (pumping) return;
     pumping = true;
     while (outQueue.length) {
-      const { data, done } = outQueue.shift()!;
+      const { data, done, copy } = outQueue.shift()!;
+      if (copy) {
+        await sendCopy(data);
+        done?.();
+        continue;
+      }
       // The pictures go first, then the text; the pictures' order among
       // themselves (deletes before a reused id is sent again) is kept.
       const apcs = data.match(/\x1b_G[^\x1b]*\x1b\\/g) ?? [];
@@ -817,6 +922,13 @@ export async function runClient(o: ClientOptions): Promise<void> {
 
   /** Terminal output from the session. */
   const emit = (data: string, done?: () => void) => {
+    if (inTmux && data.includes("\x1b]52;")) {
+      // Through the queue: the query that goes along mustn't land between the chunks of a picture.
+      const taken = takeCopies(data);
+      data = taken.data;
+      for (const copy of taken.copies) copiesDone = new Promise((done) => outQueue.push({ data: copy, copy: true, done }));
+      void pump();
+    }
     if (!inTmux || !placeholders) return out(data, done);
     if (!paneVisible && data.includes("\x1b_G")) {
       // Not shown: tmux would drop the pictures anyway (and files would
@@ -843,6 +955,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (m?.t === "welcome") {
       welcomed = true;
       serverPid = Number(m.pid) || 0;
+      leaderKey = keyOf(typeof m.leader === "string" ? m.leader : DEFAULT_LEADER);
       // This terminal's termium is older than the session's (another copy was updated): say so on leaving.
       if (o.updateCheck && typeof m.version === "string" && isNewer(m.version, o.version)) {
         legacyNote =
@@ -855,7 +968,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     } else if (m?.t === "quitting") {
       // The session is ending: the terminal is ours again while it stops the browser.
       quitting = true;
-      void Promise.race([drained(), Bun.sleep(500)]).then(() => {
+      void settled().then(() => {
         restoreTerminal();
         try {
           process.stdin.setRawMode(false);
@@ -921,12 +1034,17 @@ export async function runClient(o: ClientOptions): Promise<void> {
     pixelMouse: caps.pixelMouse,
     placeholders,
     rgbIds: pane0.rgb,
+    truecolor: inTmux ? pane0.rgb : trueColor(process.env),
     cwd: process.cwd(),
+    leader,
+    theme: o.theme,
+    colors: caps.colors,
     via: !inTmux ? "direct" : fileTransport ? "tmux-files" : "tmux-paced",
     // A session we just started opens the URL itself.
     url: o.url,
     starter: child?.pid,
     updateCheck: o.updateCheck,
+    chromeless: o.chromeless || undefined,
     argv: o.selfArgv,
   } satisfies Hello);
   for (const ev of pending.splice(0)) send({ t: "input", ev });

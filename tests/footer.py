@@ -9,7 +9,7 @@ is kept for the next session.
 
 Usage: python3 tests/footer.py
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, time
+import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
@@ -68,7 +68,7 @@ def url_line():
     return t.line(2)[22:]
 
 def click_hint(text, row=None):
-    """Clicks the hint whose label and key read `text` (e.g. "Split ^Bv")."""
+    """Clicks the hint whose label and key read `text` (e.g. "Split ^B v")."""
     row = row or ROWS
     line = t.line(row)
     i = line.find(text)
@@ -78,12 +78,31 @@ def click_hint(text, row=None):
     time.sleep(0.5)
     return True
 
+def wait_foot(*texts, row=None):
+    """The hints all show (in the footer, or the row given)."""
+    return wait(lambda: all(x in t.line(row or ROWS) for x in texts))
+
+def cell(text, row):
+    """The screen cell where `text` starts."""
+    i = t.line(row).find(text)
+    with t.lock:
+        return t.screen.buffer[row - 1][i]
+
+def lum(hexc):
+    r, g, b = (int(hexc[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
 def tabs():
     r = ctl("tabs", "--json")
     try:
         return json.loads(r.stdout)
     except ValueError:
         return None
+
+def away_box():
+    """Puts the new pane's address box (over the panes) away, once it's up."""
+    wait(lambda: "Go to an address" in t.text())
+    t.key("escape"); time.sleep(0.5)
 
 def sep_col():
     """The column of the side-by-side divider on the first pane row (1-based), or -1."""
@@ -105,7 +124,7 @@ try:
 
     # ---- someone who never chose: the footer is on, under the panes
     check("normal: footer lists the common actions with their keys",
-          all(s in foot() for s in ("Address ^L", "New tab ^T", "Split ^Bv", "Close ^W", "Back Alt←", "Reload ^R", "Spaces ^Bw", "Keys ^B?", "Hide ^Bi")), foot())
+          all(s in foot() for s in ("Address ^L", "New tab ^T", "Split ^B v", "Close ^W", "Back Alt←", "Reload ^R", "Spaces ^B w", "Keys ^B ?", "Hide ^B i")), foot())
     h_on = value("innerHeight")
     check("the page is one row short of the panes' full height", h_on == (ROWS - 3) * 20, h_on)
 
@@ -133,20 +152,20 @@ try:
     check("New tab opens a tab (with the address bar)", wait(lambda: len(tabs() or []) == n + 1) and wait(lambda: "Go Enter" in foot()), tabs())
     t.type(f"{BASE}/page.html"); click_hint("Go Enter")
     t.wait_text("termium test page", 10)
-    click_hint("Split ^Bv")
+    click_hint("Split ^B v")
+    away_box()
     check("Split splits the pane", wait(lambda: sep_col() > 0), t.line(4))
-    t.key("escape"); time.sleep(0.5)  # the new pane's address bar
     click_hint("Close ^W")
     check("Close closes the focused pane", wait(lambda: sep_col() < 0), t.line(4))
     click_hint("Close ^W")
     check("...and the tab with its last pane", wait(lambda: len(tabs() or []) == n), tabs())
 
     # Keys: help, whose footer has Close
-    click_hint("Keys ^B?")
-    check("Keys shows help, with Close in the footer", wait(lambda: "edit address" in t.text() and "Close Esc" in foot()), foot())
-    check("help lists ^B i", "hint footer: on / only with ^B / off" in t.text(), t.text())
+    click_hint("Keys ^B ?")
+    check("Keys shows help, with Close in the footer", wait(lambda: "address & commands" in t.text() and "Close Esc" in foot()), foot())
+    check("help lists ^B i", "hint footer: on / with Ctrl+B / off" in t.text(), t.text())
     click_hint("Close Esc")
-    check("Close puts help away", wait(lambda: "edit address" not in t.text() and "Address ^L" in foot()))
+    check("Close puts help away", wait(lambda: "address & commands" not in t.text() and "Address ^L" in foot()))
 
     # ---- ^B prefix
     t.key("ctrl+b")
@@ -157,11 +176,11 @@ try:
     click_hint("Cancel Esc")
     check("Cancel ends the prefix", wait(lambda: "Address ^L" in foot()), foot())
     t.key("ctrl+b"); time.sleep(0.3); click_hint("Split→ v")
+    away_box()
     check("prefix Split right splits side by side", wait(lambda: sep_col() > 0))
-    t.key("escape"); time.sleep(0.4)
     t.key("ctrl+b"); time.sleep(0.3); click_hint("Split↓ -")
+    away_box()
     check("prefix Split down stacks panes", wait(lambda: header_row() > 4), [t.line(r) for r in range(3, ROWS)])
-    t.key("escape"); time.sleep(0.4)
     t.key("ctrl+b")
     check("with panes, ^B offers Zoom and Resize", wait(lambda: "Zoom z" in foot() and "Resize r" in foot()), foot())
     click_hint("Zoom z")
@@ -203,7 +222,7 @@ try:
     t.key("ctrl+b"); time.sleep(0.3); click_hint("Sidebar b")
     check("...and shows it again", wait(lambda: "SPACES" in t.line(2)[:22]))
     t.key("ctrl+b"); time.sleep(0.3); click_hint("Keys ?")
-    check("prefix Keys shows help", wait(lambda: "edit address" in t.text()))
+    check("prefix Keys shows help", wait(lambda: "address & commands" in t.text()))
     t.key("escape"); time.sleep(0.4)
 
     # ---- spaces picker
@@ -213,7 +232,7 @@ try:
     click_hint("New N")
     check("New makes a space", wait(lambda: " 2 " in t.text() and "Address ^L" in foot() or "Go Enter" in foot()), foot())
     t.key("escape"); time.sleep(0.5)
-    click_hint("Spaces ^Bw")
+    click_hint("Spaces ^B w")
     check("spaces (two): Down and Up too", wait(lambda: "Down j" in foot() and "Up k" in foot()), foot())
     cursor = lambda: next((r for r in range(3, ROWS) if "▸" in t.line(r)), -1)
     r0 = cursor(); click_hint("Up k")
@@ -223,7 +242,7 @@ try:
     click_hint("Up k"); time.sleep(0.3)
     click_hint("Open Enter")
     check("Open switches to the space under the cursor", wait(lambda: "● 1" in t.text() and "Address ^L" in foot()), [t.line(r)[:22] for r in range(3, 6)])
-    click_hint("Spaces ^Bw"); time.sleep(0.3)
+    click_hint("Spaces ^B w"); time.sleep(0.3)
     click_hint("Cancel Esc")
     check("Cancel leaves the picker", wait(lambda: "Address ^L" in foot() and "SPACES" not in url_line()), url_line())
 
@@ -274,11 +293,11 @@ try:
     for y in (30, 20, 10):
         t.mouse(*px(60, y), action="drag"); time.sleep(0.1)
     t.mouse(*px(60, 10), action="release"); time.sleep(0.5)
-    check("closing help by its footer chip: its drag and release don't reach the page", "edit address" not in t.text() and value("window.ev") == [], value("window.ev"))
+    check("closing help by its footer chip: its drag and release don't reach the page", "address & commands" not in t.text() and value("window.ev") == [], value("window.ev"))
 
     # ---- ^B i: the row goes back to the page
     ctl("eval", "window.ups = []; addEventListener('mouseup', (e) => ups.push(e.clientY)); addEventListener('mousedown', (e) => ups.push('down')); 1")
-    click_hint("Hide ^Bi")
+    click_hint("Hide ^B i")
     check("Hide takes the footer away", wait(lambda: "Address ^L" not in foot()), foot())
     check("...and the page grows by one row", wait(lambda: value("innerHeight") == h_on + 20), (h_on, value("innerHeight")))
     check("...and says how to get it back", "^B i" in url_line(), url_line())
@@ -288,10 +307,10 @@ try:
     t.key("ctrl+b")
     check("with ^B the hints show in the address line", wait(lambda: "Split→ v" in url_line() and " ^B " in url_line()), url_line())
     check("...the page keeps the bottom row", value("innerHeight") == h_on + 20 and "Split" not in foot())
-    check("...with the ^B badge at the right edge (nothing of the toast left after it)", url_line().rstrip().endswith("^B"), url_line())
+    check("...with the ^B badge and ≡ at the right edge (nothing of the toast left after them)", url_line().rstrip().endswith("^B  ≡"), url_line())
     click_hint("Split→ v", row=2)
+    away_box()
     check("...and clicking one does it", wait(lambda: sep_col() > 0), t.line(4))
-    t.key("escape"); time.sleep(0.4)
     t.key("ctrl+b"); time.sleep(0.3); click_hint("Resize r", row=2)
     check("resize hints show in the address line", wait(lambda: "Left h" in url_line()), url_line())
     c0 = sep_col(); click_hint("Left h", row=2)
@@ -313,6 +332,88 @@ try:
     check("^B i from off turns it back on", wait(lambda: "Address ^L" in foot()), foot())
     check("...and the page is one row shorter again", wait(lambda: value("innerHeight") == h_off - 20), (h_off, value("innerHeight")))
 
+    # ---- find: its footer steps through the matches
+    click_hint("Address ^L"); time.sleep(0.3)
+    t.type(f"{BASE}/find.html"); click_hint("Go Enter")
+    check("find.html shows", wait(lambda: value("document.title") == "find page"), value("location.href"))
+    click_hint("Find ^F")
+    check("Find opens the find bar; the footer has Next, Previous and Close",
+          wait_foot("Next Enter", "Previous Shift+Enter", "Close Esc") and "Find:" in url_line(), (foot(), url_line()))
+    t.type("needle")
+    check("...typing searches", wait(lambda: " 1/6" in url_line()), url_line())
+    click_hint("Next Enter")
+    check("Next goes to the next match", wait(lambda: " 2/6" in url_line()), url_line())
+    click_hint("Previous Shift+Enter")
+    check("Previous goes back", wait(lambda: " 1/6" in url_line()), url_line())
+    click_hint("Close Esc")
+    check("Close closes the find bar", wait(lambda: "Find:" not in url_line()) and wait_foot("Address ^L"), url_line())
+
+    # ---- the address box: its list, and the footer in it
+    click_hint("Address ^L")
+    check("the address box's footer moves through its list", wait_foot("Go Enter", "Down ↓", "Up ↑", "Cancel Esc"), foot())
+    t.type(">hint footer"); time.sleep(0.5)
+    check("the palette lists the footer with its keys", "Hint footer" in t.text() and "Ctrl+B i" in t.text(), t.text())
+    click_hint("Cancel Esc"); time.sleep(0.3)
+    click_hint("Address ^L"); time.sleep(0.3); t.type(">split")
+    picked = lambda: next((m.group(1) for m in [re.search(r"(\d+|–)/\d+ · ↑↓", t.text())] if m), None)
+    check("...typed text picks the first row", wait(lambda: picked() == "1"), picked())
+    click_hint("Down ↓")
+    check("Down picks the next row", wait(lambda: picked() == "2"), picked())
+    click_hint("Up ↑")
+    check("Up goes back", wait(lambda: picked() == "1"), picked())
+    click_hint("Cancel Esc")
+    check("Cancel closes the box, the page is back", wait(lambda: "Go to an address" not in t.text()) and wait_foot("Address ^L"), foot())
+    # A double-click on an action that opens a box doesn't also press what the footer shows there next.
+    n = len(tabs() or [])
+    i = foot().find("New tab ^T")
+    t.click_cell(i + 2, ROWS); t.click_cell(i + 2, ROWS)
+    check("a double-click on New tab opens one tab, its box still up",
+          wait(lambda: len(tabs() or []) == n + 1) and not time.sleep(1) and len(tabs() or []) == n + 1 and "Go to an address" in t.text(), tabs())
+    click_hint("Cancel Esc"); time.sleep(0.3)
+    click_hint("Close ^W")
+    check("...closed again", wait(lambda: len(tabs() or []) == n), tabs())
+
+    # ---- menus: the footer works them, and a menu over the footer has its clicks
+    t.click_cell(COLS - 1, 2)
+    check("the ≡ menu: the footer has Choose, Down, Up and Close", wait_foot("Choose Enter", "Down ↓", "Up ↑", "Close Esc"), foot())
+    check("...and the menu lists the footer", wait(lambda: any("Hint footer" in t.line(r) and "^B i" in t.line(r) for r in range(3, ROWS + 1))) or "▼" in t.text(), t.text())
+    t.key("escape"); time.sleep(0.4)
+    # (A tab's menu: short, well above the footer.)
+    t.click_cell(28, 1, button=2)
+    check("a tab's menu opens", wait(lambda: "Duplicate" in t.text()) and wait_foot("Choose Enter", "Close Esc"), foot())
+    n = len(tabs() or [])
+    click_hint("Down ↓"); click_hint("Down ↓"); click_hint("Choose Enter")
+    check("Down twice and Choose runs the second item (Duplicate)", wait(lambda: len(tabs() or []) == n + 1) and "Move to" not in t.text(), tabs())
+    wait_foot("Address ^L"); click_hint("Close ^W"); wait(lambda: len(tabs() or []) == n)
+    t.click_cell(28, 1, button=2); wait(lambda: "Duplicate" in t.text()); click_hint("Close Esc")
+    check("Close closes the menu", wait(lambda: "Duplicate" not in t.text()) and wait_foot("Address ^L"), foot())
+    t.click_cell(28, 1, button=2); wait(lambda: "Duplicate" in t.text())
+    t.click_cell(COLS - 2, ROWS); time.sleep(0.4)
+    check("a click on the footer's empty end closes a menu, no more", "Duplicate" not in t.text() and len(tabs() or []) == n, foot())
+
+    # ---- chromeless: no footer; its hints are on the line ^B shows, with the way back to the bars
+    t.key("ctrl+b"); time.sleep(0.2); t.key("v"); time.sleep(1); t.key("escape"); time.sleep(0.5)
+    click_hint("Address ^L"); time.sleep(0.3); t.type(">chromeless"); time.sleep(0.4); click_hint("Go Enter")
+    check("chromeless takes the footer away with the bars", wait(lambda: "Address ^L" not in foot() and "SPACES" not in t.text()), foot())
+    check("...the page has every row but its title", wait(lambda: value("innerHeight") == (ROWS - 1) * 20), value("innerHeight"))
+    t.key("ctrl+b")
+    check("chromeless: ^B lists the prefix's hints on the top line, with Show bars, the badge and ≡",
+          wait_foot("Split→ v", "Zoom z", "Cancel Esc", "Show bars F", row=1) and t.line(1).rstrip().endswith("^B  ≡") and "Sidebar" not in t.line(1), t.line(1))
+    check("...and nothing on the bottom row", "Split" not in foot(), foot())
+    click_hint("Resize r", row=1)
+    check("chromeless: resize's hints are there too", wait_foot("Left h", "Right l", "Done Esc", row=1) and "Down j" not in t.line(1), t.line(1))
+    width0 = value("innerWidth"); click_hint("Left h", row=1)
+    check("...and work", wait(lambda: value("innerWidth") not in (None, width0)), (width0, value("innerWidth")))
+    click_hint("Done Esc", row=1)
+    check("Done: the line goes", wait(lambda: "Done Esc" not in t.line(1)), t.line(1))
+    t.key("ctrl+b"); time.sleep(0.3); click_hint("Spaces w", row=1)
+    check("chromeless: the space picker's hints are on the top line", wait_foot("Open Enter", "Cancel Esc", row=1) and "SPACES" in t.line(2)[:22], (t.line(1), t.line(2)))
+    click_hint("Cancel Esc", row=1)
+    check("Cancel: the line and the sidebar go", wait(lambda: "Open Enter" not in t.line(1) and "SPACES" not in t.text()), t.line(1))
+    t.key("ctrl+b"); time.sleep(0.3); click_hint("Show bars F", row=1)
+    check("Show bars brings the bars and the footer back", wait(lambda: "SPACES" in t.text()) and wait_foot("Address ^L", "Keys ^B ?"), foot())
+    click_hint("Close ^W"); time.sleep(0.8)
+
     # ---- 140 columns with the sidebar: the prefix's essentials still fit (the rest go first)
     t.resize(140, ROWS); time.sleep(1.5)
     t.key("ctrl+b")
@@ -325,14 +426,14 @@ try:
     check("80 columns: ^B shows Footer, Keys and Cancel, not Zoom or Resize",
           wait(lambda: all(s in foot() for s in ("Footer i", "Keys ?", "Cancel Esc"))) and "Zoom" not in foot() and "Resize" not in foot(), foot())
     t.key("escape"); time.sleep(0.4)
-    check("80 columns: the normal footer keeps Keys and Hide", "Keys ^B?" in foot() and "Hide ^Bi" in foot(), foot())
+    check("80 columns: the normal footer keeps Keys and Hide", "Keys ^B ?" in foot() and "Hide ^B i" in foot(), foot())
     # ---- narrow: what doesn't fit is left out, never cut mid-action
     t.resize(60, ROWS); time.sleep(1.5)
     f = foot()
     t.key("ctrl+b"); time.sleep(0.2); t.key("w"); time.sleep(0.6)
     check("60 columns, two spaces: the picker keeps Open, New and Cancel", all(x in foot() for x in ("Open Enter", "New N", "Cancel Esc")), foot())
     t.key("escape"); time.sleep(0.4)
-    check("narrow: whole actions only, Keys and Hide kept", "Address ^L" in f and "New tab" not in f and f.rstrip().endswith("Keys ^B? · Hide ^Bi"), f)
+    check("narrow: whole actions only, Keys and Hide kept", "Address ^L" in f and "New tab" not in f and f.rstrip().endswith("Keys ^B ? · Hide ^B i"), f)
     t.resize(COLS, ROWS); time.sleep(1)
     # ---- a short terminal: the footer never hides a pane
     for _ in range(2):
@@ -342,6 +443,12 @@ try:
     check("6 rows, 3 stacked panes: the footer gives its row up rather than hide a pane", "Address" not in t.line(6), t.line(6))
     t.resize(COLS, 8); time.sleep(1.5)
     check("8 rows: room for both, the footer is back", "Address ^L" in t.line(8), t.line(8))
+    t.resize(COLS, 5); time.sleep(1.5)
+    check("5 rows: no footer row", "Address" not in t.line(5), t.line(5))
+    t.key("ctrl+b")
+    check("...^B's hints take the address line instead", wait_foot("Split→ v", "Cancel Esc", row=2), t.line(2))
+    click_hint("Cancel Esc", row=2)
+    check("...and a click on Cancel gives it back", wait(lambda: "Cancel Esc" not in t.line(2) and "←" in t.line(2)), t.line(2))
     # A long dialog in a short pane: the footer stays on top, so what shows there is what a click does.
     t.resize(COLS, 7); time.sleep(1.5)
     ctl("eval", "setTimeout(() => { window.r = confirm('LONG-QUESTION\\n' + 'line\\n'.repeat(8)) }, 50); 1")
@@ -349,6 +456,20 @@ try:
     i = t.line(7).find("Cancel Esc"); t.click_cell(i + 2, 7); time.sleep(0.5)
     check("...and Cancel there answers no", wait(lambda: value("window.r") is False), value("window.r"))
     t.resize(COLS, ROWS); time.sleep(1)
+
+    # ---- another terminal, in a light theme and with another leader: the footer has its colors and keys
+    t.key("ctrl+b"); time.sleep(0.3); t.key("d"); time.sleep(1.5); t.close()
+    t = Term(["bun", main, "attach", S, "--theme", "catppuccin-latte", "--leader", "ctrl-space"], cols=COLS, rows=ROWS, cwd=ROOT, env=ENV)
+    check("attached with Ctrl+Space as the leader: the footer names it", wait(lambda: "Split ^Space v" in foot() and "Hide ^Space i" in foot(), 20) and "^B" not in foot(), foot())
+    label, keys = cell("Address", ROWS), cell("^L", ROWS)
+    check("light theme: a light footer, its labels and keys dark on it",
+          lum(label.bg) > 0.8 and lum(label.bg) - lum(label.fg) > 0.4 and lum(keys.bg) - lum(keys.fg) > 0.4, (label, keys))
+    n = len(tabs() or [])
+    click_hint("Spaces ^Space w")
+    check("a click presses that leader", wait_foot("Open Enter"), foot())
+    click_hint("Cancel Esc")
+    click_hint("Hide ^Space i")
+    check("Hide's toast names it too", wait(lambda: "^Space i" in url_line() and "^B" not in url_line()), url_line())
 finally:
     if t:
         try:
