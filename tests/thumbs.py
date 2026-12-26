@@ -2,18 +2,21 @@
 """Hover thumbnails, end to end: real termium + real headless Helium in the
 Ghostty-like PTY of scripts/drive.py, with real SGR-pixel mouse motion.
 
-Usage: python3 tests/thumbs.py [outdir] [direct|text|placeholders ...]
+Usage: python3 tests/thumbs.py [outdir] [direct|text|placeholders|overlap|overlap-placeholders ...]
 
 Checks the tab preview (shows after a pause, clears when the pointer
 leaves, a click on it switches tab, a tab never drawn gets one), the space
 contact sheet (click switches space and tab), the spaces picker (Ctrl+B w),
 the text fallback (TERMIUM_THUMBNAILS=text) and unicode placeholders
-(TERMIUM_GRAPHICS=placeholders, as inside tmux).
+(TERMIUM_GRAPHICS=placeholders, as inside tmux). "overlap" is everything
+else on the same cells, in a light theme over a split tab: menus, the
+Ctrl+L popup, a dialog, chromeless mode; nothing of a thumbnail stays behind.
 """
-import json, os, shutil, socket, subprocess, sys, tempfile, time
+import io, json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from drive import Term
+from PIL import Image
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-thumbs-")
 os.makedirs(OUT, exist_ok=True)
@@ -79,8 +82,8 @@ def tab_col(t, label):
     i = t.line(1).find(label)
     return i + 1 if i >= 0 else None
 
-def start(env, name):
-    t = Term(["bun", MAIN, "-s", SESSION, "--incognito", f"{BASE}/page.html"], cols=160, rows=45, cwd=ROOT, env=env)
+def start(env, name, *flags):
+    t = Term(["bun", MAIN, "-s", SESSION, "--incognito", *flags, f"{BASE}/page.html"], cols=160, rows=45, cwd=ROOT, env=env)
     check(f"[{name}] first page loads", t.wait_text("termium test page", 40), t.line(1))
     t.wait_idle(0.8, 15)
     return t
@@ -88,6 +91,7 @@ def start(env, name):
 def setup_tabs(t, name):
     # Tab 2 (shown), and tab 3 opened in the background by an agent: never drawn.
     t.key("ctrl+t"); time.sleep(0.5); t.type(f"{BASE}/reader.html"); t.key("enter")
+    t.wait_for(lambda: (active(t) or {}).get("url", "").endswith("reader.html"), 20)
     t.wait_idle(1.0, 15); time.sleep(1.0)
     r = ctl(t, "open", f"{BASE}/anim.html", "--background")
     check(f"[{name}] background tab opened", r.returncode == 0, r.stdout + r.stderr)
@@ -321,11 +325,141 @@ def run_placeholders():
     finally:
         t.close()
 
+def run_overlap(graphics):
+    n = f"overlap {graphics}"
+    ph = graphics == "placeholders"
+    t = start({"TERMIUM_GRAPHICS": "placeholders"} if ph else {}, n, "--theme", "catppuccin-latte")
+    try:
+        # Tab 1; tab 2 (shown) split in two; tab 3 in the background: its preview lies across the divider.
+        t.key("ctrl+t"); time.sleep(0.5); t.type(f"{BASE}/reader.html"); t.key("enter")
+        t.wait_for(lambda: (active(t) or {}).get("url", "").endswith("reader.html"), 20)
+        ctl(t, "open", f"{BASE}/page.html?three", "--background")
+        t.key("ctrl+b"); t.key("v"); time.sleep(0.6); t.type(f"{BASE}/page.html?right"); t.key("enter")
+        ok = t.wait_for(lambda: (active(t) or {}).get("url", "").endswith("?right") and not active(t).get("loading"), 20)
+        check(f"[{n}] a split tab and two others", ok and len(tabs(t)) == 4, tabs(t))
+        away = lambda: move(t, 60, 40)
+        away(); t.wait_for(lambda: "agent:" not in t.line(2), 15); t.wait_idle(1.0, 10)
+
+        def pages():
+            """Where the pages' pictures are: cells (tmux) or placements, thumbnails left out."""
+            with t.lock:
+                if ph:
+                    return {(y, x): at for y, x, i, *at in t._placeholder_cells() if t.virtual[i][0] > 40}
+                return sorted(p for i, p in t.placements.items() if i not in thumb_ids())
+        def thumb_ids():
+            return {int(i) for i in re.findall(rb"a=T,f=100,i=(\d+),[^;]*,z=1[,;]", bytes(t.raw))}
+        def thumbs():
+            """Thumbnails the terminal still has (in tmux: pictures narrower than any pane here)."""
+            with t.lock:
+                return {i for i, size in t.virtual.items() if size[0] <= 40} if ph else set(t.placements) & thumb_ids()
+        chrome = lambda: re.sub("\U0010EEEE[\u0300-\U0001D244]*", " ", t.text())
+        base, base_text = pages(), chrome()
+        check(f"[{n}] both panes' pictures are up", len(t.virtual if ph else base) == 2, (t.virtual, t.placements))
+        def restored(what):
+            ok = t.wait_for(lambda: pages() == base and chrome() == base_text and not thumbs(), 6)
+            diff = [(a, b) for a, b in zip(base_text.split("\n"), chrome().split("\n")) if a != b][:4]
+            check(f"[{n}] {what}: the panes are as before, no thumbnail left", ok, (thumbs(), pages() == base, diff))
+        def hover3():
+            away(); move(t, tab_col(t, " 3 ") + 3, 1)
+            return t.wait_for(lambda: thumbs(), 6)
+
+        check(f"[{n}] tab preview over a split tab", hover3(), t.placements)
+        t.wait_idle(0.5, 5)
+        t.shot(f"{OUT}/overlap-{graphics}-split.png")
+        col, up = tab_col(t, " 3 "), thumbs()
+        with t.lock:
+            label = t.screen.buffer[1][col + 1].bg
+            i = max(up, default=None)
+            edge = Image.open(io.BytesIO(t.images[i])).convert("RGB").getpixel((0, 0)) if i else None
+        check(f"[{n}] its label and frame are in the light theme's colors", (label, edge) == ("bcc0cc", (0xac, 0xb0, 0xbe)), (label, edge))
+        if ph:
+            box = t.placeholder_images().get(i)
+            now = pages()
+            r, c, w, h = box or (0, 0, 0, 0)
+            left = {k: v for k, v in base.items() if not (r - 1 <= k[0] < r - 1 + h and c - 1 <= k[1] < c - 1 + w)}
+            check(f"[{n}] the page cells around the preview keep their place", box and now == left and len(left) < len(base),
+                  (box, len(base), len(left), len(now)))
+        away(); restored("pointer away")
+
+        hover3()
+        t.click_cell(tab_col(t, " 3 ") + 3, 1, button=2)
+        check(f"[{n}] right-click on a tab with its preview up opens the tab's menu", t.wait_text("Duplicate", 5) and t.wait_for(lambda: not thumbs(), 3), thumbs())
+        time.sleep(0.8)
+        check(f"[{n}] ...and no preview comes over the menu", not thumbs() and "Duplicate" in t.text(), thumbs())
+        t.shot(f"{OUT}/overlap-{graphics}-menu.png")
+        t.key("escape"); time.sleep(0.3)
+        t.key("ctrl+b"); t.key("2"); away(); restored("tab menu closed, its tab left again")  # (a right-click selects the tab)
+
+        hover3(); t.key("ctrl+l")
+        check(f"[{n}] Ctrl+L with a preview up: just the popup", t.wait_text("Go to an address", 5) and t.wait_for(lambda: not thumbs(), 3), thumbs())
+        move(t, tab_col(t, " 1 ") + 3, 1); time.sleep(0.8)
+        check(f"[{n}] no preview while the popup is up", not thumbs())
+        t.key("escape"); time.sleep(0.3); away(); restored("popup closed")
+
+        # The sheet of a space, from the sidebar, then its menu; and the picker's.
+        move(t, 5, 3)
+        check(f"[{n}] space sheet over a split tab", t.wait_text("· 3 tabs", 5) and t.wait_for(lambda: len(thumbs()) == 3, 8), thumbs())
+        t.shot(f"{OUT}/overlap-{graphics}-sheet.png")
+        t.click_cell(5, 3, button=2)
+        check(f"[{n}] right-click on the space opens its menu", t.wait_text("Rename space", 5) and "· 3 tabs" not in t.text())
+        t.key("escape"); away(); restored("space menu closed")
+        t.key("ctrl+b"); t.key("w")
+        check(f"[{n}] the picker's sheet", t.wait_text("· 3 tabs", 5) and t.wait_for(lambda: len(thumbs()) == 3, 8), thumbs())
+        t.click_cell(5, 3, button=2)
+        check(f"[{n}] right-click on a space in the picker opens its menu", t.wait_text("Rename space", 5) and "· 3 tabs" not in t.text())
+        t.key("escape"); away(); restored("space menu from the picker closed")
+
+        # A dialog that comes up under the picker shows; the terminal resized under a sheet.
+        ctl(t, "eval", "setTimeout(() => alert('first line\\nsecond line'), 2500); 0", str((active(t) or {}).get("id")))
+        t.key("ctrl+b"); t.key("w")
+        check(f"[{n}] the picker again", t.wait_text("· 3 tabs", 2.4))
+        check(f"[{n}] a page's dialog shows over the picker's sheet", t.wait_for(
+            lambda: any("second line" in ln for ln in t.text().split("\n")[2:]) and "· 3 tabs" not in t.text() and not thumbs(), 6), t.text()[:900])
+        t.key("escape"); time.sleep(0.3); t.key("enter"); restored("dialog answered")
+        move(t, 5, 3); t.wait_text("· 3 tabs", 5)
+        t.resize(120, 30); time.sleep(1.0); away(); time.sleep(0.5); t.resize(160, 45)
+        restored("resized with a sheet up")
+
+        # A double-click on the preview switches tab; the page gets neither click.
+        third = next((x["id"] for x in tabs(t) if x["url"].endswith("?three")), None)
+        listen(t, third)
+        hover3()
+        c3 = tab_col(t, " 3 ") + 5
+        move(t, c3, 2); move(t, c3, 6)
+        t.click_cell(c3, 6); time.sleep(0.12); t.click_cell(c3, 6)
+        ok = t.wait_for(lambda: (active(t) or {}).get("id") == third, 5)
+        time.sleep(0.6)
+        check(f"[{n}] a double-click on the preview switches tab, unseen by the page", ok and events(t, third) == [], (active(t), events(t, third)))
+        t.key("ctrl+b"); t.key("2"); away(); t.wait_idle(0.8, 5)
+
+        # Chromeless: no tabs or sidebar to point at; the picker brings the sidebar and its sheet.
+        t.key("ctrl+b"); t.key("shift+f")
+        ok = t.wait_for(lambda: "SPACES" not in t.text(), 5)
+        t.wait_for(lambda: "Chromeless" not in t.line(1), 6); t.wait_idle(0.8, 5)
+        move(t, 5, 1); move(t, 5, 3); time.sleep(0.9)
+        check(f"[{n}] chromeless: nothing to preview at the edges", ok and not thumbs(), t.line(1))
+        rects = lambda: sorted(t.placeholder_images().values()) if ph else pages()
+        bare = rects()
+        t.key("ctrl+b"); t.key("w")
+        check(f"[{n}] chromeless: the picker shows its sheet", t.wait_text("· 3 tabs", 5) and t.wait_for(lambda: len(thumbs()) == 3, 8), thumbs())
+        t.shot(f"{OUT}/overlap-{graphics}-chromeless.png")
+        t.key("escape")
+        ok = t.wait_for(lambda: "· 3 tabs" not in t.text() and rects() == bare, 6)
+        # (The pages' ids may be new ones: what's left are exactly the two panes' pictures.)
+        with t.lock:
+            left = len(t.virtual if ph else t.placements)
+        check(f"[{n}] chromeless: the pages fill the screen again, no thumbnail left", ok and t.wait_for(lambda: len(t.virtual if ph else t.placements) == 2, 3), (bare, rects(), left))
+        check(f"[{n}] no broken picture transfers", t.violations == 0, t.violation_log)
+    finally:
+        t.close()
+
 try:
-    which = sys.argv[2:] or ["direct", "text", "placeholders"]
+    which = sys.argv[2:] or ["direct", "text", "placeholders", "overlap", "overlap-placeholders"]
     if "direct" in which: run_direct()
     if "text" in which: run_text()
     if "placeholders" in which: run_placeholders()
+    if "overlap" in which: run_overlap("direct")
+    if "overlap-placeholders" in which: run_overlap("placeholders")
 finally:
     srv.terminate()
 print(f"\n{len(failures)} failed" if failures else "\nall passed", f"(shots in {OUT})")
