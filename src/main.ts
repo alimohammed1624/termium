@@ -7,12 +7,13 @@
 
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { killSession, listSessions, runClient, runningSessions } from "./client";
+import { killSession, listSessions, runClient, runningSessions, sessionInfo } from "./client";
 import { runCtl, runDevtools, startSession } from "./ctl";
+import { prepareSplit, type PreparedSplit, type SplitDir } from "./host-split";
 import { SKILL } from "./skill";
 import { runServer, stateDir, type LaunchOptions } from "./server";
 import { DEFAULT_SESSION, readRestore, savedLaunch, validSessionName } from "./session";
-import { parseLeader } from "./leader";
+import { chooseLeader, hostPrefixes, leaderLabel, parseLeader } from "./leader";
 import { restoreTerminal } from "./terminal";
 import { DEFAULT_SEARCH } from "./text";
 import { THEMES, isTheme, type ThemeName } from "./theme";
@@ -36,6 +37,9 @@ const HELP = `termium ${VERSION}: a Chromium (Helium) browser in your terminal
 Usage:
   termium [options] [url]      attach to the session, starting it if needed
                                (a url opens in a new tab of a running session)
+  termium open [options] [url] --split right|down
+                               open it in a new split of the terminal termium runs in
+                               (tmux, herdr or kitty), next to the current pane
   termium attach [name]        attach to a running session
   termium ls                   list sessions
   termium kill [name]          end a session (stops its browser)
@@ -60,6 +64,9 @@ Options:
   --incognito           use a throwaway profile that is deleted when the session ends
   --scale <n>           device pixels per CSS pixel (default: follows the terminal's cell size)
   --search <url>        search URL with %s for the query (default: DuckDuckGo, or $TERMIUM_SEARCH)
+  --split right|down    (open) show the session in a new split of the terminal termium runs in
+                        (tmux, herdr or kitty), instead of in this pane. For termium's own
+                        splits, press the leader then v or -
   --leader <key>        the key that starts termium's key commands: ctrl-space, ctrl-a...
                         (default: Ctrl+B; Ctrl+Space inside tmux or herdr when they use
                         Ctrl+B; or $TERMIUM_LEADER). It's this terminal's, not the session's
@@ -86,6 +93,8 @@ interface Args extends LaunchOptions {
   /** The launch options given, by flag, for the "already running" message. */
   launchFlags: string[];
   noUpdateCheck: boolean;
+  /** --split: shown in a new split of the host terminal (not one of termium's own). */
+  split: SplitDir | null;
   /** The leader asked for (--leader, else TERMIUM_LEADER), as a combo. */
   leader?: string;
   /** Whether it came from --leader (a restart passes it on). */
@@ -102,6 +111,7 @@ function parseArgs(argv: string[]): Args {
     session: DEFAULT_SESSION,
     launchFlags: [],
     noUpdateCheck: false,
+    split: null,
     leaderFlag: false,
     chromeless: false,
     theme: "auto",
@@ -115,7 +125,8 @@ function parseArgs(argv: string[]): Args {
   let sessionGiven = false;
   let i = 0;
   const first = argv[0];
-  if (first === "attach") args.command = "attach";
+  if (first === "open") i = 1;
+  else if (first === "attach") args.command = "attach";
   else if (first === "ls" || first === "list") args.command = "ls";
   else if (first === "kill") args.command = "kill";
   else if (first === "__server") args.command = "server";
@@ -153,6 +164,12 @@ function parseArgs(argv: string[]): Args {
         sessionGiven = true;
         break;
       case "--no-update-check": args.noUpdateCheck = true; break;
+      case "--split": {
+        const d = value();
+        if (d !== "right" && d !== "down") fail(`--split goes right or down, not "${d}"`);
+        args.split = d;
+        break;
+      }
       case "--leader": {
         const p = parseLeader(value());
         if ("error" in p) fail(p.error);
@@ -217,6 +234,7 @@ function parseArgs(argv: string[]): Args {
   }
   if (!validSessionName(args.session)) fail(`bad session name "${args.session}" (letters, digits, . _ -; up to 64)`);
   if (!searchFromFlag && !args.search.includes("%s")) fail("TERMIUM_SEARCH needs a %s placeholder");
+  if (args.split && args.command !== "open") fail(`--split only applies to termium open`);
   const terminal = args.command === "open" || args.command === "attach";
   if (terminal && !args.leaderFlag && process.env.TERMIUM_LEADER) {
     const p = parseLeader(process.env.TERMIUM_LEADER);
@@ -318,10 +336,54 @@ async function update(): Promise<never> {
   process.exit(0);
 }
 
+/**
+ * `termium open --split DIR`: asks the host terminal for a split next to this
+ * pane, and the termium there attaches to the session or starts it. What can
+ * be refused beforehand is refused here, with nothing done.
+ */
+async function openSplit(args: Args): Promise<never> {
+  const cannot = (why: string): never => {
+    const leader = leaderLabel(chooseLeader(args.leader, hostPrefixes()));
+    console.error(`termium: ${why}. Use termium's own splits instead (${leader} v or -), or run termium attach${args.session === DEFAULT_SESSION ? "" : ` ${args.session}`} in a split of your own.`);
+    process.exit(1);
+  };
+  // The new pane runs this same termium without --split: it attaches to the
+  // session, starting it if needed, and a URL opens in a new tab shown there
+  // (as when a person runs it). Whatever goes wrong there stays on screen.
+  const pane = serverArgv({ ...args, url: null });
+  pane.splice(pane.indexOf("__server"), 1);
+  // Given, if only to be refused by a running session (serverArgv leaves the default out).
+  if (args.launchFlags.includes("--search") && !pane.includes("--search")) pane.push("--search", args.search);
+  if (args.noUpdateCheck) pane.push("--no-update-check");
+  // The new terminal's own choices (TERMIUM_LEADER and TERMIUM_THEME are passed on in its environment).
+  if (args.leaderFlag && args.leader) pane.push("--leader", args.leader);
+  if (args.themeFromFlag) pane.push("--theme", args.theme);
+  if (args.chromeless) pane.push("--chromeless");
+  if (args.url) pane.push(args.url);
+  // Nothing is done unless the host can make the split.
+  let split: PreparedSplit;
+  try {
+    split = prepareSplit(args.split!, pane, true);
+  } catch (e: any) {
+    cannot(e?.message ?? String(e));
+  }
+  if (args.launchFlags.length && (await sessionInfo(args.session).catch(() => null))) {
+    console.error(`termium: session "${args.session}" is already running, and ${args.launchFlags.join(", ")} only apply when starting one`);
+    process.exit(1);
+  }
+  try {
+    const id = split!.make();
+    console.log(`opened a new ${split!.host} split (pane ${id}) for session "${args.session}"`);
+  } catch (e: any) {
+    cannot(e?.message ?? String(e));
+  }
+  process.exit(0);
+}
+
 async function main(): Promise<void> {
   // Agents' commands have options of their own.
   const argv = process.argv.slice(2);
-  if (argv[0] === "ctl") return runCtl(argv.slice(1));
+  if (argv[0] === "ctl") return runCtl(argv.slice(1), selfArgv());
   if (argv[0] === "devtools") return runDevtools(argv.slice(1));
   const args = parseArgs(argv);
   switch (args.command) {
@@ -344,6 +406,8 @@ async function main(): Promise<void> {
       return startSession({ name: args.session, url: args.url, launchFlags: args.launchFlags, serverArgv: serverArgv(args) });
     }
     case "open":
+      if (args.split) return openSplit(args);
+    // falls through
     case "attach": {
       // A restart's snapshot waiting for this session (a restart now, or
       // one that failed to start): unless other launch options are given,

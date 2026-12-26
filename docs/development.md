@@ -24,6 +24,7 @@ python3 tests/lifecycle.py               # second instances, kill -9 recovery, b
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
+python3 tests/host-splits.py /tmp/splits # open --split and ctl split in tmux and herdr
 python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/split.py                   # split arrows, divider drags, equalize and reset
 python3 tests/history.py                 # the ← / → history menu
@@ -34,9 +35,9 @@ python3 tests/toast.py                   # toasts: stacking, timers, hover, clic
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 ```
 
-`tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
-if herdr is installed); it starts its own tmux server and herdr session
-and removes them. `tests/ghostty-flicker.py` is a manual check in a real
+`tests/multiplexers.py` and `tests/host-splits.py` need tmux 3.3 or later
+(and run the herdr part if herdr is installed); they start their own tmux
+server and herdr session and remove them. `tests/ghostty-flicker.py` is a manual check in a real
 Ghostty window (see its header): it captures the window over and over while
 browsing and counts frames where a page shows no picture.
 

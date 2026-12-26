@@ -29,7 +29,16 @@ termium kill agent                  # end a session you started
   an older termium is "already running (… no agent control)": exit 0
   without a URL, 1 with one (it can't be opened there).
 - The person can watch your session with `termium attach agent` in a
-  pane of their own.
+  pane of their own. Or show it to them yourself: inside tmux, herdr or
+  kitty, `termium ctl -s agent split right [URL]` (or `down`) opens a
+  split next to your pane that attaches to the session, and leaves the
+  focus where it was; a URL opens in a new tab shown there (`ctl tabs`
+  then lists it with `*`). Prints the host and the new pane (`--json`:
+  `{host, pane}`). Exit 1 where the terminal can't split (Ghostty,
+  WezTerm, kitty without remote control or outside its splits layout, tmux
+  with allow-passthrough off, no multiplexer); nothing is opened then: ask
+  the person to attach. A terminal already attached to that session is
+  detached by it (one terminal at a time).
 
 ## Driving a page: snapshot, act by id, wait, verify
 
@@ -67,6 +76,7 @@ then on (after `--no-wait`, look in `tabs`).
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
 | `wait load\|selector CSS\|text TEXT\|url PART [--gone]` | wait until it's there (or gone) |
 | `dialog accept\|dismiss [TEXT]` | answer an alert/confirm/prompt/"Leave page?" |
+| `split right\|down [URL]` | show the session in a new split of your tmux, herdr or kitty pane |
 | `chromeless [on\|off\|toggle]` | hide or show termium's bars in the terminal (no argument: say which) |
 
 Options: `--tab N` (`-t N`) for commands that act on a tab, `--json` for
