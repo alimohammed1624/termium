@@ -1468,9 +1468,16 @@ export class App {
       const now = Date.now();
       let moving = false;
       for (const page of this.pages.values()) {
-        if (page.load && !bar(page.load, now)) page.load = undefined;
-        else if (page.load && (page.load.end || now - page.load.since < STILL_MS)) moving = true;
-        if (page.load && !page.load.end && now - page.load.start > LINE_MS) page.barAway = true;
+        const l = page.load;
+        if (!l) continue;
+        if (!bar(l, now)) {
+          page.load = undefined;
+          continue;
+        }
+        // (Chromeless, the line's own limit counts from the last address gone to, which can come late into a load.)
+        const lineUp = now - l.start <= LINE_MS;
+        if (!l.end && !lineUp) page.barAway = true;
+        if (l.end || lineUp || now - l.since < STILL_MS) moving = true;
       }
       if (!moving || this.closingAll) {
         clearInterval(this.progressTimer!);
