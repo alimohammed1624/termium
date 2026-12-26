@@ -2664,6 +2664,8 @@ export class App {
     if (!this.started || this.closingAll || !this.attached) return;
     // A dialog or file chooser hidden by another prompt comes back once that's done.
     this.syncPrompt();
+    // Nor does pick mode keep the keys from a question.
+    if (this.mode === "pick" && this.prompt) this.cancelPick(false, "question");
     // A question that comes up under a menu (a dialog, "Quit anyway?") is what to answer now: the menu goes.
     if (this.menu && this.prompt && this.prompt !== this.menuPrompt) {
       this.menu = null;
@@ -4126,7 +4128,6 @@ export class App {
     }
     if (this.mode === "resize") return this.resizeKey(combo);
     if (this.mode === "spaces") return this.spacesKey(combo);
-    if (this.mode === "pick" && this.prompt) this.cancelPick(false, "question");
     if (this.mode === "pick") {
       // Only Esc (and Ctrl+Q, above): keys never reach the page while picking.
       if (combo === "escape") this.cancelPick(true);
@@ -5006,7 +5007,6 @@ export class App {
       if (ev.action === "release") return;
     }
 
-    if (this.mode === "pick" && this.prompt) this.cancelPick(false, "question");
     // (A button held since before pick mode, on a page or a divider: its release still goes there.)
     const heldRelease = ev.action === "release" && (this.drag || (this.mouseCapture && this.mouseButtons));
     if (this.mode === "pick" && !heldRelease) return this.pickMouse(ev, col, row, px, py);
