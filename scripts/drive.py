@@ -129,7 +129,11 @@ class Term:
             if cwd:
                 os.chdir(cwd)
             e = dict(os.environ, TERM="xterm-ghostty", **env)
-            e.pop("TMUX", None)  # we are the terminal here, not whatever tmux runs this script
+            # We are the terminal here, not whatever tmux or herdr runs this
+            # script (termium would take their prefix, and pick another leader).
+            for k in ("TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "TERMIUM_LEADER"):
+                if k not in env:
+                    e.pop(k, None)
             os.execvpe(argv[0], argv, e)
         self._set_size()
         self.alive = True
@@ -207,9 +211,9 @@ class Term:
         hold = b""
         if start >= 0 and buf.find(b"\x1b\\", start) < 0:
             buf, hold = buf[:start], buf[start:]
-        elif buf.endswith(b"\x1b"):
-            # Could be the start of an APC split across reads.
-            buf, hold = buf[:-1], b"\x1b"
+        elif cut := re.search(rb"\x1b(\[[0-9:;<=>?]*)?$", buf):
+            # The start of an APC, or of a CSI (a colour, rewritten below), split across reads.
+            buf, hold = buf[:cut.start()], cut.group(0)
         self._answer_queries(buf)
         text = bytearray()
         pos = 0
@@ -440,6 +444,12 @@ class Term:
         with self.lock:
             return self.screen.display[row - 1]
 
+    def notes(self) -> str:
+        """The text under the address line in one line, without toasts' close
+        marks and timer lines: a toast's text may be wrapped over several."""
+        with self.lock:
+            return " ".join("\n".join(self.screen.display[2:]).replace("✕", " ").replace("▂", " ").split())
+
     def wait_for(self, pred, timeout=20.0, interval=0.1) -> bool:
         end = time.time() + timeout
         while time.time() < end:
@@ -482,17 +492,7 @@ class Term:
                     font = ImageFont.truetype(f, int(ch * 0.7))
                     break
             font = font or ImageFont.load_default()
-            for y in range(self.rows):
-                line = self.screen.buffer[y]
-                for x in range(self.cols):
-                    cell = line[x]
-                    bgc = _color(cell.bg, (30, 30, 46))
-                    fgc = _color(cell.fg, (205, 214, 244))
-                    if cell.reverse:
-                        bgc, fgc = fgc, bgc
-                    draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
-                    if cell.data.strip():
-                        draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
+            # Pictures lie below the text and below cells with a background of their own (see BELOW_CELLS).
             for i in sorted(self.placements):
                 row, col, c, r = self.placements[i]
                 im = Image.open(io.BytesIO(self.images[i])).convert("RGB")
@@ -504,6 +504,18 @@ class Term:
                     c, r = self.virtual[i]
                     scaled[i] = Image.open(io.BytesIO(self.images[i])).convert("RGB").resize((c * cw, r * ch))
                 img.paste(scaled[i].crop((pc * cw, pr * ch, (pc + 1) * cw, (pr + 1) * ch)), (x * cw, y * ch))
+            for y in range(self.rows):
+                line = self.screen.buffer[y]
+                for x in range(self.cols):
+                    cell = line[x]
+                    bgc = _color(cell.bg, (30, 30, 46))
+                    fgc = _color(cell.fg, (205, 214, 244))
+                    if cell.reverse:
+                        bgc, fgc = fgc, bgc
+                    if cell.reverse or cell.bg != "default":
+                        draw.rectangle([x * cw, y * ch, (x + 1) * cw - 1, (y + 1) * ch - 1], fill=bgc)
+                    if cell.data.strip() and cell.data[0] != "\U0010eeee":  # (a placeholder: part of a picture)
+                        draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
         img.save(path)
         return path
 
@@ -627,7 +639,13 @@ class Term:
 
     def _cleanup(self):
         if self.own_runtime:
-            self.stop_server()
+            # Every session in it, whatever its name: one detached, or left asking "Quit anyway?", still runs.
+            try:
+                names = [f[:-4] for f in os.listdir(os.path.join(self.runtime_dir, "termium")) if f.endswith(".pid")]
+            except OSError:
+                names = []
+            for name in names:
+                self.stop_server(name)
         if self.own_root:
             shutil.rmtree(self.own_root, ignore_errors=True)
             self.own_root = None

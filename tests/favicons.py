@@ -166,7 +166,7 @@ try:
             got = colour_of(png) if png else None
             check(f"{name} icon in its tab", got is not None and all(abs(a - b) < 40 for a, b in zip(got, rgb)), (col, sorted(placed), got))
         for name in ("none", "csp"):
-            check(f"{name}: a dot, no picture", tabs[name] - 1 not in placed and line[tabs[name] - 2] == "●", line)
+            check(f"{name}: a dot, no picture", tabs[name] - 1 not in placed and line[tabs[name] - 2] == "•", line)
         # The icon is drawn at the cell's pixel size, two cells wide.
         some = next(iter(placed.values()), None)
         if some:
@@ -174,7 +174,7 @@ try:
             check("icon is two cells' pixels", im.size == (2 * t.cell_w, t.cell_h), im.size)
         # Sidebar: the active space's current tab (the last one opened: no icon).
         side = icons_on_row(t, 3)
-        check("sidebar shows the current tab's dot", "●" in t.line(3)[3:8] and not side, (t.line(3), side))
+        check("sidebar shows the current tab's dot", "•" in t.line(3)[3:8] and not side, (t.line(3), side))
         t.shot(f"{OUT}/01-tabs.png")
 
         # Switch to the png tab: the sidebar shows its icon; nothing flickers.
@@ -222,8 +222,8 @@ try:
         t.key("ctrl+l"); time.sleep(0.3); t.type(url("none")); t.key("enter")
         t.wait_for(lambda: "none page" in t.line(1), 10); time.sleep(2); t.wait_idle(0.6, 5)
         got, ch = tab_icon("none")
-        check("navigating to a page without an icon: a dot", got is None and ch == "●", (got, ch, t.line(1)))
-        check("...and the sidebar shows no picture", not icons_on_row(t, 3) and "●" in t.line(3)[3:8], t.line(3))
+        check("navigating to a page without an icon: a dot", got is None and ch == "•", (got, ch, t.line(1)))
+        check("...and the sidebar shows no picture", not icons_on_row(t, 3) and "•" in t.line(3)[3:8], t.line(3))
         # Another site: its own icon, in the tab and the sidebar.
         t.key("ctrl+l"); time.sleep(0.3); t.type(url("ico")); t.key("enter")
         t.wait_for(lambda: "ico page" in t.line(1), 10); time.sleep(2); t.wait_idle(0.6, 5)
@@ -346,7 +346,7 @@ try:
         with t.lock:
             chrome = [p for p in t.placements.values() if p[0] <= 2]
         dots = [line[line.find(f"{n} page") - 2] for n in FIRST]
-        check("placeholders: dots, no pictures in the chrome", not chrome and dots == ["●"] * len(FIRST), (chrome, dots))
+        check("placeholders: dots, no pictures in the chrome", not chrome and dots == ["•"] * len(FIRST), (chrome, dots))
         t.shot(f"{OUT}/04-placeholders.png")
 finally:
     for s in servers:

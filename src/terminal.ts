@@ -120,6 +120,9 @@ export function restoreTerminal(): void {
     outSync(
       wrapGraphics([...ownImages].map(deleteImage).join("")) + // delete our pictures
         `${ESC}[<u` + // pop kitty keyboard flags
+        // Usual pointer back (OSC 22: a hand over clickable chrome); before
+        // mouse reporting goes off, as Ghostty picks its text pointer then.
+        `${ESC}]22;default${ESC}\\${ESC}]22;${ESC}\\` +
         `${ESC}[?2004l${ESC}[?1016l${ESC}[?1006l${ESC}[?1003l` +
         `${ESC}[0m${ESC}[0 q${ESC}[?25h` + // default cursor shape, visible
         `${ESC}[?1049l`,
@@ -156,6 +159,16 @@ export function querySizes(): void {
 const CHUNK = 4096;
 
 /**
+ * z-index that puts a picture under text and under cells with a background
+ * colour of their own (kitty graphics protocol: below INT32_MIN / 2), so
+ * toasts drawn as text over a page show on top of its picture. Cells with
+ * the default background (all of a pane's) still show the picture.
+ */
+export const BELOW_CELLS = -1_073_741_825;
+/** Under text, but over cells' backgrounds: a picture in the chrome, whose cells all have one. */
+export const ABOVE_CELLS = -1;
+
+/**
  * Transmits a base64 PNG as image `id`, places it at (row, col) scaled to
  * cols x rows cells, then frees the image `replaces` so the swap has no
  * visible gap. With `skipY`, the image's top `skipY` pixels are left out.
@@ -169,6 +182,7 @@ export function drawImage(
   cols: number,
   rows: number,
   skipY = 0,
+  z = BELOW_CELLS,
 ): string {
   const parts: string[] = [`${ESC}[${row};${col}H`];
   const crop = skipY > 0 ? `,y=${skipY}` : "";
@@ -176,9 +190,35 @@ export function drawImage(
     const chunk = base64Png.slice(i, i + CHUNK);
     const more = i + CHUNK < base64Png.length ? 1 : 0;
     const ctrl =
-      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${crop},m=${more}` : `m=${more}`;
+      i === 0 ? `a=T,f=100,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${crop},m=${more}` : `m=${more}`;
     parts.push(`${ESC}_G${ctrl};${chunk}${ST}`);
   }
+  if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
+  return parts.join("");
+}
+
+/**
+ * Like drawImage, but shows only some pieces of the picture: each piece is
+ * a cell rectangle and the part of the picture (in pixels) drawn there.
+ * Used to leave a hole for text drawn over a page (an open menu): text
+ * under a picture would be hidden.
+ */
+export function drawImagePieces(
+  base64Png: string,
+  id: number,
+  replaces: number | null,
+  pieces: { row: number; col: number; cols: number; rows: number; x: number; y: number; w: number; h: number }[],
+): string {
+  const parts: string[] = [];
+  for (let i = 0; i < base64Png.length; i += CHUNK) {
+    const chunk = base64Png.slice(i, i + CHUNK);
+    const more = i + CHUNK < base64Png.length ? 1 : 0;
+    parts.push(`${ESC}_G${i === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`};${chunk}${ST}`);
+  }
+  pieces.forEach((p, k) => {
+    parts.push(`${ESC}[${p.row};${p.col}H`);
+    parts.push(`${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`);
+  });
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
   return parts.join("");
 }
@@ -282,8 +322,21 @@ export function transmitVirtual(base64Png: string, id: number, cols: number, row
 }
 
 /** Places image `id`, which the terminal already has, where drawImage would (in place of where it was). */
-export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0): string {
-  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0, z = BELOW_CELLS): string {
+  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+}
+
+/**
+ * Placeholder text for part of one row of an image: `n` cells at (row,
+ * col) showing its row `imgRow` from column `imgCol` on. The first cell
+ * carries all its marks, so it doesn't depend on the cell to its left (text
+ * drawn over the image's cells, a menu, breaks that chain).
+ */
+export function placeholderSpan(high: number, colour: number, rgb: boolean, row: number, col: number, imgRow: number, imgCol: number, n: number): string {
+  if (n <= 0 || imgRow >= PLACEHOLDER_MAX || imgCol >= PLACEHOLDER_MAX) return "";
+  const fg = rgb ? `38;2;${(colour >> 16) & 0xff};${(colour >> 8) & 0xff};${colour & 0xff}` : `38;5;${colour & 0xff}`;
+  const bare = "\u{10EEEE}".repeat(Math.max(0, Math.min(n, PLACEHOLDER_MAX - imgCol) - 1));
+  return `${ESC}[0m${ESC}[${fg}m${ESC}[${row};${col}H\u{10EEEE}${DIACRITICS[imgRow]}${DIACRITICS[imgCol]}${DIACRITICS[high & 0xff]}${bare}${ESC}[0m`;
 }
 
 /**

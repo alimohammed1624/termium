@@ -7,12 +7,31 @@ function layer() {
 }
 
 describe("IconLayer", () => {
+  test("text drawn over a row puts its icons back, and the next redraw draws their cells too", () => {
+    let id = 10;
+    const layer = new IconLayer(() => id++);
+    layer.begin();
+    layer.cell(1, 5, 2, "a", "PNG");
+    layer.cell(3, 7, 2, "b", "PNG");
+    layer.end();
+    const again = layer.again("\x1b[1;4H lit tab ");
+    expect(again).toContain("\x1b[1;5H\x1b_Ga=p,i=10,p=1,q=2,C=1,z=-1");
+    expect(again).not.toContain("i=11");
+    layer.begin();
+    expect(layer.cell(1, 5, 2, "a", "PNG")).toBe("  ");
+    expect(layer.cell(3, 7, 2, "b", "PNG")).toBe("\x1b[2C");
+    const { draw, stale } = layer.end();
+    expect(draw).toContain("a=p,i=10");
+    expect(draw).not.toContain("a=T");
+    expect(stale).toEqual([]);
+  });
+
   test("places a new icon under spaces, then leaves it (and its cells) alone", () => {
     const l = layer();
     l.begin();
     expect(l.cell(1, 5, 2, "a", "PNG")).toBe("  ");
     let r = l.end();
-    expect(r.draw).toContain("\x1b[1;5H\x1b_Ga=T,f=100,i=10,p=1,q=2,C=1,c=2,r=1");
+    expect(r.draw).toContain("\x1b[1;5H\x1b_Ga=T,f=100,i=10,p=1,q=2,C=1,z=-1,c=2,r=1");
     expect(r.stale).toEqual([]);
 
     l.begin();

@@ -5,7 +5,7 @@
 // (through tmux), a dot in a colour taken from the site's host stands in.
 
 import type { CDP } from "./cdp";
-import { drawImage } from "./terminal";
+import { ABOVE_CELLS, drawImage, placeImage } from "./terminal";
 
 /** What Favicons needs of a page. */
 export interface IconPage {
@@ -439,9 +439,19 @@ export class Favicons {
  * New pictures are placed after the text and the replaced ones deleted
  * after that, in the same synchronized update, so nothing blinks.
  */
+interface Placed {
+  id: number;
+  key: string;
+  row: number;
+  col: number;
+  cols: number;
+  /** Its cells were drawn over since (see again): the next redraw draws them too. */
+  over?: boolean;
+}
+
 export class IconLayer {
-  private shown = new Map<string, { id: number; key: string }>();
-  private next = new Map<string, { id: number; key: string }>();
+  private shown = new Map<string, Placed>();
+  private next = new Map<string, Placed>();
   private queued = "";
 
   constructor(private newId: () => number) {}
@@ -461,12 +471,14 @@ export class IconLayer {
     const where = `${row},${col}`;
     const old = this.shown.get(where);
     if (old && old.key === key) {
-      this.next.set(where, old);
-      return `\x1b[${cols}C`;
+      this.next.set(where, { ...old, over: false });
+      if (!old.over) return `\x1b[${cols}C`;
+      this.queued += placeImage(old.id, row, col, cols, 1, 0, ABOVE_CELLS);
+      return " ".repeat(cols);
     }
     const id = this.newId();
-    this.next.set(where, { id, key });
-    this.queued += drawImage(png, id, null, row, col, cols, 1);
+    this.next.set(where, { id, key, row, col, cols });
+    this.queued += drawImage(png, id, null, row, col, cols, 1, 0, ABOVE_CELLS);
     return " ".repeat(cols);
   }
 
@@ -479,6 +491,20 @@ export class IconLayer {
     const draw = this.queued;
     this.queued = "";
     return { draw, stale };
+  }
+
+  /**
+   * Text (`drawn`) went over some rows (a tab lit up under the pointer):
+   * puts back the pictures there, for terminals where text erases them.
+   */
+  again(drawn: string): string {
+    let s = "";
+    for (const p of this.shown.values()) {
+      if (!drawn.includes(`\x1b[${p.row};`)) continue;
+      p.over = true;
+      s += placeImage(p.id, p.row, p.col, p.cols, 1, 0, ABOVE_CELLS);
+    }
+    return s;
   }
 
   /** The screen was cleared (or another terminal attached): nothing is placed any more. Ids that were. */
