@@ -70,7 +70,14 @@ t = None
 try:
     t = Term(["bun", main, "-s", S, "--incognito", URL], cwd=ROOT, env=ENV)
     check("page loaded", t.wait_text("Pick fixture", 30), t.text()[:400])
-    ctl("wait", "load")  # (its frames too: one that loads later makes ids stale)
+    # Now and then the browser loads its first page again 2-3 s after starting, which rightly makes ids stale: past that.
+    seen, since = None, time.time()
+    while time.time() - since < 4:
+        ctl("wait", "load")
+        doc = js("performance.timeOrigin")
+        if doc != seen:
+            seen, since = doc, time.time()
+        time.sleep(0.3)
     t.wait_idle()
 
     r = ctl("picked")
