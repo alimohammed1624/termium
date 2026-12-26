@@ -271,6 +271,20 @@ try:
     t.key("escape")
     check("...and Esc removes the highlights soon", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 0, 2.5))
 
+    # a search from far down that reaches the limit above the viewport leaves the page where it is
+    page_value("(scrollTo(0, document.documentElement.scrollHeight * 0.95), 1)", "find-more.html"); time.sleep(1.0)
+    y0 = page_value("scrollY", "find-more.html")
+    t.key("ctrl+b"); t.key("f"); t.key("ctrl+a"); t.key("ctrl+k")
+    for c in "needle":
+        t.type(c); time.sleep(0.6)
+    y1 = page_value("scrollY", "find-more.html") or 0
+    check("typing a search far down a big page stays there", count_shown("/1200") and " 1/1200" not in bar_line() and abs(y1 - y0) < 1000, (bar_line(), y0, y1))
+
+    # Ctrl+L goes from the find bar to the address bar
+    t.key("ctrl+l")
+    check("Ctrl+L opens the address bar", t.wait_for(lambda: "Find:" not in bar_line() and "find-more.html" in bar_line(), 3), bar_line())
+    t.key("escape")
+
     # a match in a section that's laid out only as it comes near still ends up in view
     more("sections"); count_shown("1/9")
     out = []
@@ -285,6 +299,12 @@ try:
     check("find in the left pane", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 2, 5))
     t.write("\x02l\x02f")
     check("...then in the right one: the left's highlights go", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 0, 5))
+
+    # detached with the find bar open: the page isn't left highlighted
+    t.key("escape"); t.key("ctrl+b"); t.key("h"); t.key("ctrl+b"); t.key("f")
+    check("find open before detaching", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 2, 5))
+    t.key("ctrl+b"); t.key("d")
+    check("detaching removes the highlights", t.wait_for(lambda: page_value("CSS.highlights.size", "find-more.html") == 0, 5))
 finally:
     t.close()
     srv.terminate()

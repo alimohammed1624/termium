@@ -267,6 +267,8 @@ const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
 
+/** Shortcuts that open the address bar (also from the find bar, which stays up while you read). */
+const ADDRESS_KEYS = new Set(["ctrl+l", "f6", "alt+d"]);
 /** Shortcuts that still work while the address bar (or another text prompt) is open. */
 const PROMPT_GLOBALS = new Set([
   "ctrl+t", "ctrl+w", "ctrl+r", "f5", "shift+f5", "ctrl+shift+r", "alt+arrowleft", "alt+arrowright",
@@ -1584,6 +1586,8 @@ export class App {
     this.terminalGen++;
     this.attached = false;
     this.resetInput();
+    if (this.prompt?.kind === "find") this.prompt = null;
+    this.syncFind();
     if (this.started) this.relayout();
   }
 
@@ -3221,7 +3225,7 @@ export class App {
     }
     if (this.prompt) {
       const allowed = this.prompt.kind === "dialog" ? DIALOG_GLOBALS : PROMPT_GLOBALS;
-      if (allowed.has(combo) && this.globalShortcut(combo)) return;
+      if ((allowed.has(combo) || (this.prompt.kind === "find" && ADDRESS_KEYS.has(combo))) && this.globalShortcut(combo)) return;
       return this.promptKey(ev);
     }
     if (this.globalShortcut(combo)) return;

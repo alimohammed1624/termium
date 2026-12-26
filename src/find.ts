@@ -120,12 +120,16 @@ export function findScript(query: string, mode: FindMode, index = 0): string {
   // The current match as it was, if it's still there (matches may have come or gone before it).
   const was = mode === "keep" || mode === "settle" ? [...(reg.get(${JSON.stringify(CURRENT)}) ?? [])][0] : null;
   const same = was ? ranges.findIndex((r) => r.startContainer === was.startContainer && r.startOffset === was.startOffset) : -1;
-  const i = same >= 0 ? same : mode === "near" ? Math.max(0, tops.findIndex((t) => t >= 0)) : ((${Math.trunc(index)} % n) + n) % n;
+  const below = tops.findIndex((t) => t >= 0);
+  // The limit was reached above the viewport: what's on from here isn't known,
+  // so the page stays put (the next letters search from here again).
+  const short = mode === "near" && below < 0 && n >= ${FIND_LIMIT};
+  const i = same >= 0 ? same : mode === "near" ? (short ? n - 1 : Math.max(0, below)) : ((${Math.trunc(index)} % n) + n) % n;
   reg.set(${JSON.stringify(ALL)}, new Highlight(...ranges));
   const cur = new Highlight(ranges[i]);
   cur.priority = 1;
   reg.set(${JSON.stringify(CURRENT)}, cur);
-  if (mode !== "keep") {
+  if (mode !== "keep" && !short) {
     // The match itself into view: each scroll box it's inside (innermost
     // first) that clips it is centred on it, then the page.
     const r = ranges[i];
