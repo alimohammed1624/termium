@@ -54,7 +54,7 @@ def ctl(*args):  # the tabs part's session
 try:
     if "main" in PARTS:
         t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", "pr14-mouse", "--profile", profile, f"{BASE}/menu.html"],
-                 cols=160, rows=46, cwd=ROOT)
+                 cols=160, rows=47, cwd=ROOT)
         try:
             t.wait_text("menu test", 25); t.wait_idle(0.8, 10); time.sleep(1)
             check("the active tab shows a close button", "×" in t.line(1), t.line(1))
@@ -63,8 +63,16 @@ try:
             # The ≡ menu lists every action with its keys.
             t.click_cell(159, 2); time.sleep(0.6)
             check("≡ opens the menu", t.wait_text("Split right", 5))
-            check("menu shows keybinds", find("^B v") is not None and find("Ctrl+Q") is not None)
+            check("menu shows keybinds", find("^B v") is not None and find("Ctrl+T") is not None)
             t.shot(f"{OUT}/01-main-menu.png")
+            # (Longer than the terminal, it scrolls: its last action is there too.)
+            at = find("Split right")
+            for down, seen in ((True, "Ctrl+Q"), (False, "Edit address")):
+                for _ in range(20):
+                    if find(seen) is not None:
+                        break
+                    t.scroll(at[0] * 10, at[1] * 20, down=down); time.sleep(0.15)
+                check(f"menu {'scrolls down to Quit' if down else 'scrolls back up'}, with its keys", find(seen) is not None, t.text())
             click_text("Split right"); time.sleep(1.5)
             check("menu closed after choosing", find("Toggle sidebar") is None)
             t.key("escape"); time.sleep(0.3)  # (the new pane's address popup)

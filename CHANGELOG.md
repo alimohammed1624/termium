@@ -19,6 +19,10 @@ All notable changes to termium are documented here. The format follows
   mutes the tab (`🔇`) with the browser's own tab mute, which covers
   iframes and Web Audio and survives tab switches. `termium ctl tabs`
   shows `playing sound` or `muted`.
+- Element picker: Ctrl+B g outlines the element under the mouse, and a
+  click copies a description of it for an agent (the click never reaches
+  the page). `termium ctl picked [--wait]` reads the last or next pick,
+  `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 

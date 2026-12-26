@@ -357,7 +357,8 @@ termium --skill                # a SKILL.md that teaches an agent all this
 - **`termium ctl`** speaks to the session over its socket (no terminal
   needed) and acts through the session's own DevTools connection:
   `tabs`, `open`, `select`, `close`, `snapshot`, `text`, `click`, `type`,
-  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `mute`, `unmute`
+  `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `pick`, `picked`,
+  `mute`, `unmute`
   (`termium ctl --help`).
   Tabs are numbered (one per pane); element ids are `TAB:NODE@DOC`, good
   while the element exists in that document (a new document makes them
@@ -416,6 +417,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
 | `m` | mute or unmute the tab |
+| `g` | pick an element for an agent: hover outlines it, a click copies its description (Esc cancels) |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
 | `F` | chromeless: hide the tab bar, address bar and sidebar |
 | the leader again | send it to the page |

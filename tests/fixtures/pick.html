@@ -1,0 +1,57 @@
+<!doctype html><title>Pick fixture</title>
+<style>body { margin: 0; font: 20px sans-serif } .box { position: absolute; left: 60px; width: 400px; height: 90px }</style>
+<button id=big class=box style="top: 40px" onclick="window.clicks = (window.clicks || 0) + 1">Big button</button>
+<input class=box style="top: 180px" data-testid=email aria-label="Email" value="typed-secret">
+<p class=box style="top: 300px" onclick="window.pclicks = 1">Some <b>bold</b> words</p>
+<div class=box style="top: 420px" id=under-wrap><button id=under style="width: 100%; height: 100%" onclick="window.underClicks = (window.underClicks || 0) + 1">Under a mask</button><div id=mask style="position: absolute; inset: 0; pointer-events: none; background: rgba(0,0,0,0.05)"></div></div>
+<div class=box style="top: 540px" id=form-card>Card <input value="nested-secret" aria-label="Nested"> <textarea aria-label="Notes">area-secret</textarea> <span id=ed contenteditable>ed-secret</span> label</div>
+<iframe id=cross class=box style="top: 660px; border: 0" title="Cross frame"></iframe>
+<div id=held class=box style="top: 780px" onmousedown="window.downs = (window.downs || 0) + 1" onmouseup="window.ups = (window.ups || 0) + 1">Hold here</div>
+<script>
+// Another site (localhost, not 127.0.0.1): its own process.
+document.getElementById("cross").src = "http://localhost:" + location.port + "/page.html";
+</script>
+<div class=box style="top: 40px; left: 520px" contenteditable id=ed2>Write <span id=inner>here</span></div>
+<span id=lbl-ed contenteditable style="position: absolute; top: 160px; left: 520px">label-secret</span><input id=lbl-in value="lbl-value" style="position: absolute; top: 160px; left: 700px">
+<button id=labelled class=box style="top: 200px; left: 520px" aria-labelledby="lbl-ed lbl-in">labelled</button>
+<button id=nl-target class=box style="top: 320px; left: 520px" data-testid="a
+b">Newline id</button>
+<span id="an" style="position: absolute; top: 420px; left: 520px">decoy</span>
+<div id=rich contenteditable class=box style="top: 480px; left: 520px">Draft <span id=widget contenteditable=false data-x="w">widget-secret</span> end</div>
+<div style="position: absolute; top: 2000px; height: 10px; width: 10px"></div>
+<button id=far class=box style="top: 1500px" onclick="window.farClicks = 1">Far down</button>
+<a id=shadowed class=box href="#x" style="top: 600px; left: 520px">Go <x-open></x-open> <x-closed></x-closed></a>
+<div id=shadow-host class=box style="top: 700px; left: 520px"></div>
+<button id=ctrl class=box style="top: 800px; left: 520px">Paste</button>
+<script>
+for (const mode of ["open", "closed"]) {
+  const root = document.querySelector("x-" + mode).attachShadow({ mode });
+  root.innerHTML = "<input size=4>";
+  root.querySelector("input").value = mode + "-secret";
+}
+document.getElementById("shadow-host").attachShadow({ mode: "open" }).innerHTML =
+  "<section><p style='margin: 0'>a</p><p style='margin: 0'><i>decoy</i></p></section><p style='margin: 0'>x</p><p style='margin: 0'><i id=''>target</i></p>";
+document.getElementById("ctrl").append("\x1b[201~now");
+document.getElementById("ctrl").setAttribute("data-testid", "e\x1bsc");
+document.getElementById("ctrl").removeAttribute("id");
+</script>
+<style>#icon::before { content: "*"; display: block; width: 300px; height: 90px; background: #cde }</style>
+<i id=icon class=box style="top: 40px; left: 980px; width: 300px"></i>
+<form style="position: absolute; top: 180px; left: 980px"><select name=children><option>1</select><input name=labels size=4><button type=button>AAA</button><button type=button>BBB</button></form>
+<div id=mixed class=box style="top: 300px; left: 980px; width: 300px">shown <input size=4 value="mixed-secret"><p style="display: none">HIDDEN</p><b>words</b></div>
+<input id=self class=box style="top: 420px; left: 980px; width: 300px" aria-labelledby="self" value="self-secret">
+<div id=made class=box style="top: 540px; left: 980px; width: 300px"></div>
+<my-chart id=chart class=box style="top: 660px; left: 980px; width: 300px; display: block">Chart</my-chart>
+<x-cell id=cell class=box style="top: 220px; height: 60px; left: 980px; width: 140px; display: block"><input size=4 value="slot-secret"></x-cell>
+<button id=owner class=box style="top: 220px; height: 60px; left: 1140px; width: 140px" aria-owns=owned>owner</button><input id=owned value="owned-secret" style="position: absolute; top: 900px">
+<form id=login aria-label="Login form" class=box style="top: 0; left: 1290px; width: 60px; height: 60px; background: #eee"><input value="form-secret" style="width: 20px"></form>
+<div id=soft class=box style="top: 100px; left: 1290px; width: 60px">Soft <span style="-webkit-user-modify: read-write">soft-secret</span></div>
+<div id=loads class=box style="top: 200px; left: 1290px; width: 60px">Pics <img src="data:," onerror="window.errors = (window.errors || 0) + 1"></div>
+<script>
+customElements.define("my-chart", class extends HTMLElement { constructor() { super(); this.labels = ["Jan"]; } });
+document.getElementById("cell").attachShadow({ mode: "open" }).innerHTML = "<div role=button style='height: 60px'>Cell <slot></slot></div>";
+// A button made in a frame's document, moved here.
+const maker = document.createElement("iframe"); maker.style.display = "none"; document.body.append(maker);
+const made = maker.contentDocument.createElement("button"); made.id = "moved"; made.textContent = "Moved here"; made.style.cssText = "width: 100%; height: 100%";
+document.getElementById("made").append(made);
+</script>
