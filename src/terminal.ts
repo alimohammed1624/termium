@@ -48,7 +48,8 @@ function trackImages(data: string): void {
     if (kv.a === "T" || kv.a === "t") {
       if (id) ownImages.add(id);
     } else if (kv.a === "d") {
-      if (kv.d === "I" || kv.d === "i") ownImages.delete(id);
+      // ("i" only takes it off the screen: see hideImage.)
+      if (kv.d === "I") ownImages.delete(id);
       else if (kv.d === "A" || kv.d === "a") ownImages.clear();
     }
   }
@@ -165,13 +166,17 @@ const CHUNK = 4096;
  * the default background (all of a pane's) still show the picture.
  */
 export const BELOW_CELLS = -1_073_741_825;
+/** A page's full picture goes one lower: patches (changed regions of it) lie over it at BELOW_CELLS. */
+const BELOW_PATCHES = BELOW_CELLS - 1;
 /** Under text, but over cells' backgrounds: a picture in the chrome, whose cells all have one. */
 export const ABOVE_CELLS = -1;
 
 /**
  * Transmits a base64 PNG as image `id`, places it at (row, col) scaled to
  * cols x rows cells, then frees the image `replaces` so the swap has no
- * visible gap. With `skipY`, the image's top `skipY` pixels are left out.
+ * visible gap. With `skipY`, the image's top `skipY` pixels are left out;
+ * with `part`, so is what's right of or below its first w x h pixels.
+ * Patches (changed regions) go over the full picture, at BELOW_CELLS.
  */
 export function drawImage(
   base64Png: string,
@@ -182,10 +187,11 @@ export function drawImage(
   cols: number,
   rows: number,
   skipY = 0,
-  z = BELOW_CELLS,
+  z = BELOW_PATCHES,
+  part?: { w: number; h: number },
 ): string {
   const parts: string[] = [`${ESC}[${row};${col}H`];
-  const crop = skipY > 0 ? `,y=${skipY}` : "";
+  const crop = cropped(skipY, part);
   for (let i = 0; i < base64Png.length; i += CHUNK) {
     const chunk = base64Png.slice(i, i + CHUNK);
     const more = i + CHUNK < base64Png.length ? 1 : 0;
@@ -195,6 +201,10 @@ export function drawImage(
   }
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
   return parts.join("");
+}
+
+function cropped(skipY: number, part?: { w: number; h: number }): string {
+  return (skipY > 0 ? `,y=${skipY}` : "") + (part ? `,w=${part.w},h=${part.h - skipY}` : "");
 }
 
 /**
@@ -217,7 +227,7 @@ export function drawImagePieces(
   }
   pieces.forEach((p, k) => {
     parts.push(`${ESC}[${p.row};${p.col}H`);
-    parts.push(`${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`);
+    parts.push(`${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,z=${BELOW_PATCHES},c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`);
   });
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
   return parts.join("");
@@ -236,6 +246,10 @@ export function deleteImage(id: number): string {
   return `${ESC}_Ga=d,d=I,i=${id},q=2${ST}`;
 }
 
+/** Takes image `id` off the screen; the terminal keeps it for placeImage. */
+export function hideImage(id: number): string {
+  return `${ESC}_Ga=d,d=i,i=${id},q=2${ST}`;
+}
 
 /** OSC 52: put text on the system clipboard. */
 export function setClipboard(text: string): string {
@@ -322,8 +336,8 @@ export function transmitVirtual(base64Png: string, id: number, cols: number, row
 }
 
 /** Places image `id`, which the terminal already has, where drawImage would (in place of where it was). */
-export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0, z = BELOW_CELLS): string {
-  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${skipY > 0 ? `,y=${skipY}` : ""}${ST}`;
+export function placeImage(id: number, row: number, col: number, cols: number, rows: number, skipY = 0, z = BELOW_PATCHES, part?: { w: number; h: number }): string {
+  return `${ESC}[${row};${col}H${ESC}_Ga=p,i=${id},p=1,q=2,C=1,z=${z},c=${cols},r=${rows}${cropped(skipY, part)}${ST}`;
 }
 
 /**

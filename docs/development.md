@@ -36,7 +36,9 @@ python3 tests/find.py                    # find in page and its marks on the scr
 python3 tests/pick.py                    # the element picker (Ctrl+B g, ctl pick / picked)
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
 python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
+python3 tests/reopen.py                  # undo close: tabs and spaces come back, with their history
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
+python3 tests/dirty.py                   # changed regions only: patches, and what covers them
 python3 tests/hover.py                   # hover and click feedback on the chrome, pointer shape
 ```
 
