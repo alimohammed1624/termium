@@ -131,7 +131,9 @@ try:
     sizes = [b[1] for b in bars]
     loading = sizes[:sizes.index(full)] if full in sizes else sizes
     check("a slow load: the bar starts at the line's left end, in one piece", bars and all(b[0] == left and b[2] for b in bars), (left, bars[:3]))
-    check("...grows in small steps, never back", sizes == sorted(sizes) and len(set(sizes)) > 25, sorted(set(sizes)))
+    # (The driver can show an update half-way, a terminal doesn't: a dip counts if it lasts two samples.)
+    back = [(i, sizes[i:i + 2]) for i in range(1, len(sizes) - 1) if max(sizes[i:i + 2]) < max(sizes[:i])]
+    check("...grows in small steps, never back", not back and len(set(sizes)) > 25, (back, sorted(set(sizes))))
     check("...stays short of the end while loading, then fills", full in sizes and len(loading) > 100, (full, sizes[-1:], len(loading)))
     check("...and is gone after, having shown once", bar(t) is None and stretches([b is not None for _, b, _, _ in seen]) == 1)
     check("...with ✕ up in one stretch meanwhile", stretches([s for _, _, s, _ in seen]) == 1 and any(s for _, _, s, _ in seen))
@@ -192,12 +194,18 @@ try:
     t.wait_for(lambda: (bar(t) or (0, 0))[1] > 10, 8, 0.02)
     plain = shade(left + 7); t.mouse((left + 6) * t.cell_w + 4, t.cell_h + 8, action="move")
     lit = t.wait_for(lambda: shade(left + 7) != plain, 2, 0.02) and shade(left + 7)
-    before = bar(t); shades = set()
+    before = bar(t); shades = []
     for _ in range(40):
-        shades.add(shade(left + 7)); time.sleep(0.02)
+        shades.append((shade(left + 7), bar(t))); time.sleep(0.02)
     after = bar(t)
-    check("a button under the pointer stays lit while the bar moves past", lit and shades == {lit} and before and after and after[1] > before[1], (plain, lit, shades, before, after))
-    t.mouse(80 * t.cell_w, 20 * t.cell_h, action="move")
+    # (The driver shows an update half-way, a terminal doesn't: only two samples in a row count.)
+    twice = lambda bad: any(bad(a) and bad(b) for a, b in zip(shades, shades[1:]))
+    check("a button under the pointer stays lit while the bar moves past", lit and not twice(lambda x: x[0] != lit) and before and after and after[1] > before[1], (plain, lit, before, after))
+    check("...with the bar in one piece under it", not twice(lambda x: not x[1] or not x[1][2]), [b for _, b in shades][-5:])
+    t.mouse((left + 40) * t.cell_w, t.cell_h + 8, action="move"); time.sleep(0.3); on = bar(t)
+    check("the pointer on the address: the bar stays whole", on and on[0] == left and on[2] and on[1] >= after[1], (after, on))
+    t.mouse(80 * t.cell_w, 20 * t.cell_h, action="move"); time.sleep(0.3); off = bar(t)
+    check("...and once it leaves", off and off[0] == left and off[2] and off[1] >= on[1], (on, off))
     check("...and goes back once it leaves", t.wait_for(lambda: shade(left + 7) == plain, 2, 0.02), (plain, shade(left + 7)))
     quiet(t)
 

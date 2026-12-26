@@ -56,7 +56,7 @@ import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } fro
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, contrast, isLight, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
-import { LINE_MS, bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
+import { LINE_MS, STILL_MS, bar, finished, holdsStop, parsed, started, underline, type Load } from "./progress";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, distinctTitles, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
@@ -623,6 +623,7 @@ export class App {
     private opts: AppOptions,
   ) {
     this.favicons = new Favicons(cdp, () => [this.cellW * 2, this.cellH], () => this.queueChrome());
+    this.hover.dress = (s, z) => this.overBar(s, z);
   }
 
   // ---------------------------------------------------------- startup
@@ -658,7 +659,9 @@ export class App {
     cdp.on("Page.domContentEventFired", (_p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
       // (Not the old document's, while another is on its way.)
-      if (page && !page.navigating) page.load = parsed(page.load, Date.now());
+      if (!page || page.navigating) return;
+      page.load = parsed(page.load, Date.now());
+      if (page.load) this.tickProgress(); // (it may have come to rest)
     });
     cdp.on("Page.frameStartedNavigating", (p, sid) => this.replaced(sid, p.frameId, p.navigationType));
     const navigating = (on: boolean) => (p: any, sid?: string) => {
@@ -1437,6 +1440,8 @@ export class App {
   private progressTimer: ReturnType<typeof setInterval> | null = null;
   /** What the focused page's bar and stop button looked like when last drawn. */
   private progressDrawn = "";
+  /** That bar: how many cells, and its colour. */
+  private barDrawn = { cells: 0, hex: "" };
   /** The address line shows ✕ (a click there stops) rather than ⟳. */
   private stopShown = false;
 
@@ -1464,7 +1469,7 @@ export class App {
       let moving = false;
       for (const page of this.pages.values()) {
         if (page.load && !bar(page.load, now)) page.load = undefined;
-        else if (page.load) moving = true;
+        else if (page.load && (page.load.end || now - page.load.since < STILL_MS)) moving = true;
         if (page.load && !page.load.end && now - page.load.start > LINE_MS) page.barAway = true;
       }
       if (!moving || this.closingAll) {
@@ -1475,6 +1480,13 @@ export class App {
       if (this.chromeless && this.stripWanted() !== this.strip) this.queueChrome();
       else if (this.progressLook(this.cols - this.mainCol() + 1).key !== this.progressDrawn) this.drawProgress();
     }, 33);
+  }
+
+  /** A span of the address line lighting up (or going back) keeps its part of the bar. */
+  private overBar(painted: string, z: Zone): string {
+    const left = this.mainCol();
+    if (z.row !== this.barRow() || z.col < left || (this.chromeless && !this.strip) || this.menu) return painted;
+    return underline(painted, this.barDrawn.cells - (z.col - left), this.barDrawn.hex);
   }
 
   /** Just the address line (chromeless: the line over the top row), with its bar. */
@@ -1496,7 +1508,10 @@ export class App {
     if (this.paletteHits) this.promptCursor = cursor;
     // An open menu or a split preview over the line goes back on top.
     if (!this.covered() && this.holes().some((h) => row >= h.row && row < h.row + h.rows)) s += this.drawOverlays();
-    out(this.sync("\x1b[?25l" + s + RESET + (over ? "" : this.lit()) + this.cursorSeq()));
+    // (What lights up can run under a toast, as a pane's title does: that goes on top again.)
+    const draw = "\x1b[?25l" + s + RESET + (over ? "" : this.lit() + (this.covered() ? "" : this.toastSeq())) + this.cursorSeq();
+    // (tmux redraws the whole pane at the end of a synchronized update.)
+    out(this.placeholders ? draw : this.sync(draw));
   }
 
   private titlePoll: ReturnType<typeof setInterval> | null = null;
@@ -2176,6 +2191,7 @@ export class App {
   private saidLine(col: number, w: number): string {
     const look = this.progressLook(w);
     this.progressDrawn = look.key;
+    this.barDrawn = this.focused?.barAway ? { cells: 0, hex: "" } : look;
     const text = this.saidShows() ? this.said!.text : this.focused?.loading ? "◌ Loading…" : "";
     const line = at(1, col) + bg(C.background) + fg(C.orange) + fit(` ${text} `, w) + RESET;
     return this.focused?.barAway ? line : underline(line, look.cells, look.hex);
@@ -3269,6 +3285,7 @@ export class App {
   private drawUrlBar(col: number, w: number, row = 2): string {
     const look = this.progressLook(w);
     this.progressDrawn = look.key;
+    this.barDrawn = look;
     this.stopShown = look.stop;
     return underline(this.drawAddressLine(col, w, row, look.stop), look.cells, look.hex);
   }

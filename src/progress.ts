@@ -20,6 +20,9 @@ export const MIN_STOP_MS = 250;
 /** Chromeless, the line over the top row goes this long into a load that doesn't end: the page gets its row back. */
 export const LINE_MS = 15_000;
 
+/** This long into an ease the bar has come to rest just short of the end: nothing to redraw until it finishes. */
+export const STILL_MS = 45_000;
+
 export interface Load {
   /** When the load started. */
   start: number;

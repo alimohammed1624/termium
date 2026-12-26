@@ -81,6 +81,8 @@ export class Hover {
   private hand = false;
   private notified: Zone | null = null;
   private listeners: ((zone: Zone | null) => void)[] = [];
+  /** Puts back what lies over a span's row as it's painted (the loading bar's underline). */
+  dress: (painted: string, zone: Zone) => string = (s) => s;
 
   /**
    * @param write draws a (small) update now; returns false when there's
@@ -230,7 +232,7 @@ export class Hover {
     for (const [id, was] of this.shown) {
       if (want.get(id)?.state !== was.state || want.get(id)?.zone !== was.zone) {
         if (!want.has(id)) {
-          s += paintZone(was.zone, null, styles);
+          s += this.dress(paintZone(was.zone, null, styles), was.zone);
           // What was lit on it (a tab's ×) is painted over: again, below.
           for (const [on, { zone }] of this.shown) if (overlaps(zone, was.zone)) this.shown.delete(on);
         }
@@ -239,7 +241,7 @@ export class Hover {
     }
     for (const [id, now] of want) {
       if (this.shown.has(id)) continue;
-      s += paintZone(now.zone, now.state, styles);
+      s += this.dress(paintZone(now.zone, now.state, styles), now.zone);
       this.shown.set(id, now);
     }
     if (!!hovered !== this.hand) {
