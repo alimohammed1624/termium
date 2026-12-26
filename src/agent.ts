@@ -261,6 +261,10 @@ class Agent {
         return this.wait(req, timeoutMs);
       case "dialog":
         return this.dialog(req);
+      case "chromeless":
+        // (A view setting, not an action on a page: no waiting for the person.)
+        if (req.value === undefined) return { chromeless: this.app.chromeless };
+        return { chromeless: this.app.setChromeless(req.value === "toggle" ? null : req.value === "on") };
       default:
         throw new CtlError(`unknown command "${req.cmd}"`, EXIT.usage);
     }
@@ -352,7 +356,7 @@ class Agent {
     return t;
   }
 
-  /** Shows what the agent did in termium's status line, for whoever is watching. */
+  /** Shows what the agent did in a toast, for whoever is watching. */
   private note(what: string): void {
     this.app.showToast(`agent: ${clip(what, 70)}`, 2500);
   }

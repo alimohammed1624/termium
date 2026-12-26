@@ -32,6 +32,8 @@ import {
   graphicsDir,
   sweepGraphicsFiles,
 } from "./session";
+import { DEFAULT_LEADER, chooseLeader, hostPrefixes } from "./leader";
+import { parseColorSpec, type TermColors, type ThemeName } from "./theme";
 import { drained, enterTerminal, out, queryCapabilities, querySizes, restoreTerminal, setTmuxPassthrough, takeCopies, throughTmux } from "./terminal";
 
 export interface ClientOptions {
@@ -47,10 +49,16 @@ export interface ClientOptions {
   version: string;
   /** Wants update news from the session (no --no-update-check, TERMIUM_NO_UPDATE_CHECK or CI). */
   updateCheck: boolean;
+  /** Turn the session's chromeless mode on (--chromeless). */
+  chromeless?: boolean;
   /** argv that runs the termium on disk to start this session again after a restart (see "restart" below). */
   restartArgv: string[];
   /** argv that runs this termium (the binary, or bun and the script). */
   selfArgv: string[];
+  /** The leader asked for (--leader, TERMIUM_LEADER) as a combo; else it's picked for the terminal (see src/leader.ts). */
+  leader?: string;
+  /** The chrome theme (--theme, $TERMIUM_THEME): "auto" follows this terminal's colors. */
+  theme: ThemeName;
 }
 
 function fail(msg: string, code = 2): never {
@@ -70,6 +78,11 @@ function tmuxPassthroughSetting(): string | null {
   } catch {
     return null;
   }
+}
+
+/** Whether the terminal (outside tmux) says it shows 24-bit color. */
+export function trueColor(env: Record<string, string | undefined>): boolean {
+  return /^(truecolor|24bit)$/i.test(env.COLORTERM ?? "") || /-direct$|^xterm-(kitty|ghostty)$|^(alacritty|wezterm|foot)/.test(env.TERM ?? "");
 }
 
 /** Inside tmux: its options for a copy, asked at each one (they can change while termium runs); "" if it doesn't say. */
@@ -183,6 +196,8 @@ export async function runClient(o: ClientOptions): Promise<void> {
   setTmuxPassthrough(inTmux);
   const forced = process.env.TERMIUM_GRAPHICS;
   const placeholders = forced === "placeholders" ? true : forced === "direct" ? false : inTmux;
+  // Inside tmux or herdr, whose prefix is usually Ctrl+B too, termium's leader is another key.
+  const leader = chooseLeader(o.leader, hostPrefixes());
 
   // Already running? Then this terminal just attaches.
   let sock: Socket | null = null;
@@ -326,6 +341,9 @@ export async function runClient(o: ClientOptions): Promise<void> {
           if (info.profile === "(incognito)") argv.push("--incognito");
           else if (typeof info.profile === "string" && info.profile.startsWith("/")) argv.push("--profile", info.profile);
           if (!o.updateCheck) argv.push("--no-update-check");
+          if (o.leader) argv.push("--leader", o.leader);
+          if (o.chromeless) argv.push("--chromeless");
+          argv.push("--theme", o.theme);
           if (o.url) argv.push(o.url);
           try {
             process.execve!(argv[0]!, argv, process.env);
@@ -357,6 +375,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     kittyFlags: -1,
     cell: null as { width: number; height: number } | null,
     area: null as { width: number; height: number } | null,
+    colors: {} as TermColors,
   };
   let onCapsDone: (() => void) | null = null;
   let onGraphics: (() => void) | null = null;
@@ -416,6 +435,14 @@ export async function runClient(o: ClientOptions): Promise<void> {
       case "textAreaSize":
         caps.area = { width: ev.width, height: ev.height };
         return;
+      case "color": {
+        const c = parseColorSpec(ev.spec);
+        if (!c) return;
+        if (ev.which === "fg") caps.colors.fg = c;
+        else if (ev.which === "bg") caps.colors.bg = c;
+        else (caps.colors.ansi ??= {})[ev.which] = c;
+        return;
+      }
       case "deviceAttributes":
         onCapsDone?.();
         onSizes?.();
@@ -428,9 +455,12 @@ export async function runClient(o: ClientOptions): Promise<void> {
   });
 
   // A session that stopped answering (hung, or stopped with SIGSTOP) must
-  // not trap the terminal: the keys that leave (Ctrl+B d, Ctrl+Q, Ctrl+C)
-  // ask it for a sign of life, and without one the terminal is let go.
-  let afterCtrlB = false;
+  // not trap the terminal: the keys that leave (the leader then d, Ctrl+Q,
+  // Ctrl+C) ask it for a sign of life, and without one the terminal is let go.
+  let afterLeader = false;
+  const keyOf = (combo: string) => (combo === "ctrl+space" ? " " : combo.slice("ctrl+".length));
+  // The session's word for it once it answers (one older than leaders keeps Ctrl+B).
+  let leaderKey = keyOf(leader);
   let pingTimer: ReturnType<typeof setTimeout> | null = null;
   const unresponsive = () =>
     `termium: session "${o.name}" isn't responding${serverPid ? ` (pid ${serverPid})` : ""}; detached. ` +
@@ -439,8 +469,8 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (ev.type !== "key" || ev.event === "release") return;
     const plain = !ev.mods.alt && !ev.mods.meta;
     const ctrlKey = (k: string) => ev.mods.ctrl && plain && ev.key.toLowerCase() === k;
-    const leaving = (afterCtrlB && ev.key === "d" && !ev.mods.ctrl && plain) || ctrlKey("q") || ctrlKey("c");
-    afterCtrlB = ctrlKey("b");
+    const leaving = (afterLeader && ev.key === "d" && !ev.mods.ctrl && plain) || ctrlKey("q") || ctrlKey("c");
+    afterLeader = ctrlKey(leaderKey);
     if (!leaving || pingTimer) return;
     send({ t: "ping" });
     pingTimer = setTimeout(() => void leave(1, unresponsive()), 3000);
@@ -546,7 +576,8 @@ export async function runClient(o: ClientOptions): Promise<void> {
   const pane0 = inTmux ? tmuxPane() : { active: true, visible: true, rgb: false };
   let paneActive = pane0.active;
   let paneVisible = pane0.visible;
-  queryCapabilities(paneActive);
+  parser.expectColors = o.theme === "auto";
+  queryCapabilities(paneActive, o.theme === "auto");
 
   const graphicsReply = new Promise<void>((r) => (onGraphics = r));
   await Promise.race([new Promise<void>((r) => (onCapsDone = r)), Bun.sleep(1500)]);
@@ -578,8 +609,9 @@ export async function runClient(o: ClientOptions): Promise<void> {
     fileProbe = unanswered || !paneActive ? "unknown" : await probeFiles();
     fileTransport = fileProbe === "yes";
   }
-  // From here on ESC _ is a legacy Alt+_ keypress, not a reply we're waiting for.
+  // From here on ESC _ and ESC ] are legacy Alt+_ and Alt+] keypresses, not replies we're waiting for.
   parser.expectApc = false;
+  parser.expectColors = false;
 
   /** Stops a server this client started but won't attach to. */
   const stopOwnServer = async () => {
@@ -923,6 +955,7 @@ export async function runClient(o: ClientOptions): Promise<void> {
     if (m?.t === "welcome") {
       welcomed = true;
       serverPid = Number(m.pid) || 0;
+      leaderKey = keyOf(typeof m.leader === "string" ? m.leader : DEFAULT_LEADER);
       // This terminal's termium is older than the session's (another copy was updated): say so on leaving.
       if (o.updateCheck && typeof m.version === "string" && isNewer(m.version, o.version)) {
         legacyNote =
@@ -1001,12 +1034,17 @@ export async function runClient(o: ClientOptions): Promise<void> {
     pixelMouse: caps.pixelMouse,
     placeholders,
     rgbIds: pane0.rgb,
+    truecolor: inTmux ? pane0.rgb : trueColor(process.env),
     cwd: process.cwd(),
+    leader,
+    theme: o.theme,
+    colors: caps.colors,
     via: !inTmux ? "direct" : fileTransport ? "tmux-files" : "tmux-paced",
     // A session we just started opens the URL itself.
     url: o.url,
     starter: child?.pid,
     updateCheck: o.updateCheck,
+    chromeless: o.chromeless || undefined,
     argv: o.selfArgv,
   } satisfies Hello);
   for (const ev of pending.splice(0)) send({ t: "input", ev });

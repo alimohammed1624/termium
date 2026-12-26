@@ -9,7 +9,7 @@ termium runs a Chromium browser in a background **session**; a person's
 terminal can attach to it and show the pages. You drive a session from the
 shell without a terminal and without taking over the person's screen:
 everything you do shows in their terminal as it happens (your actions are
-also named in termium's status line as `agent: ...`).
+also named in a note in the corner of the page, `agent: ...`).
 
 Never run plain `termium`, `termium URL` or `termium attach` yourself: they
 need an interactive terminal and take it over.
@@ -67,6 +67,7 @@ then on (after `--no-wait`, look in `tabs`).
 | `eval JS [TAB]` | run JavaScript in the page (promises awaited); prints JSON |
 | `wait load\|selector CSS\|text TEXT\|url PART [--gone]` | wait until it's there (or gone) |
 | `dialog accept\|dismiss [TEXT]` | answer an alert/confirm/prompt/"Leave page?" |
+| `chromeless [on\|off\|toggle]` | hide or show termium's bars in the terminal (no argument: say which) |
 
 Options: `--tab N` (`-t N`) for commands that act on a tab, `--json` for
 machine-readable output, `--timeout SEC` (default 30). Exit status: 0 done,
