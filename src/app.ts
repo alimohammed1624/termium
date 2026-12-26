@@ -5943,6 +5943,7 @@ export class App {
     }
     const pos = g && this.pageXY(g.item, px, py);
     if (ev.action === "move") {
+      this.chromeHover(0, 0); // (split arrows and dividers don't answer meanwhile)
       if (g && pos) this.picker.hover(g.item.sessionId, pos.x, pos.y);
       else this.picker.hover(null);
       return;
