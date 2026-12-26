@@ -304,10 +304,13 @@ describe("distinctTitles", () => {
     expect(new Set(grid("Admin", ["staging", "prod"].flatMap((h) => ["billing", "reports"].map((p) => `https://${h}.example.com/${p}`)))).size).toBe(4);
     // Only the scheme and the host together.
     expect(new Set(grid("Issues", ["http://a.com/", "https://a.com/", "http://b.org/", "https://c.org/"])).size).toBe(4);
+    // Twins, with twin pages under them.
+    expect(new Set(grid("Home", ["http://[::1]:4391/", "https://[::1]:4391/", "http://[::1]:4391/a", "https://[::1]:4391/a"])).size).toBe(4);
   });
 
   test("a bare # or ? isn't another URL", () => {
     expect(distinctTitles([tab("T", "https://a.com/x"), tab("T", "https://a.com/x#")], 22)).toEqual(["T", "T"]);
+    expect(distinctTitles([tab("T", "https://a.com/#a"), tab("T", "https://a.com/?#a")], 22)).toEqual(["T", "T"]);
   });
 
   test("a huge URL is quick to label", () => {
@@ -316,6 +319,12 @@ describe("distinctTitles", () => {
     const out = distinctTitles([tab("T", `https://a.com/one#${big}`), tab("T", `https://a.com/two#${big}1`)], 22);
     expect(out).toEqual(["T · one", "T · two"]);
     expect(performance.now() - t0).toBeLessThan(200);
+    // A data: URL's base64 has thousands of "/" in it.
+    const base64 = "abcdefghijklmnopqrstuvwxyz0123456789/".repeat(30_000);
+    const t1 = performance.now();
+    const data = distinctTitles([tab("T", `data:text/html;base64,${base64}one`), tab("T", `data:text/html;base64,${base64}two`)], 22);
+    expect(new Set(data).size).toBe(2);
+    expect(performance.now() - t1).toBeLessThan(200);
   });
 
   test("a trailing slash tells URLs apart", () => {

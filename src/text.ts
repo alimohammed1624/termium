@@ -129,10 +129,13 @@ function urlParts(url: string): { parts: string[]; extra: string[]; whole: strin
   // A name's labels (not the top-level one): "eu" in eu.example.com.
   if (!/^[\d.]+$|^\[/.test(host)) parts.push(...host.split(".").slice(0, -1));
   if (u.port) parts.push(`:${u.port}`, `${host}:${u.port}`);
-  for (const seg of u.pathname.split("/")) parts.push(clean(seg));
-  const whole = clean(u.host + u.pathname + u.search + u.hash);
+  // (What follows data: or blob: is no path: one part, and maybe megabytes of it.)
+  const isPath = u.pathname.startsWith("/");
+  const path = isPath ? u.pathname : ends(u.pathname);
+  for (const seg of isPath ? path.split("/") : [path]) parts.push(clean(seg));
+  const whole = clean(u.host + path + u.search + u.hash);
   // (A bare "?" or "#", as an href="#" link leaves, makes no other page.)
-  const id = u.href.replace(/[?#]+$/, "");
+  const id = `${u.protocol}//${u.host}${u.pathname}${u.search}${u.hash}`;
   return { parts: parts.filter(Boolean), extra: [clean(u.search), clean(u.hash), u.protocol].filter(Boolean), whole, id };
 }
 
@@ -199,12 +202,14 @@ export function distinctTitles(tabs: readonly { title: string; url: string }[], 
   const key = (s: string) => truncate(s, max);
   const groups = new Map<string, number[]>();
   tabs.forEach((t, i) => groups.set(key(t.title), [...(groups.get(key(t.title)) ?? []), i]));
-  const ids = tabs.map((t) => urlParts(t.url).id);
+  /** The URL of each tab in a group (see urlParts). */
+  const ids: string[] = [];
   // Each disambiguated tab's labels, best first.
   const options = new Map<number, string[]>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const info = group.map((i) => urlParts(tabs[i]!.url));
+    group.forEach((i, k) => (ids[i] = info[k]!.id));
     group.forEach((i, k) => {
       const mine = info[k]!;
       const others = info.filter((o) => o.id !== mine.id);
@@ -219,6 +224,7 @@ export function distinctTitles(tabs: readonly { title: string; url: string }[], 
         withSuffix(title, p, max, true),
       ]);
       labels.push(withSuffix(title, mine.whole, max, true), withSuffix(title, mine.whole, max, false));
+      labels.push(withSuffix(title, `${mine.extra[mine.extra.length - 1]}//${mine.whole}`, max, false));
       options.set(i, [...new Set(labels)]);
       out[i] = labels[0]!;
     });
