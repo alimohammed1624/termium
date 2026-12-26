@@ -24,6 +24,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if "login" in self.path:
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
             self.wfile.write(b"<title>login</title><script>setTimeout(() => { if (window.sent !== 1) { window.sent = 1; location.href = 'page.html?inbox'; } }, 300)</script>"); return
+        if "slow" in self.path: time.sleep(6)
         if "nocontent" in self.path and NOCONTENT:
             self.send_response(204); self.end_headers(); return
         super().do_GET()
@@ -222,6 +223,17 @@ try:
         t.key("alt+" + key); went.append(wait(lambda: active()[2] == want, 8))
     check("back and forward across http: and file:", all(went), (went, active()))
     check("a page gone back to isn't told where from", SENT == [("none", None)], SENT)
+
+    # 6c+. Closed while a new address is loading: the page it was on is behind that one.
+    new_tab(f"{BASE}?l=1"); go(f"{BASE}?l=2"); wait(lambda: active()[2] == "l=2")
+    n = len(tabs()); go(f"{BASE}?slow=l"); time.sleep(1); t.key("ctrl+w"); wait(lambda: len(tabs()) == n - 1)
+    t.key("ctrl+shift+t"); a = wait(lambda: active()[2] == "slow=l", 20); t.key("alt+left")
+    check("closed while a new address loads: the page before it is behind it", a and wait(lambda: active()[2] == "l=2"), (a, active()))
+    # Back to the blank page it starts with, and a new address from there: nothing is ahead of that.
+    for want in ("l=1", None):
+        t.key("alt+left"); wait(lambda: active()[2] == want) if want else wait(lambda: "about:blank" in active()[2])
+    time.sleep(0.5); go(f"{BASE}?l=new"); wait(lambda: active()[2] == "l=new"); t.key("alt+right"); time.sleep(1)
+    check("a new address from the start: nothing ahead of it", active()[2] == "l=new", active())
 
     # 6c'. "Leave this page?" answered with Stay: that close is off the books.
     new_tab(f"{BASE}?stay=1")

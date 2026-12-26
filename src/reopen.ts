@@ -29,6 +29,8 @@ export interface KeptHistory {
   back: HistoryEntry[];
   forward: HistoryEntry[];
   base?: { id: number; index: number };
+  /** The page went back before that entry. */
+  left?: boolean;
 }
 
 /** A closed tab: its splits with their addresses, and each page's history (leftmost first) where it could be read. */
@@ -91,15 +93,22 @@ export function isBlank(n: SavedNode): boolean {
 
 /**
  * An order key for something put at `index` in `list`: between its
- * neighbours' keys, and after those of `closed` ones that were there.
+ * neighbours' keys, and after those of `closed` ones that were there. When
+ * there's no number left between them, they are all numbered anew.
  */
-export function posAt(list: { pos: number }[], index: number, closed: number[] = []): number {
-  const before = list[index - 1]?.pos;
-  const b = list[index]?.pos;
-  const gone = closed.filter((k) => (before === undefined || k > before) && (b === undefined || k < b));
-  const a = gone.length ? Math.max(...gone) : before;
-  if (a !== undefined && b !== undefined) return (a + b) / 2;
-  return a !== undefined ? a + 1 : b !== undefined ? b - 1 : 0;
+export function posAt(list: { pos: number }[], index: number, closed: { pos: number }[] = []): number {
+  const gone = closed.filter((c) => !list.includes(c));
+  const key = () => {
+    const before = list[index - 1]?.pos;
+    const b = list[index]?.pos;
+    const a = gone.reduce<number | undefined>((m, { pos: k }) => ((m === undefined || k > m) && (b === undefined || k < b) ? k : m), before);
+    const pos = a !== undefined && b !== undefined ? (a + b) / 2 : a !== undefined ? a + 1 : b !== undefined ? b - 1 : 0;
+    return pos === a || pos === b ? null : pos;
+  };
+  const pos = key();
+  if (pos !== null) return pos;
+  [...new Set([...list, ...gone])].sort((x, y) => x.pos - y.pos).forEach((t, i) => (t.pos = i));
+  return key()!;
 }
 
 /** Moves an item of `list`; the order keys stay in place, so closed ones still fit between the same places. */

@@ -222,6 +222,9 @@ export function mix(a: string, b: string, t: number): string {
   return x.map((v, i) => byte(Math.round(v + (y[i]! - v) * t))).join("");
 }
 
+/** Dark text reads better on this colour than light text. */
+export const isLight = (c: string): boolean => luminance(c) > 0.18;
+
 /** WCAG relative luminance. */
 export function luminance(c: string): number {
   const [r, g, b] = channels(c).map((v) => {

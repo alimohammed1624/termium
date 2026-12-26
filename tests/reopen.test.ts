@@ -53,7 +53,14 @@ test("order keys: new ones go between, and moving keeps the places", () => {
   const list = [{ n: "a", pos: 0 }, { n: "b", pos: 1 }, { n: "c", pos: 2.5 }];
   expect([posAt(list, 0), posAt(list, 1), posAt(list, 3), posAt([], 0)]).toEqual([-1, 0.5, 3.5, 0]);
   // Not the key of one closed there: past it, so both have a place.
-  expect([posAt(list, 3, [3.5, 7]), posAt(list, 1, [0.5, 9]), posAt([], 0, [4])]).toEqual([8, 0.75, 5]);
+  const gone = (...keys: number[]) => keys.map((pos) => ({ pos }));
+  expect([posAt(list, 3, gone(3.5, 7)), posAt(list, 1, gone(0.5, 9)), posAt([], 0, gone(4))]).toEqual([8, 0.75, 5]);
+  // However many go in the same place, each has a key of its own.
+  const [left, right, closed] = [{ pos: 0 }, { pos: 1 }, { pos: 0.5 }];
+  const many = [left, right];
+  for (let i = 0; i < 200; i++) many.splice(1, 0, { pos: posAt(many, 1, [closed]) });
+  expect(many.every((t, i) => i === 0 || t.pos > many[i - 1]!.pos)).toBe(true);
+  expect([closed.pos > left.pos, closed.pos < many[1]!.pos]).toEqual([true, true]);
   moveTo(list, 2, 0);
   expect(list).toEqual([{ n: "c", pos: 0 }, { n: "a", pos: 1 }, { n: "b", pos: 2.5 }]);
 });
