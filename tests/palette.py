@@ -61,7 +61,7 @@ try:
     r = row_with("› ")
     check("the address shows selected in the box", r > 0 and BASE in t.line(r), t.text())
     check("actions are listed with their shortcuts", row_with("New tab") and "Ctrl+T" in t.line(row_with("New tab")), t.text())
-    check("the list counts every action", "/33 " in t.text(), t.text())
+    check("the list counts every action", "/38 " in t.text(), t.text())
     t.shot(os.path.join(OUT, "palette-open.png"))
 
     # Typing filters; Enter on the default row searches/goes, never runs an action by surprise.
@@ -254,7 +254,7 @@ try:
     check("...resizing them", u.wait_for(lambda: len(u.placements) >= 2 and sorted(p[2] for p in u.placements.values()) != before, 5), u.placements)
     u.key("escape")
     check("...and the box is back after, draft intact", u.wait_for(lambda: uopen() and "a draft" in u.text(), 5), u.text())
-    picking = lambda: u.line(2).rstrip().endswith("SPACES")  # the mode's label, at the end of the line
+    picking = lambda: u.line(2).rstrip(" ≡").endswith("SPACES")  # the mode's label, at the end of the line (before ≡)
     u.key("ctrl+b"); u.key("w")
     check("Ctrl+B w with the box open picks a space", u.wait_for(picking, 3), u.line(2))
     u.click_cell(u.cols - 3, u.rows - 2)
