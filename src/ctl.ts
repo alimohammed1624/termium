@@ -31,10 +31,14 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   close [TAB] [--force]         close a tab (--force: even if it asks "Leave this page?")
   mute [TAB] / unmute [TAB]     mute a tab's sound (it stays muted until unmuted)
   snapshot [TAB]                the page's accessibility tree as text, with element ids
+  hints [TAB]                   the clickable elements in view, with link-hint labels
+                                (as the leader then o shows the person) and element ids
   text [TAB]                    the page's readable text
-  click ID | --xy X,Y [--double] [--right|--middle]
-                                click an element (or a point, in CSS pixels)
-  type ID TEXT [--append] [--submit]
+  click ID | LABEL | --xy X,Y [--double] [--right|--middle]
+                                click an element (by id, or by label from \`hints\`;
+                                a label of a tab not focused needs --tab N),
+                                or a point, in CSS pixels
+  type ID|LABEL TEXT [--append] [--submit]
                                 replace a field's text (--append adds to it; --submit
                                 presses Enter after); on a <select>, choose that option
   key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a,
@@ -238,6 +242,7 @@ export function parseCtl(argv: string[]): Parsed {
       maxArgs(0);
       break;
     case "snapshot":
+    case "hints":
     case "text":
     case "shot":
       tabArg();
@@ -247,14 +252,14 @@ export function parseCtl(argv: string[]): Parsed {
     case "click":
       if (xy) req.xy = xy;
       else if (pos.length) req.ref = pos.shift();
-      else fail("click needs an element ID (from snapshot) or --xy X,Y");
+      else fail("click needs an element ID (from snapshot), a LABEL (from hints) or --xy X,Y");
       maxArgs(0);
       if (flags.has("--right") && flags.has("--middle")) fail("--right and --middle can't be used together");
       req.double = flags.has("--double");
       req.button = flags.has("--right") ? "right" : flags.has("--middle") ? "middle" : "left";
       break;
     case "type":
-      if (pos.length < 2) fail("type needs an element ID and the TEXT");
+      if (pos.length < 2) fail("type needs an element ID (or a LABEL from hints) and the TEXT");
       req.ref = pos.shift();
       req.text = pos.shift();
       maxArgs(0);
@@ -489,6 +494,16 @@ function human(req: CtlRequest, r: any): string {
       return `${req.cmd}d ${r.id}: ${r.title || "(untitled)"}  ${r.url}`;
     case "snapshot":
       return `tab ${r.tab}: ${r.title || "(untitled)"}  ${r.url}\n${r.snapshot}`;
+    case "hints":
+      return [
+        `tab ${r.tab}: ${r.title || "(untitled)"}  ${r.url}`,
+        ...(r.hints as any[]).map(
+          (h) =>
+            `${h.label.toUpperCase().padEnd(4)} ${h.role || h.tag}${h.text ? ` "${h.text}"` : ""}${h.href ? ` -> ${h.href}` : ""}` +
+            `${h.id ? ` [${h.id}]` : ""} at ${h.x},${h.y}`,
+        ),
+        ...(r.hints.length ? [] : ["(nothing clickable in view)"]),
+      ].join("\n");
     case "text":
       return r.text;
     case "eval":

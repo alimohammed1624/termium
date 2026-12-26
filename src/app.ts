@@ -54,6 +54,7 @@ import { Picker, pickedLine, pickedText, plain, type Picked } from "./pick";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
+import { HINT_CHARS, PageHints, hintFontPx, hintLabels } from "./hints";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, contrast, isLight, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
@@ -73,6 +74,10 @@ export interface Page {
   docGen?: number;
   /** Element ids `termium ctl snapshot` handed out for the document of generation `gen`. */
   agentIds?: { gen: number; nodes: Set<number> };
+  /** The labels `termium ctl hints` handed out for the document of generation `gen`: their elements, and where they were clicked. */
+  agentHints?: { gen: number; labels: Map<string, { node: number; x: number; y: number }> };
+  /** The isolated world link hints run in (see PageHints). */
+  hintWorld?: number | null;
   /** A size check waiting for the once-a-second limit (see trailingSizeCheck). */
   sizeRecheck?: ReturnType<typeof setTimeout>;
   /** Reopened: what it had behind and ahead of it, loaded only when gone to (see pageHistory). */
@@ -253,7 +258,7 @@ type Prompt =
 // text in `selFor`; `first` the first row shown.
 type UrlPrompt = { kind: "url"; edit: LineEdit; page: Page; sel: number; picked: string | null; selFor: string | null; first: number };
 
-type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update" | "pick";
+type Mode = "normal" | "prefix" | "resize" | "spaces" | "help" | "update" | "pick" | "hints";
 
 /**
  * The update box: the offer (update now, later, skip), the update's
@@ -457,6 +462,7 @@ const helpTable = (leader: string): [string, string][] => [
   ["N / W / D", "new / rename / close space"],
   ["u", "reopen closed tab or space"],
   ["b", "toggle sidebar"],
+  ["o", "link hints (capital: new tab)"],
   ["m", "mute / unmute tab"],
   ["g", "pick an element for an agent (Esc cancels)"],
   ["f", "find in page"],
@@ -529,6 +535,20 @@ export class App {
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
+  /** Link hints on screen (mode "hints"): the page, its labels and what's been typed (see startHints). */
+  private hintState: {
+    page: Page;
+    hints: PageHints;
+    labels: string[];
+    typed: string;
+    /** Which of those letters were capitals (any: a link opens in a new tab). */
+    capitals: boolean[];
+    /** The labels are drawn; keys typed before then wait in `early`. */
+    ready: boolean;
+    early: KeyEvent[];
+    /** The pane and pixel ratio they were drawn for. */
+    shape: string;
+  } | null = null;
   /** Toasts, oldest first (see src/toast.ts). */
   private toasts: Toast[] = [];
   private nextToast = 1;
@@ -710,6 +730,9 @@ export class App {
       if (page) page.docGen = (page.docGen ?? 0) + 1;
       if (!page || p.frame?.id !== page.targetId) return;
       if (page.kept) this.keptMoved(page);
+      // Link hints are for the document they labelled, and so is their world.
+      page.hintWorld = null;
+      if (page === this.hintState?.page) this.endHints();
       // A new document in the page: what find found there is gone.
       if (this.prompt?.kind === "find" && this.prompt.page === page) {
         this.prompt = null;
@@ -1452,6 +1475,8 @@ export class App {
         multiple: fc.multiple,
       };
     }
+    // Link hints give way to anything that asks the person something, and to another page getting the focus.
+    if (this.hintState && (this.prompt || this.hintState.page !== page)) this.endHints();
   }
 
   private locate(page: Page): { space: Space; tab: Tab } | null {
@@ -2209,6 +2234,7 @@ export class App {
   private resetInput(): void {
     this.hover.reset();
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
+    this.endHints();
     if (this.mode === "pick") this.cancelPick(false, "detached");
     this.pickRelease = null;
     // Where that terminal's pointer was means nothing in the next one.
@@ -2442,6 +2468,8 @@ export class App {
       if (visible.has(page)) this.showPage(page);
       else this.hidePage(page);
     }
+    // Hints drawn for another pane size or pixel ratio (or a page no longer shown) are gone.
+    if (this.hintState && this.hintShape(this.hintState.page) !== this.hintState.shape) this.endHints();
   }
 
   private showPage(page: Page): void {
@@ -3472,6 +3500,7 @@ export class App {
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
       case "update": return " UPDATE ";
+      case "hints": return ` HINTS${this.hintState?.typed ? ` ${this.hintState.typed.toUpperCase()}` : ""} `;
       case "pick": return this.cols - this.mainCol() < 70 ? " PICK " : " PICK · Esc cancels ";
       default: return "";
     }
@@ -4145,6 +4174,7 @@ export class App {
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
       { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
+      { label: "Link hints", keys: `${L} o`, keywords: "open click links buttons labels keyboard vimium", run: b("o") },
       { label: "Pick an element for an agent", keys: `${L} g`, keywords: "element picker select inspect copy", run: b("g") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
@@ -4914,6 +4944,9 @@ export class App {
       this.fullRedraw();
       return;
     }
+    // Something that asks the person (a page's dialog or file chooser) came up meanwhile: its keys go to it.
+    if (this.mode === "hints" && this.prompt) this.endHints();
+    if (this.mode === "hints" && this.hintKey(ev, combo)) return;
     if (this.mode === "prefix") {
       this.mode = "normal";
       this.prefixAction(combo, ev);
@@ -5072,6 +5105,7 @@ export class App {
         this.sidebar = !this.sidebar;
         if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
+      case "o": void this.startHints(); return;
       case "m": if (tab) this.toggleMute(tab); return;
       case "f":
         if (page) this.openFind(page);
@@ -5137,10 +5171,152 @@ export class App {
 
   /** Changes mode, re-laying out when that shows or hides the sidebar. */
   private setMode(mode: Mode, wasSpaces = this.mode === "spaces"): void {
+    if (mode !== "hints") this.endHints();
     this.mode = mode;
     const sidebarChanged = (!this.sidebar || this.chromeless) && wasSpaces !== (mode === "spaces");
     if (sidebarChanged) this.relayoutAndRedraw();
     else this.queueChrome();
+  }
+
+  // ---------------------------------------------------------- link hints
+
+  /** A page's pane and pixel ratio, as hints drawn on it depend on them ("" if not shown). */
+  private hintShape(page: Page): string {
+    const g = this.geom.get(page)?.content;
+    return g && page.css ? `${g.col},${g.row},${g.cols}x${g.rows}@${page.css.dsf}` : "";
+  }
+
+  /**
+   * Labels the clickable elements in view on the focused page (Vimium's
+   * link hints); typing a label clicks its element (see hintKey).
+   */
+  private async startHints(): Promise<void> {
+    const page = this.focused;
+    if (!page || page.dialog || page.crashed || !this.hintShape(page)) return;
+    // The address bar, find or a rename steps aside, as for a click on the page; a question stays.
+    const kind = this.prompt?.kind;
+    if (kind === "url" || kind === "find" || kind === "rename") this.prompt = null;
+    if (this.prompt) return;
+    // (Chromeless: labels on the top row aren't to be under a page's title.)
+    if (this.chromeless && this.said?.nav) this.said = null;
+    const h: NonNullable<App["hintState"]> = {
+      page,
+      hints: new PageHints((m, p, s) => this.cdp.send(m, p, s), page),
+      labels: [],
+      typed: "",
+      capitals: [],
+      ready: false,
+      early: [],
+      shape: this.hintShape(page),
+    };
+    this.endHints();
+    this.hintState = h;
+    this.mode = "hints";
+    this.queueChrome();
+    try {
+      const found = await h.hints.collect();
+      if (this.hintState !== h) return void h.hints.clear();
+      if (!found.length) {
+        this.endHints();
+        return void this.showToast("No links or buttons in view");
+      }
+      h.labels = hintLabels(found.length);
+      const drawn = await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
+      if (this.hintState !== h) return void h.hints.clear();
+      if (!drawn) throw new Error("no label shows on this page");
+      h.ready = true;
+      for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintLetter(ev, comboOf(ev));
+    } catch (e) {
+      this.opts.log(`hints: ${e}`);
+      if (this.hintState === h) {
+        this.endHints();
+        this.showToast("Couldn't label this page");
+      }
+    }
+  }
+
+  /** Takes link hints down (if up). */
+  private endHints(): void {
+    const h = this.hintState;
+    if (!h) return;
+    this.hintState = null;
+    if (this.mode === "hints") this.mode = "normal";
+    if (this.pages.has(h.page.sessionId)) void h.hints.clear();
+    this.queueChrome();
+  }
+
+  /**
+   * A key while hints are up: a label's letters narrow them down, and the
+   * last one clicks (in a new tab if a letter was a capital); Backspace
+   * takes one back; Esc, or any other key, ends them. Letters no label goes
+   * on with are ignored. False: hints ended, and the key is still to do what
+   * it does (the leader, or a shortcut: Ctrl+T, Alt+Left).
+   */
+  private hintKey(ev: KeyEvent, combo: string): boolean {
+    if (combo === this.leader || ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
+      this.endHints();
+      this.mode = "normal";
+      return false;
+    }
+    this.hintLetter(ev, combo);
+    return true;
+  }
+
+  private hintLetter(ev: KeyEvent, combo: string): void {
+    const h = this.hintState;
+    if (!h) {
+      this.mode = "normal";
+      return void this.queueChrome();
+    }
+    if (combo === "escape") return this.endHints();
+    if (!h.ready) return void h.early.push(ev);
+    if (combo === "backspace") {
+      h.typed = h.typed.slice(0, -1);
+      h.capitals.pop();
+      void h.hints.narrow(h.typed);
+      return void this.queueChrome();
+    }
+    const ch = ev.key.length === 1 ? ev.key.toLowerCase() : "";
+    if (!/^[a-z]$/.test(ch)) return this.endHints();
+    if (ev.event === "repeat") return; // (a letter held isn't typed twice)
+    const typed = h.typed + ch;
+    const matches = h.labels.filter((l) => l.startsWith(typed));
+    if (!HINT_CHARS.includes(ch) || !matches.length) return;
+    h.typed = typed;
+    h.capitals.push(ev.key !== ch || ev.mods.shift);
+    if (matches.length === 1 && matches[0] === typed) return void this.followHint(h, h.labels.indexOf(typed));
+    void h.hints.narrow(typed);
+    this.queueChrome();
+  }
+
+  /** Clicks the element of label `i` (a link with a modifier: opens it in a background tab, as Ctrl+click does). */
+  private async followHint(h: NonNullable<App["hintState"]>, i: number): Promise<void> {
+    this.hintState = null;
+    this.mode = "normal";
+    this.queueChrome();
+    const page = h.page;
+    const doc = page.docGen;
+    // Not while a screenshot of the page is being taken (see captureSharp): input sent
+    // meanwhile is placed as if at a pixel ratio of 1 (at HiDPI, half way to the corner).
+    // Where to click is found once it's the click's turn, in the same document.
+    await this.serial(page, async () => {
+      if (!this.pages.has(page.sessionId)) return;
+      // (The labels come down either way.)
+      const t = await h.hints.target(i);
+      if (!t || page.docGen !== doc) return this.showToast("That element is gone or covered now");
+      const newTab = h.capitals.includes(true) && t.link;
+      const modifiers = newTab ? (process.platform === "darwin" ? 4 : 2) : 0;
+      if (newTab) this.lastMiddlePress = Date.now();
+      // As a click by mouse does (see pageMouse): what it opens is the person's, and the pointer is over this page now.
+      this.lastInputPage = page;
+      this.lastKeyAt = Date.now();
+      this.hoverPage = page;
+      const send = (p: object) =>
+        this.cdp.send("Input.dispatchMouseEvent", { x: t.x, y: t.y, modifiers, ...p }, page.sessionId).catch(() => {});
+      await send({ type: "mouseMoved", button: "none", buttons: 0 });
+      await send({ type: "mousePressed", button: "left", buttons: 1, clickCount: 1 });
+      await send({ type: "mouseReleased", button: "left", buttons: 0, clickCount: 1 });
+    });
   }
 
   private promptKey(ev: KeyEvent): void {
@@ -5827,6 +6003,8 @@ export class App {
       this.pickRelease = null; // (pressed again: that release got lost)
       if (ev.action === "release") return;
     }
+    // A click or scroll puts link hints away (and then does what it does).
+    if (this.hintState && (ev.action === "press" || ev.action === "wheel")) this.endHints();
     if (this.menu) return this.menuMouse(ev, col, row);
 
     if (this.reorder) {
@@ -6403,7 +6581,7 @@ export class App {
         entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
       }
     };
-    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
+    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Link hints", "Copy selection", "Copy page address");
     entries.push("-");
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
@@ -7055,6 +7233,9 @@ export class App {
     });
     return out;
   }
+
+  /** The tab `termium ctl hints` last listed: what a label without --tab is of. */
+  agentHintsTab?: number;
 
   pageByNum(num: number): Page | undefined {
     for (const page of this.pages.values()) if (page.num === num) return page;
