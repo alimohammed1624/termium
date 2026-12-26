@@ -45,12 +45,13 @@ import {
   setClipboard,
   transmitVirtual,
 } from "./terminal";
+import { Hover, type Zone } from "./hover";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
-import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
+import { CATPPUCCIN_MOCHA, contrast, mix, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
@@ -485,6 +486,22 @@ export class App {
   private navHits: { back: [number, number]; fwd: [number, number]; reload: [number, number]; url: [number, number] } | null = null;
   private spaceHits: { row: number; index: number }[] = [];
   private newSpaceRow = -1;
+  /** Clickable chrome under the pointer lights up, and flashes when clicked. */
+  readonly hover = new Hover(
+    (s) => {
+      if (!this.started || this.closingAll || !this.attached) return false;
+      // (A pane's title or divider can run under a toast: that goes on top again.)
+      const draw = "\x1b[?25l" + s + this.toastSeq() + this.cursorSeq();
+      // (tmux redraws the whole pane at the end of a synchronized update.)
+      out(this.placeholders ? draw : this.sync(draw));
+      return true;
+    },
+    () => ({
+      // The text brightens too: dim labels would hardly read on the hover color.
+      hover: bg(C.hover) + fg(C.text),
+      press: bg(C.accent) + fg(C.onAccent),
+    }),
+  );
   /** Clickable chrome registered as it's drawn (buttons, the × on tabs and panes...). */
   private clicks = new ClickAreas();
   /** An open context menu or dropdown: it has the mouse and keyboard until it closes. */
@@ -525,8 +542,9 @@ export class App {
   /**
    * A divider being dragged: where it was pressed, whether the pointer left
    * that cell, whether that was its `=`, and whether it's a double-click's second press.
+   * `zone`: the pane title pressed with it.
    */
-  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean; undo?: SepPress["undo"] } | null = null;
+  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean; zone?: Zone; undo?: SepPress["undo"] } | null = null;
   /** Where the `=` of the divider pointed at is, from the last draw. */
   private equalHit: Rect | null = null;
   /** Where the last press was. */
@@ -545,7 +563,7 @@ export class App {
   /** Where the panes and dividers were at the last relayout. */
   private layoutKey = "";
   /** Each header's title area (left of its buttons), from the last draw: where a divider's grip can go. */
-  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string }>();
+  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string; focused: boolean }>();
   /** Where the ⊞ buttons and split arrows are, from the last draw. */
   private padHits: { page: Page; side: Side | null; row: number; col: number; cols: number }[] = [];
   /** The split being pointed at (an arrow or a menu item): its new divider is drawn over the pane. */
@@ -1804,6 +1822,7 @@ export class App {
    * pages (their keyup/mouseup would otherwise never come).
    */
   private resetInput(): void {
+    this.hover.reset();
     if (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") this.mode = "normal";
     // Where that terminal's pointer was means nothing in the next one.
     this.pointer = null;
@@ -2697,6 +2716,7 @@ export class App {
     }
     this.syncFind();
     let s = "\x1b[?25l";
+    this.hover.begin();
     this.clicks.clear();
     this.padHits = [];
     const mainCol = this.mainCol();
@@ -2724,6 +2744,7 @@ export class App {
     // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
     const stripLine = () => {
       this.clicks.clearRow(1);
+      this.hover.forgetRow(1);
       this.padHits = this.padHits.filter((h) => h.row !== 1);
       return this.stripIsSaid() ? this.saidLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     };
@@ -2736,11 +2757,12 @@ export class App {
       if (!this.redrawing) return this.fullRedraw();
     }
     if (this.mode === "help") {
-      out(this.sync(s + RESET + this.helpOverlay() + this.cursorSeq()));
+      out(this.sync(s + RESET + this.helpOverlay() + this.hover.end(false) + this.cursorSeq()));
       return;
     }
     if (this.mode === "update") {
-      out(this.sync(s + RESET + this.updateOverlay() + this.cursorSeq()));
+      this.hover.begin(); // (the bars around it aren't clickable meanwhile)
+      out(this.sync(s + RESET + this.updateOverlay() + this.hover.end() + this.cursorSeq()));
       return;
     }
     if (palette) {
@@ -2749,15 +2771,48 @@ export class App {
       const box = this.paletteOverlay(palette);
       // (Over the box's surroundings, not the box, should it reach the top.)
       const over = this.paletteHits && this.paletteHits.box.row > 1 && strip ? line : "";
-      out(this.sync(s + RESET + box + over + this.cursorSeq()));
+      if (strip && !over) this.hover.forgetRow(1);
+      out(this.sync(s + RESET + box + over + this.hover.end() + this.cursorSeq()));
       return;
     }
     // Where toasts were is cleared first: the panes' borders under them are drawn again after.
     const panel = this.dialogPanel();
-    s += this.placeToasts() + this.drawPaneChrome() + panel + this.toastSeq();
+    s += this.placeToasts() + this.drawPaneChrome() + panel;
+    // A toast lights by itself; what it covers isn't there to click.
+    for (const b of this.toastBoxes) {
+      for (let r = 0; r < b.rows; r++) this.hover.add({ id: `toast:${b.toast.id}:${r}`, row: b.row + r, col: b.col, width: b.cols, text: "", style: "", own: true });
+    }
     if (strip) s += stripLine();
     s += this.drawOverlays();
-    out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
+    const m = this.menu;
+    if (m) {
+      // It has the mouse to itself, and lights its rows by itself.
+      this.hover.begin();
+      for (let r = m.rect.row; r < m.rect.row + m.rect.rows; r++) {
+        if (m.hit(m.rect.col, r) >= 0 || m.mark(m.rect.col, r)) this.hover.add({ id: `menu:${r}`, row: r, col: m.rect.col, width: m.rect.cols, text: "", style: "", own: true });
+      }
+    }
+    out(this.sync(s + RESET + this.hover.end() + this.toastSeq() + this.takeStale() + this.cursorSeq()));
+  }
+
+  /**
+   * Records a clickable span just drawn, so it lights up under the pointer.
+   * `hovered`: its text then, if a fade in it depends on the background.
+   * A button on a longer span (a tab's ×) is recorded after it.
+   */
+  private zone(id: string, row: number, col: number, text: string, style: string, normalBg: string, o: { width?: number; hovered?: string; own?: boolean; over?: string } = {}): void {
+    this.hover.add({ id, row, col, text, style, over: bg(this.hoverBg(normalBg)) + fg(C.text), ...o });
+  }
+
+  /** A tab, and the × on it if it shows one. */
+  private tabZone(tab: Tab, col: number, text: string, style: string, on: string, hovered: string): void {
+    this.zone(`tab:${tab.id}`, 1, col, text, style, on, { hovered });
+    if (text.endsWith("× ")) this.zone(`closetab:${tab.id}`, 1, col + width(text) - 2, "×", style, on);
+  }
+
+  /** The background a span normally drawn on `on` gets under the pointer: the hover color, or past it where that would hardly show. */
+  private hoverBg(on: string): string {
+    return on === C.hover ? mix(C.hover, C.text, 0.25) : contrast(on, C.hover) < 1.15 ? mix(C.hover, C.text, 0.15) : C.hover;
   }
 
   private drawSidebar(): string {
@@ -2770,6 +2825,7 @@ export class App {
     line(1, " termium", bg(C.panel) + fg(C.accent) + BOLD);
     // Hides the sidebar (Ctrl+B b); in the spaces picker it shows because of the picker: leaves it.
     s += at(1, w - 2) + bg(C.panel) + fg(C.dim) + " « " + RESET;
+    this.zone("sidebar", 1, w - 2, " « ", bg(C.panel) + fg(C.dim), C.panel);
     this.clicks.add(1, w - 2, 3, (b) => {
       if (b !== 0) return;
       // Shown only for the spaces picker: putting the picker away hides it again.
@@ -2793,19 +2849,30 @@ export class App {
       const on = cursor ? C.hover : active ? C.surface : C.panel;
       const ink = cursor || active ? C.text : C.muted;
       // " name count ": a blank before, between and after.
-      const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
-      const text = ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
+      const text = (ink: string, on: string) => {
+        const name = clip(`${marker} ${i + 1} ${space.name}`, w - count.length - 3, ink, on);
+        return ` ${name}${" ".repeat(Math.max(1, w - 2 - width(name) - count.length))}${count} `;
+      };
       // Exactly w columns already (fit would strip a fade's colors).
-      s += at(row, 1) + bg(on) + fg(ink) + (cursor || active ? BOLD : "") + text + RESET;
+      const style = bg(on) + fg(ink) + (cursor || active ? BOLD : "");
+      s += at(row, 1) + style + text(ink, on) + RESET;
+      this.zone(`space:${space.id}`, row, 1, text(ink, on), style, on, { width: w, hovered: text(C.text, this.hoverBg(on)) });
       this.spaceHits.push({ row, index: i });
       row++;
     });
     this.newSpaceRow = row <= this.rows - 1 ? row : -1;
-    if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.dim));
+    if (this.newSpaceRow > 0) {
+      line(row, " + new space", base + fg(C.dim));
+      this.zone("newspace", row, 1, fit(" + new space", w), base + fg(C.dim), C.panel, { width: w });
+      row++;
+    }
     for (; row < this.rows; row++) line(row, "", base);
     const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
     line(this.rows, hint, base + fg(C.dim));
-    if (this.mode !== "spaces") this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
+    if (this.mode !== "spaces") {
+      this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
+      this.zone("help", this.rows, 1, hint + " ", base + fg(C.dim), C.panel);
+    }
     return s;
   }
 
@@ -2819,16 +2886,15 @@ export class App {
     const tabs = space?.tabs ?? [];
     const active = space?.active ?? 0;
     // A tab's label, its title cut to `max` columns.
-    const item = (i: number, max: number) => {
+    const item = (i: number, max: number, ink = i === active ? C.text : C.dim, on = i === active ? C.background : C.backdrop) => {
       const tab = tabs[i]!;
       const pages = leaves(tab.root);
       const title = pageTitle(tab.focused);
       const extra = pages.length > 1 ? ` ⊞${pages.length}` : "";
       const dot = pages.some((p) => p.dialog) ? "! " : pages.some((p) => p.loading) ? "◌ " : "";
-      const cut = i === active ? clip(title, max, C.text, C.background) : clip(title, max, C.dim, C.backdrop);
       // The active tab and the one under the pointer show a close button (its room is kept on every tab, so tabs don't shift).
       const close = i === active || i === this.tabHover ? "× " : "  ";
-      return ` ${i + 1} ${dot}${cut}${extra} ${close}`;
+      return ` ${i + 1} ${dot}${clip(title, max, ink, on)}${extra} ${close}`;
     };
     const items = tabs.map((_, i) => item(i, 22));
     const plus = " + ";
@@ -2850,6 +2916,7 @@ export class App {
       // Tabs scrolled off to the left.
       s += fg(C.orange) + "‹";
       this.clicks.add(1, col, 1, (b) => b === 0 && this.scrollTabs(-1));
+      this.zone("tabs:left", 1, col, "‹", bg(C.backdrop) + fg(C.orange), C.backdrop);
       used += 1;
     }
     let last = first - 1;
@@ -2862,6 +2929,7 @@ export class App {
       const style = i === active ? bg(C.background) + fg(C.text) + BOLD : bg(C.backdrop) + fg(C.dim);
       s += style + text + RESET + bg(C.backdrop) + fg(C.line) + "│";
       this.tabHits.push({ start: col + used, end: col + used + tw, index: i });
+      this.tabZone(tabs[i]!, col + used, text, style, i === active ? C.background : C.backdrop, item(i, 22, C.text, this.hoverBg(i === active ? C.background : C.backdrop)));
       const x = col + used + tw - 2;
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += tw + 1;
@@ -2872,9 +2940,12 @@ export class App {
       // The title gives way first; the whole label is cut only if its number, pane count and × don't fit.
       const [ink, on] = first === active ? [C.text, C.background] : [C.dim, C.backdrop];
       const frame = width(item(first, 0));
-      const text = room >= frame ? item(first, Math.min(22, room - frame)) : clip(item(first, Infinity), room, ink, on);
+      const label = (ink: string, on: string) =>
+        room >= frame ? item(first, Math.min(22, room - frame), ink, on) : clip(item(first, Infinity), room, ink, on);
+      const text = label(ink, on);
       s += bg(on) + fg(ink) + (first === active ? BOLD : "") + text + RESET + bg(C.backdrop);
       this.tabHits.push({ start: col + used, end: col + used + width(text), index: first });
+      this.tabZone(tabs[first]!, col + used, text, bg(on) + fg(ink) + (first === active ? BOLD : ""), on, label(C.text, this.hoverBg(on)));
       const [i, x] = [first, col + used + width(text) - 2];
       if (text.endsWith("× ")) this.clicks.add(1, x, 1, (b) => (b === 2 ? this.tabMenu(i, x) : this.closeTabAt(i)));
       used += width(text);
@@ -2885,17 +2956,25 @@ export class App {
       // Tabs that don't fit on the right.
       s += bg(C.backdrop) + fg(C.orange) + "›";
       this.clicks.add(1, col + used, 1, (b) => b === 0 && this.scrollTabs(1));
+      this.zone("tabs:right", 1, col + used, "›", bg(C.backdrop) + fg(C.orange), C.backdrop);
       used += 1;
     }
     this.newTabHit = { start: col + used, end: col + used + width(plus) };
     s += bg(C.backdrop) + fg(C.muted) + plus;
+    // (The "+" can run a column into the update badge, which is drawn over it.)
+    const plusW = Math.max(0, Math.min(width(plus), w - used));
+    this.zone("newtab", 1, col + used, plus.slice(0, plusW), bg(C.backdrop) + fg(C.muted), C.backdrop);
     used += width(plus);
     const label = this.space ? ` ${this.space.name} ` : "";
     const pad = w - used;
     if (pad > 0) {
       s += bg(C.backdrop) + fg(C.dim) + (pad > width(label) + 1 ? " ".repeat(pad - width(label)) + label : " ".repeat(pad));
     }
-    if (badge && bw) s += RESET + at(1, col + w) + badge.style + truncate(badge.text, bw);
+    if (badge && bw) {
+      s += RESET + at(1, col + w) + badge.style + truncate(badge.text, bw);
+      // Its color goes in the text, so it keeps it when hovered.
+      this.zone("badge", 1, col + w, badge.style.replace(bg(C.backdrop), "") + truncate(badge.text, bw), bg(C.backdrop), C.backdrop);
+    }
     return s + RESET;
   }
 
@@ -2951,11 +3030,12 @@ export class App {
         w: Math.min(bw, left),
         draw: (x: number) => {
           let out = "";
-          list.forEach(([, , run], i) => {
+          list.forEach(([label, , run], i) => {
             if (left < 2) return; // (a very narrow line: what fits of them)
             const text = truncate(texts[i]!, left - 1);
             out += bg(gap) + " " + bg(C.background) + fg(C.text) + BOLD + text + RESET;
             this.clicks.add(row, x + 1, width(text), (b) => b === 0 && run());
+            this.zone(`answer:${label}`, row, x + 1, text, bg(C.background) + fg(C.text) + BOLD, C.background);
             x += width(text) + 1;
             left -= width(text) + 1;
           });
@@ -3027,6 +3107,11 @@ export class App {
       reload: [col + 6, col + 9],
       url: [urlStart, urlStart + fieldW],
     };
+    if (page) {
+      this.zone("nav:back", row, col, back, btnStyle, C.background);
+      this.zone("nav:forward", row, col + 3, fwd, btnStyle, C.background);
+      this.zone("nav:reload", row, col + 6, reload, btnStyle, C.background);
+    }
 
     if (prompt && (prompt.kind === "url" || prompt.kind === "rename" || prompt.kind === "file" || prompt.kind === "find")) {
       const label =
@@ -3058,19 +3143,26 @@ export class App {
       const secure = url.startsWith("https://");
       const shown = url.replace(/^https:\/\//, "");
       const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.dim) + "  ";
-      s += bg(C.surface) + " " + icon + fg(C.text) + clip(shown, fieldW - 1 - 2, C.text, C.surface, true) + RESET;
+      const address = (on: string) => " " + icon + fg(C.text) + clip(shown, fieldW - 1 - 2, C.text, on, true);
+      s += bg(C.surface) + address(C.surface) + RESET;
+      if (page && !prompt) this.zone("url", row, urlStart, address(C.surface), bg(C.surface), C.surface, { width: fieldW, hovered: address(this.hoverBg(C.surface)) });
     }
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
     // (A notice is worded to fit.)
     if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
+    if (this.noticeHit) {
+      const nw = this.noticeHit[1] - this.noticeHit[0];
+      this.zone("notice", row, rightCol, notice.style + fit(notice.text, nw), barBg, C.background, { width: nw });
+    }
     if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
     if (used < w - menuW) s += RESET + barBg + " ".repeat(w - menuW - used);
     // Every action, with its keys.
     s += RESET + at(row, col + w - menuW) + barBg + fg(C.text) + BOLD + " ≡ ";
     this.clicks.add(row, col + w - menuW, menuW, (b) => b === 0 && this.openMainMenu(col + w - 1));
+    this.zone("menu", row, col + w - menuW, " ≡ ", barBg + fg(C.text) + BOLD, C.background);
     return s + RESET;
   }
 
@@ -3099,7 +3191,9 @@ export class App {
       const text = ` ${flag}${title}${title && host ? " — " : ""}${host}`;
       const { row, col, cols } = g.header;
       if (cols < 8) {
-        s += at(row, col) + style + clip(text, cols, ink, on, true) + RESET;
+        const label = (ink: string, on: string) => clip(text, cols, ink, on, true);
+        s += at(row, col) + style + label(ink, on) + RESET;
+        this.zone(`pane:${page.sessionId}`, row, col, label(ink, on), style, on, { width: cols, hovered: label(C.text, this.hoverBg(on)) });
         continue;
       }
       // A close button at the right end (right-click the header for more),
@@ -3109,8 +3203,10 @@ export class App {
       const textW = cols - 3 - (splitBtn ? 3 : 0) - (pad ? PAD_W : 0);
       // (The accent reads on a plain title; on the focused one's color, not in every theme.)
       const mark = focused ? C.text : C.accent;
-      this.headerFree.set(page, { row, col, cols: textW, on, mark });
-      s += at(row, col) + style + clip(text, textW, ink, on, true);
+      this.headerFree.set(page, { row, col, cols: textW, on, mark, focused });
+      const label = (ink: string, on: string) => clip(text, textW, ink, on, true);
+      s += at(row, col) + style + label(ink, on);
+      this.zone(`pane:${page.sessionId}`, row, col, label(ink, on), style, on, { width: textW, hovered: label(C.text, this.hoverBg(on)) });
       if (pad) {
         const start = col + textW;
         s += " ";
@@ -3118,15 +3214,19 @@ export class App {
           const lit = this.splitPad?.side === side;
           s += (lit ? bg(C.accent) + fg(C.onAccent) : style + fg(mark)) + arrow + style + " ";
           this.padHits.push({ page, side, row, col: start + i * 2, cols: 2 });
+          // (It lights by itself, with the divider it would add.)
+          this.zone(`split:${side}:${page.sessionId}`, row, start + i * 2, arrow + " ", style, on, { own: true });
           this.clicks.add(row, start + i * 2, 2, (b) => (b === 0 ? this.splitSide(page, side) : this.headerButton(start + i * 2, row, b)));
         });
       }
       if (splitBtn) {
         s += style + " ⊞ ";
+        this.zone(`split:${page.sessionId}`, row, col + cols - 6, " ⊞ ", style, on);
         this.padHits.push({ page, side: null, row, col: col + cols - 6, cols: 3 });
         this.clicks.add(row, col + cols - 6, 3, (b) => (b === 0 ? this.splitMenu(page, col + cols - 4, row) : this.headerButton(col + cols - 6, row, b)));
       }
       s += style + " × " + RESET;
+      this.zone(`closepane:${page.sessionId}`, row, col + cols - 3, " × ", style, on);
       this.clicks.add(row, col + cols - 3, 3, (b) => (b === 2 ? this.paneMenu(page, col + cols - 3, row) : this.closePage(page)));
     }
     for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
@@ -3139,7 +3239,10 @@ export class App {
         for (let r = 0; r < rows; r++) {
           const button = hover && rows >= 3 && row + r === mid;
           s += at(row + r, col) + (button ? bg(C.accent) + fg(C.onAccent) + BOLD + "=" + RESET : hover ? bg(C.backdrop) + fg(C.accent) + "┃" : bg(C.backdrop) + fg(C.line) + "│");
-          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+          if (button) {
+            this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+            this.zone("equal", mid, col, "=", bg(C.accent) + fg(C.onAccent) + BOLD, C.accent);
+          }
         }
       } else if (hover) {
         // Stacked panes: the lower pane's header is the divider; a grip in the
@@ -3151,7 +3254,12 @@ export class App {
         const grip = free.cols >= 13 ? "━━━" : "";
         if (free.cols < 5) continue;
         const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
-        s += at(row, c) + fg(free.mark) + bg(free.on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + RESET + fg(free.mark) + bg(free.on) + grip;
+        const handle = (on: string) => fg(free.mark) + bg(on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + "\x1b[22m" + fg(free.mark) + bg(on) + grip;
+        s += at(row, c) + handle(free.on) + RESET;
+        // (The title's span keeps the handle on it, lit or not, and its own look after it.)
+        const [ink, bold] = free.focused ? [C.text, BOLD] : [C.dim, ""];
+        this.hover.overlay(row, c, handle(free.on) + bold + fg(ink), handle(this.hoverBg(free.on)) + bold + fg(C.text));
+        this.zone("equal", row, c + grip.length, " = ", bg(C.accent) + fg(C.onAccent) + BOLD, C.accent);
         this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
     }
@@ -3421,8 +3529,13 @@ export class App {
       if (item.kind === "action" && width(item.text) + width(keys) + 6 > boxW) keys = keys.replaceAll(this.leaderLabel(), this.leaderLabel(true));
       const hint = (item.kind === "history" ? truncateStart : truncate)(keys, Math.floor(boxW / 2));
       const textW = Math.max(1, boxW - 4 - (hint ? width(hint) + 2 : 0));
-      s += at(row, left) + style + fg(index === p.sel ? C.accent : C.dim) + ` ${icons[item.kind]} ` +
-        fg(C.text) + fit(item.text, textW) + RESET + style + "\x1b[22m" + dim + (hint ? `  ${hint}` : "") + " " + RESET;
+      const text = (icon: string, dim: string) =>
+        fg(icon) + ` ${icons[item.kind]} ` + fg(C.text) + fit(item.text, textW) + "\x1b[22m" + fg(dim) + (hint ? `  ${hint}` : "") + " ";
+      const drawn = text(index === p.sel ? C.accent : C.dim, C.dim);
+      s += at(row, left) + style + drawn + RESET;
+      this.zone(`row:${item.id}`, row, left, drawn, style, index === p.sel ? C.hover : C.background,
+        // (Lit less than the highlighted row, the one Enter runs.)
+        { width: boxW, hovered: index === p.sel ? text(C.accent, C.muted) : drawn, ...(index === p.sel ? {} : { over: bg(C.surface) }) });
       hits.push({ row, item });
     }
     if (!compact && row < top + boxH) {
@@ -4019,6 +4132,18 @@ export class App {
         used += width(t);
       }
       s += at(top + 2 + i, left) + line + panel + " ".repeat(Math.max(0, boxW - used)) + RESET;
+      if (k) {
+        const text = (on: string) => {
+          let [t, w] = ["", 0];
+          for (const [ink, seg] of lines[i] ?? []) {
+            const c = clip(seg, Math.max(0, boxW - w), ink.color, on);
+            t += "\x1b[22m" + inked(ink) + c;
+            w += width(c);
+          }
+          return t + " ".repeat(Math.max(0, boxW - w));
+        };
+        this.zone(`update:${k}`, top + 2 + i, left, text(C.background), panel, C.background, { width: boxW, hovered: text(this.hoverBg(C.background)) });
+      }
     }
     s += at(top + boxH - 2, left) + panel + fit("", boxW);
     s += at(top + boxH - 1, left) + panel + fg(C.dim) + clip(`  ${footer}`, boxW, C.dim, C.background, true) + RESET;
@@ -4026,7 +4151,10 @@ export class App {
     let x = left + 2;
     for (const seg of footer.split(" · ")) {
       const k = /^([a-z]) /.exec(seg)?.[1];
-      if (k && x + width(seg) <= left + boxW) this.clicks.add(top + boxH - 1, x, width(seg), (b) => b === 0 && this.updateKey(letterKey(k), k));
+      if (k && x + width(seg) <= left + boxW) {
+        this.clicks.add(top + boxH - 1, x, width(seg), (b) => b === 0 && this.updateKey(letterKey(k), k));
+        this.zone(`updatekey:${k}`, top + boxH - 1, x, seg, bg(C.background) + fg(C.dim), C.background);
+      }
       x += width(seg) + 3;
     }
     return s + RESET;
@@ -5105,6 +5233,25 @@ export class App {
     const row = Math.floor(py / this.cellH) + 1;
     if (ev.action === "press") this.clickedAt = { col, row };
 
+    // A move with no button held: what was being dragged was let go elsewhere (outside the terminal, in another tmux pane).
+    if (ev.action === "move" && ev.button === 3) {
+      if (this.mouseCapture) this.releaseMouse(true);
+      if (this.barDrag) this.endBarDrag();
+    }
+
+    // Chrome under the pointer lights up, except while a button drags something (a page, a divider, a scrollbar, a tab).
+    if (ev.action === "move") {
+      if (this.drag || this.barDrag || this.mouseCapture || (ev.button !== 3 && (this.reorder || this.paletteHeld.size))) this.hover.leave();
+      else this.hover.move(col, row);
+    }
+
+    // A button let go under an overlay still ends its drag, or the page's hold on the pointer.
+    if (ev.action === "release" && (this.mode === "help" || this.mode === "update")) {
+      if (this.drag) this.drag = null;
+      else if (this.mouseCapture) this.pageMouse(this.mouseCapture, ev, px, py);
+      this.hover.move(col, row);
+    }
+
     // A thumb drag ends when the button is let go, wherever (a move without
     // it held means the release went elsewhere).
     if (this.barDrag) {
@@ -5113,7 +5260,10 @@ export class App {
       if (ev.action === "move" && ev.button === 0 && !inert) return this.dragBar(py);
       // Other buttons' presses and releases go where they always do.
       if (ev.action === "move" || (ev.action !== "wheel" && ev.button === 0)) this.endBarDrag();
-      if (ev.action === "release" && ev.button === 0) return;
+      if (ev.action === "release" && ev.button === 0) {
+        this.hover.move(col, row);
+        return;
+      }
     }
 
     // A gesture the popup address bar took ends there, whatever it opened
@@ -5127,6 +5277,7 @@ export class App {
         if (ev.button === 3) this.paletteHeld.clear(); // (a release that doesn't say which)
         // A button pressed on a page before the popup opened is still that page's.
         else if (!this.paletteHeld.delete(ev.button) && this.mouseCapture) this.pageMouse(this.mouseCapture, ev, px, py);
+        if (!this.paletteHeld.size && !this.mouseCapture) this.hover.move(col, row);
       }
       return;
     }
@@ -5172,7 +5323,7 @@ export class App {
       if (ev.action === "move" && ev.button !== 3) return this.reorderTo(col, row);
       this.reorder = null;
       this.queueChrome();
-      if (ev.action === "release") return;
+      if (ev.action === "release") return this.hover.move(col, row);
     }
 
     if (this.drag) {
@@ -5181,6 +5332,7 @@ export class App {
         // No button down: the release went elsewhere (outside the window or tmux pane).
         this.drag = null;
         this.relayoutAndRedraw();
+        this.hover.move(col, row);
         return this.chromeHover(col, row);
       }
       if (ev.action === "move") {
@@ -5207,6 +5359,8 @@ export class App {
         this.relayoutAndRedraw();
         // The pointer may have left the divider while dragging.
         this.chromeHover(col, row);
+        this.hover.move(col, row);
+        if (still) this.hover.press(d.zone);
       }
       return;
     }
@@ -5223,6 +5377,7 @@ export class App {
     if (this.hoverToast(toast?.toast ?? null)) this.queueChrome();
     if (captured && (ev.action === "move" || ev.action === "release")) {
       this.pageMouse(captured, ev, px, py);
+      if (!this.mouseCapture) this.hover.move(col, row);
       return;
     }
     // Nothing reaches a page until the pages are drawn again after the popup
@@ -5264,8 +5419,10 @@ export class App {
     if (ev.action === "move") {
       const hover = row === 1 ? (this.tabHits.find((h) => col >= h.start && col < h.end)?.index ?? -1) : -1;
       if (hover !== this.tabHover) {
+        // (The active tab shows its × anyway: nothing to redraw for it.)
+        const shows = [hover, this.tabHover].some((i) => i >= 0 && i !== this.space?.active);
         this.tabHover = hover;
-        this.queueChrome();
+        if (shows) this.queueChrome();
       }
       if (ev.button === 3) this.chromeHover(col, row); // (not while a button is held)
     }
@@ -5319,7 +5476,12 @@ export class App {
 
   /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. They end a Ctrl+B still waiting for its key, and the address line's any mode that takes keys. */
   private chromeClick(ev: MouseEvent, col: number, row: number): boolean {
+    // Looked up first: the click may redraw the chrome.
+    const zone = ev.button === 0 ? this.hover.at(col, row) : undefined;
     const taken = this.barClick(ev, col, row);
+    // (A pane title that is also a divider flashes once it's let go without a drag.)
+    // The "+" buttons move over for what they open, and "›" with the tabs: the flash stays under the pointer.
+    if (taken && !this.drag) this.hover.press(zone, /^(newtab|newspace|tabs:right)$/.test(zone?.id ?? "") ? { col, row } : undefined);
     const onLine = row === this.barRow() && col >= this.mainCol() && (this.mode === "resize" || this.mode === "spaces");
     if (taken && (this.mode === "prefix" || onLine)) this.setMode("normal");
     return taken;
@@ -5409,7 +5571,7 @@ export class App {
       if (pane) this.focusPage(pane.item);
       // (On its `=` too: a click there makes the panes equal, on release; a drag still drags.)
       const equal = !!this.equalHit && inRect(this.equalHit, col, row);
-      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false };
+      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false, zone: this.hover.at(col, row) };
       return true;
     }
     return this.headerButton(col, row, ev.button);
