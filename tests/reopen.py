@@ -337,6 +337,7 @@ try:
     check("...and all come back in their places", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 20) and active()[2] == "m=1", (mine(), active()))
 
     # 13. A blank tab isn't worth keeping; the palette has the command too.
+    t.mouse(5, 5, action="move")  # (a toast under the pointer waits)
     t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=2"])
     t.wait_for(lambda: "Undo" not in t.text(), 10)
     t.key("ctrl+t"); wait(lambda: len(mine()) == 3); t.key("escape"); time.sleep(0.3)
