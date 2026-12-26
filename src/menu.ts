@@ -54,7 +54,7 @@ export class Menu {
     readonly entries: MenuEntry[],
     point: { col: number; row: number },
     bounds: Rect,
-    opts: { title?: string; align?: "left" | "right" } = {},
+    opts: { title?: string; align?: "left" | "right"; under?: number } = {},
   ) {
     this.title = opts.title ?? "";
     const items = entries.filter((e): e is MenuItem => e !== "-");
@@ -72,6 +72,8 @@ export class Menu {
     col = Math.max(bounds.col, Math.min(col, right - cols));
     let row = point.row;
     if (row + rows > bottom) row = point.row - rows + (opts.align === "right" ? 0 : 1);
+    // One that belongs to a row (`under`) ends above it then, if it fits there: that row stays clear.
+    if (opts.under !== undefined && point.row + rows > bottom && opts.under - rows >= bounds.row) row = opts.under - rows;
     row = Math.max(bounds.row, Math.min(row, bottom - rows));
     this.rect = { col, row, cols, rows };
   }
@@ -184,6 +186,11 @@ export class ClickAreas {
 
   clear(): void {
     this.areas = [];
+  }
+
+  /** Forgets a row's areas: something else was drawn over it. */
+  clearRow(row: number): void {
+    this.areas = this.areas.filter((a) => a.row !== row);
   }
 
   /** `on` gets the mouse button (0 left, 1 middle, 2 right). */

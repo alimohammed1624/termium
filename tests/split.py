@@ -3,7 +3,7 @@
 (issue #21): real termium + real headless Helium in a Ghostty-like PTY,
 driven only by pointer moves, clicks and drags.
 
-Usage: python3 tests/split.py [outdir [part...]]    parts: main, tabs, placeholders (default: all)
+Usage: python3 tests/split.py [outdir [part...]]    parts: main, tabs, edges, placeholders (default: all)
 """
 import json, os, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-split-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "tabs", "placeholders"]
+PARTS = sys.argv[2:] or ["main", "tabs", "edges", "placeholders"]
 profile = tempfile.mkdtemp(prefix="termium-split-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -372,6 +372,47 @@ try:
             check("tabs: a divider held through a tab switch isn't dragged there", viewports() == sizes, (sizes, viewports()))
             t.click_cell(split_button("D")[0], r, 1); time.sleep(1)
             check("tabs: a middle click on ⊞ closes the pane, as on the rest of its title", t.wait_for(lambda: "D" not in viewports(), 5), viewports())
+        finally:
+            t.close()
+
+    if "edges" in PARTS:
+        # Chromeless, a pane's title is the top row; and a short pane at the bottom right.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION + "-edges", "--profile", profile, f"{BASE}/pane.html?A"],
+                 cols=160, rows=45, cwd=ROOT)
+        try:
+            t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            t.key("ctrl+b"); t.key("v"); open_url("B"); time.sleep(0.8)
+            t.key("ctrl+b"); t.key("-"); open_url("C"); time.sleep(1)
+            c, r = header("C")
+            t.mouse(*px(c + 2, r), 0, "press"); time.sleep(0.1)
+            for y in range(r, 40, 3):
+                t.mouse(*px(c + 2, y), 0, "drag"); time.sleep(0.05)
+            t.mouse(*px(c + 2, 39), 0, "release"); time.sleep(1.2)
+            sizes = viewports()
+            c, r = split_button("C")
+            check("edges: C is short, at the bottom", r > 36, (c, r))
+            t.click_cell(c, r); time.sleep(0.12); t.click_cell(c, r); time.sleep(1)
+            check("edges: a double-click on ⊞ only opens its menu", find("← Split left") is not None and viewports() == sizes, (sizes, viewports()))
+            check("edges: ...which leaves the pane's title clear", header("C") is not None and "⊞" in t.line(r), t.line(r))
+            t.key("escape"); time.sleep(0.5)
+            # A button held (from a press on the scrollbar's track): nothing is pointed at.
+            t.mouse(*px(160, 30), 0, "press"); time.sleep(0.2)
+            sep = header("B")[0] - 1
+            t.mouse(*px(sep, 20), 0, "drag"); time.sleep(0.5)
+            check("edges: no grip while a button is held", not any(t.line(y)[sep - 1] == "=" for y in range(4, 46)))
+            t.mouse(*px(sep, 20), 0, "release"); time.sleep(0.3)
+            # Chromeless: the titles are the top row.
+            t.key("ctrl+b"); t.key("shift+f"); time.sleep(1.5)
+            t.wait_for(lambda: header("A") is not None and header("A")[1] == 1, 10)
+            c, r = split_button("A")
+            move(c, r); time.sleep(0.4)
+            check("edges: chromeless, the arrows show on the top row", t.wait_for(lambda: "← ↑ ↓ →" in t.line(1), 3), t.line(1))
+            move(t.line(1).find("→") + 1, 1); time.sleep(0.6)
+            check("edges: chromeless, an arrow previews", find("┊") is not None)
+            a = t.line(1).find("→") + 1
+            t.click_cell(a, 1); time.sleep(0.1); t.click_cell(a, 1)
+            check("edges: chromeless, a double-click on it splits once", open_url("D") and len(viewports()) == 4, viewports())
         finally:
             t.close()
 
