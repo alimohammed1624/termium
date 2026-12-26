@@ -604,7 +604,8 @@ export class App {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
       if (!page || p.frame?.id !== page.targetId) return;
-      // Link hints are for the document they labelled.
+      // Link hints are for the document they labelled, and so is their world.
+      page.hintWorld = null;
       if (page === this.hintState?.page) this.endHints();
       // A new document in the page: what find found there is gone.
       if (this.prompt?.kind === "find" && this.prompt.page === page) {
@@ -4140,7 +4141,7 @@ export class App {
     }
     // Something that asks the person (a page's dialog or file chooser) came up meanwhile: its keys go to it.
     if (this.mode === "hints" && this.prompt) this.endHints();
-    if (this.mode === "hints") return this.hintKey(ev, combo);
+    if (this.mode === "hints" && this.hintKey(ev, combo)) return;
     if (this.mode === "prefix") {
       this.mode = "normal";
       this.prefixAction(combo, ev);
@@ -4403,7 +4404,7 @@ export class App {
       await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
       if (this.hintState !== h) return void h.hints.clear();
       h.ready = true;
-      for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintKey(ev, comboOf(ev));
+      for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintLetter(ev, comboOf(ev));
     } catch (e) {
       this.opts.log(`hints: ${e}`);
       if (this.hintState === h) {
@@ -4425,20 +4426,25 @@ export class App {
 
   /**
    * A key while hints are up: a label's letters narrow them down, and the
-   * last one clicks (in a new tab if a letter was a capital or came with a
-   * modifier); Backspace takes one back; Esc, or any other key, ends them.
-   * Letters no label goes on with are ignored.
+   * last one clicks (in a new tab if a letter was a capital); Backspace
+   * takes one back; Esc, or any other key, ends them. Letters no label goes
+   * on with are ignored. False: hints ended, and the key is still to do what
+   * it does (the leader, or a shortcut: Ctrl+T, Alt+Left).
    */
-  private hintKey(ev: KeyEvent, combo: string): void {
+  private hintKey(ev: KeyEvent, combo: string): boolean {
+    if (combo === this.leader || ev.mods.ctrl || ev.mods.alt || ev.mods.meta) {
+      this.endHints();
+      this.mode = "normal";
+      return false;
+    }
+    this.hintLetter(ev, combo);
+    return true;
+  }
+
+  private hintLetter(ev: KeyEvent, combo: string): void {
     const h = this.hintState;
     if (!h) {
       this.mode = "normal";
-      return void this.queueChrome();
-    }
-    if (combo === this.leader) {
-      // The leader still works: hints give way to it.
-      this.endHints();
-      this.mode = "prefix";
       return void this.queueChrome();
     }
     if (combo === "escape") return this.endHints();
@@ -4455,7 +4461,7 @@ export class App {
     const matches = h.labels.filter((l) => l.startsWith(typed));
     if (!HINT_CHARS.includes(ch) || !matches.length) return;
     h.typed = typed;
-    if (ev.key !== ch || ev.mods.shift || ev.mods.ctrl || ev.mods.alt || ev.mods.meta) h.newTab = true;
+    if (ev.key !== ch || ev.mods.shift) h.newTab = true;
     if (matches.length === 1 && matches[0] === typed) return void this.followHint(h, h.labels.indexOf(typed));
     void h.hints.narrow(typed);
     this.queueChrome();
@@ -6104,6 +6110,9 @@ export class App {
     });
     return out;
   }
+
+  /** The tab `termium ctl hints` last listed: what a label without --tab is of. */
+  agentHintsTab?: number;
 
   pageByNum(num: number): Page | undefined {
     for (const page of this.pages.values()) if (page.num === num) return page;

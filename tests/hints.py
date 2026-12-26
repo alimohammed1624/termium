@@ -10,7 +10,9 @@ element's box mapped to the pane), that typing a label clicks that element
 the labels away, and that `termium ctl hints` gives the same labels and
 `ctl click LABEL` clicks by them. Then the same in a light theme, under
 another leader key, from the command palette and the ≡ menu, over the find
-bar, in one pane of a split and with no bars (chromeless).
+bar, in one pane of a split and with no bars (chromeless). Last,
+tests/fixtures/hints-more.html: controls inside other clickable things or
+with no box of their own, another site, another tab's labels, shortcuts.
 
 Usage: python3 tests/hints.py [--shots DIR]
 """
@@ -353,6 +355,89 @@ try:
     for ch in b4["label"]:
         t.key(ch)
     check("chromeless: typing a label clicks", t.wait_for(lambda: [c.get("id") for c in page(s3, "window.clicks") or []] == ["b4"], 10), page(s3, "window.clicks"))
+    t.close()
+
+    # --- Controls inside other clickable things, ones with no box of their own, other tabs' labels, other sites.
+    s4 = "pr18-hints-more"; sessions.append(s4)
+    MORE = f"http://localhost:{PORT}/hints-more.html"
+    SMALL = f"http://127.0.0.1:{PORT}/page.html"
+    t = Term(["bun", main, "-s", s4, "--profile", os.path.join(tmp, "p4"), SMALL], cols=160, rows=45, cwd=ROOT, env=ENV)
+    check("more: the first page shows", t.wait_frames(1, 40) and t.wait_text("termium test page", 30))
+    t.wait_idle(1, 10)
+    # From a small page, hinted, to another site with frames: another renderer, where the
+    # number of the first one's isolated world is a frame's (or the page's own) world.
+    for who in ("ctl hints", "the person's"):
+        ctl(s4, "open", SMALL); t.wait_idle(1, 10)
+        first = ctl_json(s4, "hints").get("hints") or []
+        ctl(s4, "open", URL.replace("127.0.0.1", "localhost")); t.wait_idle(1, 10)
+        if who == "ctl hints":
+            n = len(ctl_json(s4, "hints").get("hints") or [])
+            check("hints work on another site, after a listing on the one before", len(first) > 5 and n > 60, (len(first), n))
+        else:
+            check("...the person's too", hints_up(t, s4), t.text()[-200:])
+            t.key("escape"); t.wait_for(lambda: overlay_count(s4) == 0, 5)
+    ctl(s4, "open", MORE); t.wait_idle(1, 10)
+    # Each is listed once, and clicking its label clicks it, not something in or around it.
+    want = {"body span": "body-span", "body button": "body-button", "pane button": "pane-button", "pane link": "pane-link", "the pane": "pane",
+            "first item": "item1", "second item": "item2", "the menu": "menu", "parent item": "parent-item", "child item": "child-item",
+            "card menu": "card-menu", "the card": "card", "left area": "area1", "round area": "area2", "slanted area": "area3", "floated child": "floated",
+            "absolute child": "absolute", "contents link": "contents", "hidden check": "hidden-label", "clear check": "clear-label",
+            "agree to the long terms of use now": "terms-label", "the long terms of use": "terms", "padded frame button": "pb"}
+    for name, eid in want.items():
+        hints = ctl_json(s4, "hints").get("hints") or []
+        n = sum(1 for h in hints if h["text"] == name)
+        h = by_id(hints, name)
+        if not h:
+            check(f"more: {name} gets a label and it clicks it", False, "no label")
+            continue
+        page(s4, "window.clicks = []")
+        r = ctl(s4, "click", h["label"])
+        got = page(s4, "window.clicks") or []
+        # (A click on a label clicks its checkbox too.)
+        check(f"more: {name} gets a label and it clicks it", n == 1 and r.returncode == 0 and got[:1] == [eid], (n, r.returncode, r.stderr.strip(), got, h["rect"]))
+    # The ids of ones with no box of their own click too.
+    for name in ("left area", "slanted area", "contents link", "absolute child"):
+        h = by_id(ctl_json(s4, "hints").get("hints") or [], name)
+        page(s4, "window.clicks = []")
+        r = ctl(s4, "click", h["id"]) if h else None
+        check(f"more: {name}'s id clicks it", r and r.returncode == 0 and page(s4, "window.clicks") == [want[name]], (h, r and r.stderr, page(s4, "window.clicks")))
+    checked = page(s4, "['hidden-check', 'clear-check', 'terms-check'].map((i) => document.getElementById(i).checked)")
+    check("more: labels of hidden checkboxes tick them", checked == [True, True, True], checked)
+    check("more: nothing for the body itself", not any(h["tag"] == "body" for h in ctl_json(s4, "hints").get("hints") or []))
+    frame = page(s4, "(() => { const f = document.getElementById('padded'), b = f.getBoundingClientRect(); return [Math.round(b.left + 61), Math.round(b.top + 31)]; })()")
+    h = by_id(ctl_json(s4, "hints").get("hints") or [], "padded frame button")
+    check("more: the padded frame's button is listed where it is", h and frame and abs(h["rect"]["x"] - frame[0]) <= 1 and abs(h["rect"]["y"] - frame[1]) <= 1, (h, frame))
+
+    # Two tabs: a label is its own tab's.
+    ctl(s4, "open", MORE + "?two", "--new-tab"); t.wait_idle(1, 10)
+    tabs = ctl_json(s4, "tabs")
+    back, front = [x["id"] for x in sorted(tabs, key=lambda x: "?two" in x["url"])]
+    field = lambda tab: ctl_json(s4, "eval", "document.getElementById('more-field').value", "--tab", str(tab)).get("value")
+    clicks = lambda tab: ctl_json(s4, "eval", "window.clicks", "--tab", str(tab)).get("value")
+    ctl_json(s4, "hints", str(front))
+    hints = ctl_json(s4, "hints", str(back)).get("hints") or []
+    f = by_id(hints, "More field")
+    r = ctl(s4, "type", f["label"], "to the back", "--tab", str(back))
+    check("ctl type LABEL --tab types in that tab", r.returncode == 0 and (field(back), field(front)) == ("to the back", ""), (r.returncode, r.stderr, field(back), field(front)))
+    for tab in (back, front):
+        ctl(s4, "eval", "window.clicks = []", "--tab", str(tab))
+    b = by_id(hints, "body button")
+    r = ctl(s4, "click", b["label"])
+    check("ctl click LABEL of another tab's listing, without --tab, clicks nothing and says so",
+          r.returncode == 1 and "--tab" in r.stderr and (clicks(back), clicks(front)) == ([], []), (r.returncode, r.stderr, clicks(back), clicks(front)))
+    r = ctl(s4, "click", b["label"], "--tab", str(back))
+    check("...and with --tab clicks there", r.returncode == 0 and (clicks(back), clicks(front)) == (["body-button"], []), (r.returncode, r.stderr, clicks(back), clicks(front)))
+
+    # Shortcuts work over the labels, also with a letter that's in one.
+    hints_up(t, s4)
+    t.key("ctrl+t")
+    check("Ctrl+T over the labels opens a tab", t.wait_for(lambda: len(ctl_json(s4, "tabs")) == 3, 10) and "HINTS" not in t.line(2), t.line(2))
+    t.key("escape"); t.key("ctrl+w")
+    t.wait_for(lambda: len(ctl_json(s4, "tabs")) == 2, 10)
+    ctl(s4, "select", str(front)); t.wait_idle(1, 10)
+    hints_up(t, s4)
+    t.key("ctrl+w")
+    check("Ctrl+W over the labels closes the tab", t.wait_for(lambda: [x["id"] for x in ctl_json(s4, "tabs")] == [back], 10), ctl_json(s4, "tabs"))
     t.close()
 finally:
     for s in sessions:

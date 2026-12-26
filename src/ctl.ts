@@ -33,9 +33,10 @@ ID is an element id from \`snapshot\`, like 3:142@2):
                                 (as the leader then o shows the person) and element ids
   text [TAB]                    the page's readable text
   click ID | LABEL | --xy X,Y [--double] [--right|--middle]
-                                click an element (by id, or by label from \`hints\`),
+                                click an element (by id, or by label from \`hints\`;
+                                a label of a tab not focused needs --tab N),
                                 or a point, in CSS pixels
-  type ID TEXT [--append] [--submit]
+  type ID|LABEL TEXT [--append] [--submit]
                                 replace a field's text (--append adds to it; --submit
                                 presses Enter after); on a <select>, choose that option
   key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a,
@@ -231,7 +232,7 @@ export function parseCtl(argv: string[]): Parsed {
       req.button = flags.has("--right") ? "right" : flags.has("--middle") ? "middle" : "left";
       break;
     case "type":
-      if (pos.length < 2) fail("type needs an element ID and the TEXT");
+      if (pos.length < 2) fail("type needs an element ID (or a LABEL from hints) and the TEXT");
       req.ref = pos.shift();
       req.text = pos.shift();
       maxArgs(0);

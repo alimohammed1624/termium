@@ -333,6 +333,11 @@ class Agent {
   private element(ref: string | undefined, tab?: number): { page: Page; node: number; at?: { x: number; y: number } } {
     if (/^[a-z]{1,4}$/i.test(ref ?? "")) {
       const page = this.page(tab);
+      // Every tab has an S: without --tab, only if the last listing was this tab's.
+      const last = this.app.agentHintsTab;
+      if (tab === undefined && last !== undefined && last !== page.num) {
+        throw new CtlError(`hint "${ref}": the last \`termium ctl hints\` was of tab ${last}, and tab ${page.num} is focused: add --tab ${last}, or take hints again`);
+      }
       const hints = page.agentHints;
       const hint = hints?.labels.get(ref!.toLowerCase());
       if (!hints || !hint) throw new CtlError(`no hint "${ref}" on tab ${page.num}: labels come from \`termium ctl hints\``);
@@ -528,6 +533,7 @@ class Agent {
     } finally {
       void hints.clear();
     }
+    this.app.agentHintsTab = page.num;
     const labels = hintLabels(found.length);
     const byLabel = new Map<string, { node: number; x: number; y: number }>();
     const list = found.map((h, i) => {
@@ -718,8 +724,13 @@ class Agent {
     const { page, node, at } = this.element(req.ref, req.tab);
     await this.personFree(page, Number(req.timeoutMs) || DEFAULT_TIMEOUT, "not clicked");
     this.step("not clicked");
-    // A label: where `hints` found the element on top (its centre may be covered); an id: its centre.
-    const { x, y } = at ?? (await this.centre(page, node));
+    // A label: where `hints` found the element on top (its centre may be covered); an id: its centre
+    // (one with no box of its own, an image map's area say: where `hints` found it, if it did).
+    const listed = page.agentHints?.gen === (page.docGen ?? 0) ? [...page.agentHints.labels.values()].find((h) => h.node === node) : undefined;
+    const { x, y } = at ?? (await this.centre(page, node).catch((e) => {
+      if (listed && /layout object|has no box/.test(String(e))) return listed;
+      throw e;
+    }));
     // Something else on top (a cookie banner, an overlay, also one over the
     // frame the element is in) would take the click: then nothing is clicked,
     // and the agent is told what covers it.
@@ -775,8 +786,9 @@ class Agent {
                 const b = e.getBoundingClientRect();
                 const sx = e.offsetWidth > 0 && b.width > 0 ? b.width / e.offsetWidth : 1;
                 const sy = e.offsetHeight > 0 && b.height > 0 ? b.height / e.offsetHeight : 1;
-                x = (x - b.left - e.clientLeft * sx) / sx;
-                y = (y - b.top - e.clientTop * sy) / sy;
+                const cs = getComputedStyle(e);
+                x = (x - b.left) / sx - e.clientLeft - (parseFloat(cs.paddingLeft) || 0);
+                y = (y - b.top) / sy - e.clientTop - (parseFloat(cs.paddingTop) || 0);
                 const inner = d.elementFromPoint(x, y);
                 if (!inner) break;
                 e = inner;
@@ -866,7 +878,7 @@ class Agent {
   }
 
   private async type(req: CtlRequest): Promise<unknown> {
-    const { page, node } = this.element(req.ref);
+    const { page, node } = this.element(req.ref, req.tab);
     const text = String(req.text ?? "");
     const sid = page.sessionId;
     const objectId = await this.objectOf(page, node);

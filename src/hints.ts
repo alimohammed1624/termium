@@ -61,13 +61,20 @@ export interface HintInfo {
  */
 const INSTALL = String.raw`(() => {
   if (globalThis.__termiumHints) return;
-  const SEL = 'a[href],area[href],button,input:not([type=hidden]),select,textarea,summary,' +
+  const SEL = 'a[href],area[href],button,input:not([type=hidden]),select,textarea,summary,label,' +
     '[contenteditable]:not([contenteditable=false]),[onclick],[onmousedown],[tabindex]:not([tabindex^="-"]),' +
     'video[controls],audio[controls],' +
     ['button','link','checkbox','radio','tab','menuitem','menuitemcheckbox','menuitemradio','option','switch',
      'treeitem','combobox','textbox','searchbox','slider','spinbutton'].map((r) => '[role=' + r + ']').join(',');
   const NATIVE = new Set(['A','AREA','BUTTON','INPUT','SELECT','TEXTAREA','SUMMARY','VIDEO','AUDIO']);
-  const owns = (el, n) => { for (; n; n = n.parentNode || n.host) if (n === el) return true; return false; };
+  // Whether a click on n is the element's: not another target's inside it (a button in a clickable card).
+  const owns = (el, n, targets) => {
+    for (; n; n = n.parentNode || n.host) {
+      if (n === el) return true;
+      if (targets && targets.has(n)) return false;
+    }
+    return false;
+  };
   // A same-origin frame's document (null for another origin's).
   const inner = (f) => { try { return f.contentDocument; } catch { return null; } };
   // Where a frame's content starts in its parent's viewport, and its scale there (a CSS transform).
@@ -76,7 +83,9 @@ const INSTALL = String.raw`(() => {
     const b = f.getBoundingClientRect();
     const sx = f.offsetWidth > 0 && b.width > 0 ? b.width / f.offsetWidth : 1;
     const sy = f.offsetHeight > 0 && b.height > 0 ? b.height / f.offsetHeight : 1;
-    return { dx: b.left + f.clientLeft * sx, dy: b.top + f.clientTop * sy, sx, sy };
+    const cs = f.ownerDocument.defaultView.getComputedStyle(f);
+    const px = (v) => parseFloat(v) || 0;
+    return { dx: b.left + (f.clientLeft + px(cs.paddingLeft)) * sx, dy: b.top + (f.clientTop + px(cs.paddingTop)) * sy, sx, sy };
   };
   // What a click at (x, y) of the top viewport lands on: through shadow roots and same-origin frames.
   const hitAt = (x, y) => {
@@ -111,17 +120,47 @@ const INSTALL = String.raw`(() => {
     }
     return null;
   };
+  // An image map's area, on each image that uses the map (Chrome counts its coords from the image's border box).
+  const areaBoxes = (el) => {
+    const map = el.closest('map');
+    if (!map) return [];
+    const c = el.coords.split(/[\s,;]+/).map(Number);
+    return [...el.getRootNode().querySelectorAll('img[usemap]')]
+      .filter((m) => m.useMap.length > 1 && (m.useMap.slice(1) === map.name || m.useMap.slice(1) === map.id))
+      .map((m) => {
+        const b = m.getBoundingClientRect();
+        const sx = m.offsetWidth > 0 ? b.width / m.offsetWidth : 1, sy = m.offsetHeight > 0 ? b.height / m.offsetHeight : 1;
+        const shape = (el.shape || 'rect').toLowerCase();
+        let xs, ys;
+        if (shape === 'default') return b;
+        if (shape.startsWith('circ')) { xs = [c[0] - c[2], c[0] + c[2]]; ys = [c[1] - c[2], c[1] + c[2]]; }
+        else { xs = c.filter((_, i) => i % 2 === 0); ys = c.filter((_, i) => i % 2 === 1); }
+        return { left: b.left + Math.min(...xs) * sx, right: b.left + Math.max(...xs) * sx,
+          top: b.top + Math.min(...ys) * sy, bottom: b.top + Math.max(...ys) * sy };
+      });
+  };
+  // Where the element shows, in its own frame's viewport: its boxes, or what's in it if it has none
+  // to speak of (display: contents, or only a floated or positioned child).
+  const boxes = (el) => {
+    if (el.tagName === 'AREA') return areaBoxes(el);
+    const own = [...el.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
+    if (own.length || !el.firstChild) return own;
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    return range.getClientRects();
+  };
   // The part of the element in view, and a point there where it's on top (top viewport CSS px).
-  const place = (el) => {
+  const place = (el, targets) => {
     if (!el.isConnected) return null;
-    for (const r of el.getClientRects()) {
+    for (const r of boxes(el)) {
       const b = toTop(el, r);
       if (!b) continue;
       const { left, top, right, bottom } = b;
       if (right - left < 3 || bottom - top < 3) continue;
       const cx = (left + right) / 2, cy = (top + bottom) / 2;
-      const pts = [[cx, cy], [left + 2, top + 2], [right - 2, top + 2], [left + 2, bottom - 2], [right - 2, bottom - 2], [cx, top + 2], [left + 2, cy]];
-      for (const [x, y] of pts) if (owns(el, hitAt(x, y))) return { x, y, left, top, width: right - left, height: bottom - top };
+      const pts = [[cx, cy], [left + 2, top + 2], [right - 2, top + 2], [left + 2, bottom - 2], [right - 2, bottom - 2], [cx, top + 2], [left + 2, cy]]
+        .map((p) => p.map(Math.round)); // (whole pixels, as ctl hints gives them: the point tried is the point clicked)
+      for (const [x, y] of pts) if (owns(el, hitAt(x, y), targets)) return { x, y, left, top, width: right - left, height: bottom - top };
     }
     return null;
   };
@@ -133,9 +172,18 @@ const INSTALL = String.raw`(() => {
     if (attr('aria-label') || attr('title')) return clip(attr('aria-label') || attr('title'));
     if (el.tagName === 'INPUT' && /^(button|submit|reset)$/i.test(el.type)) return clip(el.value);
     if (field) return clip(attr('placeholder') || attr('name'));
+    if (el.tagName === 'AREA') return clip(el.alt);
     const img = el.querySelector && el.querySelector('img[alt]');
     return clip(el.innerText || (img && img.alt) || '');
   };
+  // A label stands in for a checkbox, radio or file field that can't be clicked itself (hidden, for a styled one).
+  const standsIn = (el) => {
+    const c = el.control;
+    return !!c && /^(checkbox|radio|file)$/.test(c.type) && !c.matches(':disabled') && !place(c);
+  };
+  // What a click inside it is a click on: a link or a button.
+  const single = (el) => /^(A|AREA|BUTTON)$/.test(el.tagName) || /^(button|link)$/.test(el.getAttribute('role') || '');
+  // Each listing's elements (els), and everything clickable then (targets).
   const sets = {};
   // The labels on screen, and whose (the slot that drew them).
   let host = null, owner = null, spans = [];
@@ -156,28 +204,29 @@ const INSTALL = String.raw`(() => {
       };
       if (document.documentElement) walk(document.documentElement, 0);
       const cand = new Set(found);
+      const targets = new Set(found.filter((el) => {
+        if (el === el.ownerDocument.body) return false;
+        if (NATIVE.has(el.tagName)) return true;
+        // Something clickable inside a link or button (a span with a tabindex): the outer one is enough.
+        for (let n = el.parentNode || el.host; n; n = n.parentNode || n.host) if (cand.has(n) && single(n)) return false;
+        return el.tagName !== 'LABEL' || el.matches('[onclick],[onmousedown],[tabindex],[role]') || standsIn(el);
+      }));
       const items = [];
-      for (const el of found) {
+      for (const el of targets) {
         if (items.length >= max) break;
-        if (el === el.ownerDocument.body || el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') continue;
-        // Something clickable inside another (a span with a tabindex in a link): the outer one is enough.
-        if (!NATIVE.has(el.tagName)) {
-          let nested = false;
-          for (let n = el.parentNode || el.host; n && !nested; n = n.parentNode || n.host) nested = cand.has(n);
-          if (nested) continue;
-        }
-        const p = place(el);
+        if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') continue;
+        const p = place(el, targets);
         if (p) items.push({ el, p });
       }
-      sets[slot] = items.map((i) => i.el);
+      sets[slot] = { els: items.map((i) => i.el), targets };
       return items.map(({ el, p }) => ({ x: Math.round(p.x), y: Math.round(p.y), left: Math.round(p.left), top: Math.round(p.top),
         width: Math.round(p.width), height: Math.round(p.height), tag: el.tagName.toLowerCase(),
         role: el.getAttribute('role') || '', text: nameOf(el), href: isLink(el) ? String(el.href) : '', link: isLink(el) }));
     },
-    elements(slot) { return sets[slot] || []; },
+    elements(slot) { return sets[slot] ? sets[slot].els : []; },
     draw(slot, labels, fontPx, colors) {
       takeDown();
-      const els = sets[slot] || [];
+      const { els, targets } = sets[slot] || { els: [] };
       owner = slot;
       host = document.createElement('termium-hints');
       const css = (el, props) => { for (const k in props) el.style.setProperty(k, props[k], 'important'); };
@@ -185,7 +234,7 @@ const INSTALL = String.raw`(() => {
         margin: '0', padding: '0', border: '0', overflow: 'visible', 'z-index': '2147483647', 'pointer-events': 'none' });
       const root = host.attachShadow({ mode: 'closed' });
       labels.forEach((label, i) => {
-        const p = els[i] && place(els[i]);
+        const p = els[i] && place(els[i], targets);
         if (!p) return;
         const s = document.createElement('span');
         css(s, { position: 'absolute', left: p.left + 'px', top: p.top + 'px', 'box-sizing': 'border-box',
@@ -221,9 +270,10 @@ const INSTALL = String.raw`(() => {
     // Takes the slot's labels down; where to click its element i now (null: it's gone or covered).
     target(slot, i) {
       if (owner === slot) takeDown();
-      const el = (sets[slot] || [])[i];
+      const { els, targets } = sets[slot] || { els: [] };
+      const el = els[i];
       delete sets[slot];
-      const p = el && place(el);
+      const p = el && place(el, targets);
       return p ? { x: p.x, y: p.y, link: isLink(el) } : null;
     },
     clear(slot) { if (owner === slot) takeDown(); delete sets[slot]; },
@@ -233,7 +283,11 @@ const INSTALL = String.raw`(() => {
 
 type Send = Pick<CDP, "send">["send"];
 
-/** A page as hints need it: its main frame, and the isolated world made there (kept on the page). */
+/**
+ * A page as hints need it: its main frame, and the isolated world made there
+ * (kept on the page; whoever has the page forgets it when the frame gets a
+ * new document, since in another renderer the same number is another world).
+ */
 export interface HintTarget {
   sessionId: string;
   targetId: string;

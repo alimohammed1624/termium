@@ -413,7 +413,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | `w` | pick a space: `j` / `k`, Enter, `1`-`9`, Esc |
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
-| `o` | link hints: label the links and buttons in view; type a label to click it (a capital, or Ctrl/Alt with it: a link opens in a background tab), Esc cancels |
+| `o` | link hints: label the links and buttons in view; type a label to click it (a capital: a link opens in a background tab), Esc cancels |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
 | `F` | chromeless: hide the tab bar, address bar and sidebar |
 | the leader again | send it to the page |
