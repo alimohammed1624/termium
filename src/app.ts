@@ -539,7 +539,7 @@ export class App {
   /** Where the panes and dividers were at the last relayout. */
   private layoutKey = "";
   /** Each header's title area (left of its buttons), from the last draw: where a divider's grip can go. */
-  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string }>();
+  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string; focused: boolean }>();
   /** Where the ⊞ buttons and split arrows are, from the last draw. */
   private padHits: { page: Page; side: Side | null; row: number; col: number; cols: number }[] = [];
   /** The split being pointed at (an arrow or a menu item): its new divider is drawn over the pane. */
@@ -2745,8 +2745,15 @@ export class App {
     s += this.dialogPanel();
     if (strip) s += stripLine();
     s += this.drawOverlays();
-    // (An open menu has the mouse to itself, and lights its own rows.)
-    out(this.sync(s + RESET + this.hover.end(!this.menu) + this.takeStale() + this.cursorSeq()));
+    const m = this.menu;
+    if (m) {
+      // It has the mouse to itself, and lights its rows by itself.
+      this.hover.begin();
+      for (let r = m.rect.row; r < m.rect.row + m.rect.rows; r++) {
+        if (m.hit(m.rect.col, r) >= 0 || m.mark(m.rect.col, r)) this.hover.add({ id: `menu:${r}`, row: r, col: m.rect.col, width: m.rect.cols, text: "", style: "", own: true });
+      }
+    }
+    out(this.sync(s + RESET + this.hover.end() + this.takeStale() + this.cursorSeq()));
   }
 
   /**
@@ -3158,7 +3165,7 @@ export class App {
       const textW = cols - 3 - (splitBtn ? 3 : 0) - (pad ? PAD_W : 0);
       // (The accent reads on a plain title; on the focused one's color, not in every theme.)
       const mark = focused ? C.text : C.accent;
-      this.headerFree.set(page, { row, col, cols: textW, on, mark });
+      this.headerFree.set(page, { row, col, cols: textW, on, mark, focused });
       const label = (ink: string, on: string) => clip(text, textW, ink, on, true);
       s += at(row, col) + style + label(ink, on);
       this.zone(`pane:${page.sessionId}`, row, col, label(ink, on), style, on, { width: textW, hovered: label(C.text, this.hoverBg(on)) });
@@ -3211,8 +3218,9 @@ export class App {
         const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
         const handle = (on: string) => fg(free.mark) + bg(on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + "\x1b[22m" + fg(free.mark) + bg(on) + grip;
         s += at(row, c) + handle(free.on) + RESET;
-        // (The title's span keeps the handle on it, lit or not.)
-        this.hover.overlay(row, c, handle(free.on), handle(this.hoverBg(free.on)));
+        // (The title's span keeps the handle on it, lit or not, and its own look after it.)
+        const [ink, bold] = free.focused ? [C.text, BOLD] : [C.dim, ""];
+        this.hover.overlay(row, c, handle(free.on) + bold + fg(ink), handle(this.hoverBg(free.on)) + bold + fg(C.text));
         this.zone("equal", row, c + grip.length, " = ", bg(C.accent) + fg(C.onAccent) + BOLD, C.accent);
         this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
@@ -5248,8 +5256,8 @@ export class App {
     const zone = ev.button === 0 ? this.hover.at(col, row) : undefined;
     const taken = this.barClick(ev, col, row);
     // (A pane title that is also a divider flashes once it's let go without a drag.)
-    // The "+" buttons move over for what they open: the flash stays under the pointer.
-    if (taken && !this.drag) this.hover.press(zone, zone?.id === "newtab" || zone?.id === "newspace" ? { col, row } : undefined);
+    // The "+" buttons move over for what they open, and "›" with the tabs: the flash stays under the pointer.
+    if (taken && !this.drag) this.hover.press(zone, /^(newtab|newspace|tabs:right)$/.test(zone?.id ?? "") ? { col, row } : undefined);
     const onLine = row === this.barRow() && col >= this.mainCol() && (this.mode === "resize" || this.mode === "spaces");
     if (taken && (this.mode === "prefix" || onLine)) this.setMode("normal");
     return taken;

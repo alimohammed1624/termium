@@ -59,6 +59,8 @@ export const POINTER_RESET = "\x1b]22;default\x1b\\\x1b]22;\x1b\\";
 /** How long a click's flash lasts. */
 export const PRESS_MS = 120;
 
+const overlaps = (a: Zone, b: Zone) => a.row === b.row && a.col < b.col + b.width && b.col < a.col + a.width;
+
 /** The escapes that draw `z` in `state` (or as normal), cursor left after it. */
 export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles): string {
   const go = `\x1b[${z.row};${z.col}H`;
@@ -123,8 +125,17 @@ export class Hover {
   overlay(row: number, col: number, text: string, hovered: string): void {
     const z = this.at(col, row);
     if (!z) return;
-    const w = width(text.replace(SGR, ""));
-    const over = (on: string, t: string) => Bun.sliceAnsi(on, 0, col - z.col) + t + Bun.sliceAnsi(on, col - z.col + w, z.width);
+    const from = col - z.col;
+    const to = from + width(text.replace(SGR, ""));
+    const over = (on: string, t: string) => {
+      // (A wide character cut in half leaves a blank, as in the terminal.)
+      let left = Bun.sliceAnsi(on, 0, from);
+      if (width(left) > from) left = Bun.sliceAnsi(on, 0, from - 1);
+      let right = Bun.sliceAnsi(on, to, z.width);
+      if (width(right) > z.width - to) right = Bun.sliceAnsi(on, to + 1, z.width);
+      const pad = (s: string, n: number) => " ".repeat(Math.max(0, n - width(s)));
+      return left + pad(left, from) + t + pad(right, z.width - to) + right;
+    };
     z.hovered = over(z.hovered ?? z.text, hovered);
     z.text = over(z.text, text);
   }
@@ -207,7 +218,11 @@ export class Hover {
     // Spans going back to normal first, as one may lie on another that lights now.
     for (const [id, was] of this.shown) {
       if (want.get(id)?.state !== was.state || want.get(id)?.zone !== was.zone) {
-        if (!want.has(id)) s += paintZone(was.zone, null, styles);
+        if (!want.has(id)) {
+          s += paintZone(was.zone, null, styles);
+          // What was lit on it (a tab's ×) is painted over: again, below.
+          for (const [on, { zone }] of this.shown) if (overlaps(zone, was.zone)) this.shown.delete(on);
+        }
         this.shown.delete(id);
       }
     }
