@@ -183,16 +183,25 @@ try:
                  env=ENV, colors=LIGHT)
         t.wait_text("termium test", 40); t.wait_frames(1, 30); t.wait_idle(1.0)
         t.shot(f"{OUT}/fade-{name.replace(' ', '-')}.png")
-        with t.lock:
-            cells = [t.screen.buffer[1][x] for x in range(t.cols)]
-        # (The address ends before the ≡ button, the line's last mark.)
-        menu = max(x for x, cell in enumerate(cells) if cell.data == "≡")
-        end = max(x for x, cell in enumerate(cells[:menu]) if cell.data.strip())
+        def tail():
+            """The address's last character, how far its last four cells' colors are from their background, and that background."""
+            with t.lock:
+                cells = [t.screen.buffer[1][x] for x in range(t.cols)]
+            # (The address ends before the ≡ button, the line's last mark.)
+            menu = max(x for x, cell in enumerate(cells) if cell.data == "≡")
+            end = max(x for x, cell in enumerate(cells[:menu]) if cell.data.strip())
+            if name != "truecolor":
+                return cells[end].data, [], ""
+            return cells[end].data, [sum(abs(int(cells[x].fg[i:i + 2], 16) - int(cells[x].bg[i:i + 2], 16)) for i in (0, 2, 4)) for x in range(end - 3, end + 1)], cells[end].bg
+        fades = lambda far: far == sorted(far, reverse=True) and far[3] < far[0] / 2
+        last, far, field = tail()
         if name == "truecolor":
-            far = [sum(abs(int(cells[x].fg[i:i + 2], 16) - int(cells[x].bg[i:i + 2], 16)) for i in (0, 2, 4)) for x in range(end - 3, end + 1)]
-            check("a cut-off address fades out over its last cells", cells[end].data != "…" and far == sorted(far, reverse=True) and far[3] < far[0] / 2, (cells[end].data, far))
+            check("a cut-off address fades out over its last cells", last != "…" and fades(far), (last, far))
+            t.mouse(55 * t.cell_w, t.cell_h + 5, action="move"); time.sleep(0.5)
+            last, far, lit = tail()
+            check("...and into the lighter background under the pointer", lit != field and last != "…" and fades(far), (last, far, field, lit))
         else:
-            check("without truecolor it ends in an ellipsis", cells[end].data == "…", cells[end])
+            check("without truecolor it ends in an ellipsis", last == "…", last)
         t.key("ctrl+q")
         t.wait_for(lambda: not t.alive, 15)
         t.close()
