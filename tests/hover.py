@@ -252,6 +252,32 @@ try:
     check("...and the title goes back", "=" not in t.line(lower), t.line(lower))
     t.key("ctrl+w"); time.sleep(1)
 
+    # A toast over a pane's title: the title lights around it, and the toast gets the hand.
+    t.resize(140, 20); time.sleep(1); t.wait_idle(0.8)
+    t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); time.sleep(0.5); t.wait_idle(0.8)
+    title = lambda: next(y for y in range(5, t.rows + 1) if "⊞" in t.line(y))
+    y0 = title(); x = 60 * t.cell_w
+    t.mouse(x, (y0 - 1) * t.cell_h + 5, action="press")
+    for y in range(y0, t.rows):
+        t.mouse(x, y * t.cell_h + 5, action="drag"); time.sleep(0.05)
+    t.mouse(x, (t.rows - 1) * t.cell_h + 5, action="release"); time.sleep(0.8)
+    move(t, 60, 8)
+    t.key("ctrl+b"); t.key("shift+u")
+    check("a toast shows", t.wait_text("Update news is off", 5)); time.sleep(0.4)
+    y = next(y for y in range(3, t.rows + 1) if t.line(y)[22:].startswith(" New Tab"))
+    over = t.line(y)
+    check("...over a pane's title", "⊞" not in over, over)
+    was = bg(t, 30, y)
+    w = move(t, 30, y)
+    check("the title lights, under the toast", bg(t, 30, y) != was and t.line(y).rstrip()[-20:] == over.rstrip()[-20:], (was, bg(t, 30, y), t.line(y), over))
+    row = next(r for r in range(3, t.rows + 1) if "Update news is off" in t.line(r))
+    move(t, 60, 8)
+    w = move(t, t.line(row).index("Update news") + 3, row)
+    check("a toast gets the hand", b"\x1b]22;pointer" in w, w[:80])
+    move(t, 60, 8)
+    t.key("ctrl+w"); time.sleep(1)
+    t.resize(140, 39); time.sleep(1); t.wait_idle(0.8)
+
     # A question's answers.
     move(t, 70, 25)
     subprocess.run(MAIN + ["ctl", "-s", "pr16-hover", "eval", "setTimeout(() => confirm('sure?'), 100); 1"], env={**os.environ, **ENV}, capture_output=True, timeout=30)

@@ -490,7 +490,8 @@ export class App {
   readonly hover = new Hover(
     (s) => {
       if (!this.started || this.closingAll || !this.attached) return false;
-      const draw = "\x1b[?25l" + s + this.cursorSeq();
+      // (A pane's title or divider can run under a toast: that goes on top again.)
+      const draw = "\x1b[?25l" + s + this.toastSeq() + this.cursorSeq();
       // (tmux redraws the whole pane at the end of a synchronized update.)
       out(this.placeholders ? draw : this.sync(draw));
       return true;
@@ -2776,7 +2777,11 @@ export class App {
     }
     // Where toasts were is cleared first: the panes' borders under them are drawn again after.
     const panel = this.dialogPanel();
-    s += this.placeToasts() + this.drawPaneChrome() + panel + this.toastSeq();
+    s += this.placeToasts() + this.drawPaneChrome() + panel;
+    // A toast lights by itself; what it covers isn't there to click.
+    for (const b of this.toastBoxes) {
+      for (let r = 0; r < b.rows; r++) this.hover.add({ id: `toast:${b.toast.id}:${r}`, row: b.row + r, col: b.col, width: b.cols, text: "", style: "", own: true });
+    }
     if (strip) s += stripLine();
     s += this.drawOverlays();
     const m = this.menu;
@@ -2787,7 +2792,7 @@ export class App {
         if (m.hit(m.rect.col, r) >= 0 || m.mark(m.rect.col, r)) this.hover.add({ id: `menu:${r}`, row: r, col: m.rect.col, width: m.rect.cols, text: "", style: "", own: true });
       }
     }
-    out(this.sync(s + RESET + this.hover.end() + this.takeStale() + this.cursorSeq()));
+    out(this.sync(s + RESET + this.hover.end() + this.toastSeq() + this.takeStale() + this.cursorSeq()));
   }
 
   /**
