@@ -297,7 +297,7 @@ try:
     check("Ctrl+B U offers the restart", u.wait_for(lambda: "r restart" in u.text(), 10), u.text()[:600])
     u.key("r")
     check("the session restarts", u.wait_for(lambda: u.server_pid(SESSION) not in (None, old), 40))
-    check("...says so over the top", u.wait_for(lambda: f"→ {NEXT}" in u.line(1), 40), u.line(1))
+    check("...says so", u.wait_for(lambda: f"→ {NEXT}" in u.notes(), 40), u.notes())
     check("...and is still chromeless", wait_placed(u, FULL, 20) and not bars_shown(u), placed(u))
     check("...ctl agrees", ctl("chromeless", main=os.path.join(newer, "src/main.ts")) == {"chromeless": True})
     check("...every tab came back", len(before) >= 2 and u.wait_for(lambda: listed() == before, 10, 0.5), (before, listed()))
