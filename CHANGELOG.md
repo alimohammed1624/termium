@@ -6,46 +6,58 @@ All notable changes to termium are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
 ### Added
-- `termium ctl show FILE|-` shows an HTML file an agent wrote (a plan, a
-  report), or HTML piped to it, in a pane beside the person's, whose focus
-  stays put. Showing it again with the same `--name` (default: the file)
-  updates that pane instead of opening another, and a shown file reloads
-  whenever it changes. `--down` stacks it below, `--new-tab` opens it in a
-  background tab. Documented in the skill.
-- Ctrl+L opens a popup address bar that is also a command palette: type an
-  address or search, or filter every action (each with its shortcut), open
-  tabs and pages seen in the session; ↑/↓ and Enter or the mouse run them,
-  `>` lists only actions and tabs.
-- Chromeless mode hides the tab bar, address bar and sidebar, so the page
-  fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
-  on|off|toggle`. The session keeps it across restarts.
-- Tab audio: a tab playing sound shows `♪` on the tab bar and on its space
-  in the sidebar; clicking the tab's `♪`, `Ctrl+B m` or `termium ctl mute`
-  mutes the tab (`🔇`) with the browser's own tab mute, which covers
-  iframes and Web Audio and survives tab switches. `termium ctl tabs`
-  shows `playing sound` or `muted`.
-- Element picker: Ctrl+B g outlines the element under the mouse, and a
-  click copies a description of it for an agent (the click never reaches
-  the page). `termium ctl picked [--wait]` reads the last or next pick,
-  `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
-- Link hints: Ctrl+B o labels every link, button and field in view; typing
-  a label clicks it (a capital opens a link in a background tab).
-  `termium ctl hints` lists the same labels for agents, for `ctl click` and
-  `ctl type`.
-- `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
-  termium's key commands.
+- Press Ctrl+L to open the address bar and command palette. Enter an
+  address, search the web, or filter actions, open tabs and recently
+  visited pages. Start with `>` to see only actions and tabs.
+- Press Ctrl+B o to label visible links, buttons and fields. Type a label
+  to click it, or use a capital letter to open a link in a background tab.
+  Agents can use the same labels with `termium ctl hints`, `click` and `type`.
+- Find text with Ctrl+F or Ctrl+B f. Each pane has a draggable scrollbar
+  that marks matches. Click a mark to jump to it.
+- Reopen a closed tab or space with Ctrl+Shift+T, Ctrl+B u or the Undo
+  button. The session remembers up to 20 closed tabs and spaces, including
+  their splits and available page history.
+- Hide the tab bar, address bar and sidebar with Ctrl+B F, `--chromeless`
+  or `termium ctl chromeless on|off|toggle`. The setting survives restarts.
+- Click `≡` for all actions and shortcuts. Right-click a tab, space, pane
+  or page for its menu, or a back or forward arrow for page history.
+  Use the split handles to add panes or equalize their sizes.
+- Tabs and spaces show site icons and a `♪` when audio is playing. Click
+  the tab's `♪`, press Ctrl+B m or run `termium ctl mute` to mute it.
+- Press Ctrl+B g and click an element to copy its description for an
+  agent. The click stays in the picker. Agents can request a pick with
+  `termium ctl pick` and read it with `termium ctl picked [--wait]`.
+- Run `termium ctl show FILE|-` to display HTML beside the active pane
+  without moving focus. Files reload on change. Reuse `--name` to update
+  a pane, use `--down` to place it below or `--new-tab` for a background tab.
+- A pulsing dot marks the tab, pane and space an agent is controlling.
 
 ### Changed
-- Inside tmux or herdr, when their prefix is Ctrl+B, the leader is
-  Ctrl+Space (Ctrl+A if that's taken too) and Ctrl+B is left to them;
-  no more pressing it twice. The help and hints show the key in use.
-- The chrome follows the terminal's colors (asked for with OSC 10, 11
-  and 4 as a terminal attaches) instead of always being Catppuccin
-  Mocha, so it is light and readable in a light terminal theme; the
-  `<select>` menu takes the same colors. `--theme catppuccin` or
-  `--theme catppuccin-latte` (or `$TERMIUM_THEME`) keeps a fixed look;
-  `--theme auto` is the default.
+- When tmux or herdr uses Ctrl+B, termium leaves it free and uses
+  Ctrl+Space (or Ctrl+A if needed). Help shows the active leader.
+  Set your own with `--leader` or `TERMIUM_LEADER`.
+- The interface follows the terminal's colors by default. Choose a fixed
+  theme with `--theme catppuccin`, `--theme catppuccin-latte` or
+  `TERMIUM_THEME`.
+- Tabs with matching titles show a distinguishing part of the URL. Long
+  titles and addresses fade at the edge. Controls highlight on hover and
+  press, and notifications stack in the corner and pause on hover.
+
+### Fixed
+- Copying text with Ctrl+C works through tmux even with `set-clipboard`
+  off. Detached sessions apply `--scale` from startup.
+- Popups leave focus in the editor while you type. Switching tabs releases
+  held mouse buttons, and mouse Back and Forward act on the pane under
+  the pointer.
+- Address editing handles multi-character glyphs correctly. File prompts
+  preserve quotes in names, and numbered downloads fit the filename limit.
+- `termium ctl open --no-wait` returns without waiting for page scripts.
+  Opening a page can recover from a crashed or hung tab. `ctl key` handles
+  shifted punctuation and a literal plus sign, and `ctl click` reports
+  invalid button combinations and coordinates as usage errors.
 
 ## [0.3.0] - 2026-11-25
 
