@@ -267,6 +267,18 @@ try:
     t.click(*center("#big")); time.sleep(0.5)
     check("...a click after it does", js("window.clicks") == 1, js("window.clicks"))
 
+    # 15e2. A toast over the page takes its click: what's hidden under it isn't picked.
+    seq = json.loads(ctl("picked", "--json").stdout)["at"]
+    pick_on(t)
+    rows = lambda: next(((r, l.find("Click an element")) for r, l in enumerate(t.screen.display) if "Click an element" in l), None)
+    t.wait_for(rows, 3); cell = rows()
+    check("pick mode's toast shows", cell is not None, t.text()[-600:])
+    if cell:
+        t.click(cell[1] * 10 + 5, cell[0] * 20 + 10); time.sleep(0.8)
+    check("a click on it puts it away, and picks nothing", rows() is None and "PICK" in t.text()
+          and json.loads(ctl("picked", "--json").stdout)["at"] == seq, t.text()[-600:])
+    t.key("escape"); time.sleep(0.3)
+
     # 15f. The scrollbar still scrolls in pick mode; the wheel over it too.
     pick_on(t)
     bar_x = t.cols * 10 - 5

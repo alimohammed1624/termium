@@ -5198,7 +5198,15 @@ export class App {
 
     // (A button held since before pick mode, on a page or a divider: its release still goes there.)
     const heldRelease = ev.action === "release" && (this.drag || (this.mouseCapture && this.mouseButtons));
-    if (this.mode === "pick" && !heldRelease) return this.pickMouse(ev, col, row, px, py);
+    // (Toasts keep their clicks: what's under one isn't what was pointed at. See below.)
+    const toasts = this.mode === "pick" && ev.action !== "wheel" &&
+      (this.toastBoxes.some((b) => inRect(b, col, row)) || (this.toastPressed && ev.action !== "press" && ev.button !== 3));
+    if (this.mode === "pick" && !heldRelease && !toasts) {
+      this.pointer = null;
+      if (this.hoverToast(null)) this.queueChrome();
+      return this.pickMouse(ev, col, row, px, py);
+    }
+    if (toasts && ev.action === "move") this.picker.hover(null);
 
     if (this.drag) {
       const d = this.drag;
