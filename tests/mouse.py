@@ -346,7 +346,11 @@ try:
             t.wait_text("find page", 25); t.wait_idle(0.8, 10); time.sleep(1)
             t.click_cell(119, 2); time.sleep(0.6)
             check("≡ lists Find in page", find("Find in page") is not None)
-            t.key("escape"); t.resize(120, 60); time.sleep(1.2); t.click_cell(119, 2); time.sleep(0.8)
+            # (A tab closed first: "Reopen closed tab or space" is there only when there's one.)
+            check("nothing closed: nothing to reopen", find("Reopen closed tab") is None)
+            t.key("escape"); t.key("ctrl+t"); time.sleep(0.6); t.type(f"{BASE}/menu.html"); t.key("enter"); t.wait_text("menu test", 10); time.sleep(0.5)
+            t.key("ctrl+w"); t.wait_text("Undo", 5)
+            t.resize(120, 60); time.sleep(1.2); t.click_cell(119, 2); time.sleep(0.8)
             with open(os.path.join(ROOT, "src/app.ts")) as f:
                 actions = re.findall(r'\{\s*label: "([^"]+)", keys: ', f.read())
             missing = [a for a in actions if find(a) is None]
