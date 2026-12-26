@@ -491,7 +491,9 @@ try:
         try:
             t.wait_text("menu test", 25); t.wait_idle(0.8, 10)
             check("a newer release is announced", t.wait_text("99.0.0", 20))
-            t.click_cell(159, 2); time.sleep(0.6); click_text("Update termium"); time.sleep(1)
+            t.click_cell(159, 2); time.sleep(0.6)
+            t.scroll(1500, 400, down=True, n=18); time.sleep(0.5)  # (its last entries can be below a 45-row screen)
+            click_text("Update termium"); time.sleep(1)
             check("≡ → Update termium opens the update box", t.wait_text("skip this version", 5))
             tabs_before = t.line(1).count("menu test")
             t.click_cell(t.line(1).find("×") + 1, 1); time.sleep(1)
