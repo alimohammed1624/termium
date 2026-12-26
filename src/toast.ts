@@ -38,8 +38,12 @@ export interface ToastBox {
 
 export const TOAST_MAX_COLS = 60;
 export const TOAST_MAX_LINES = 3;
-/** Most toasts kept at once; the oldest goes when another comes. */
+/** Most toasts kept at once (see dropToast). */
 export const TOAST_MAX = 5;
+/** A pointer left still over a toast holds its timer this long, ms (it may have left the window from there: terminals don't say). */
+export const HOVER_MS = 10_000;
+/** A press this soon after one that dismissed a toast, in the same place, is that click's double-click, ms. */
+export const AGAIN_MS = 400;
 const CLOSE = " ✕ ";
 
 export function remaining(t: Toast, now: number): number {
@@ -57,11 +61,17 @@ export function resume(t: Toast, now: number): void {
   t.since = now;
 }
 
+/** Which toast goes when there are too many: the oldest, but one with an action or under the pointer only if all others are (never the newest). */
+export function dropToast(toasts: Toast[], hovered: Toast | null): Toast {
+  const old = toasts.slice(0, -1);
+  return old.find((t) => t !== hovered && !t.action) ?? old.find((t) => t !== hovered) ?? old[0]!;
+}
+
 /** Wraps text at spaces into lines at most `max` columns wide; past `most` lines, the last ends with "…". */
 export function wrap(text: string, max: number, most: number): string[] {
   const lines: string[] = [];
   let line = "";
-  for (let word of text.replace(/\s+/g, " ").trim().split(" ")) {
+  for (let word of text.replace(/[\s\p{Cc}]+/gu, " ").trim().split(" ")) {
     const next = line ? `${line} ${word}` : word;
     if (width(next) <= max) {
       line = next;

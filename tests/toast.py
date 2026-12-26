@@ -45,7 +45,7 @@ def page_eval(expr):
 def hover(col, row):
     t.mouse((col - 1) * t.cell_w + 3, (row - 1) * t.cell_h + 3, action="move")
 
-t2 = None
+t2 = t3 = None
 t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "--profile", profile,
           f"http://127.0.0.1:{PORT}/page.html"], cols=COLS, rows=ROWS, cwd=ROOT)
 try:
@@ -101,6 +101,27 @@ try:
     time.sleep(0.5)
     check("the corner is clear again", not any("▂" in l for l in t.screen.display[ROWS - 6:]), t.screen.display[ROWS - 6:])
 
+    # A double-click dismisses one toast; its second click doesn't reach the page.
+    hover(10, 10)
+    page_eval("window.__ev = []; 1")
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    col, row = toast_cell("Update news")
+    x, y = (col + 1) * t.cell_w + 5, (row - 1) * t.cell_h + 8
+    page_eval("(document.documentElement.addEventListener('mouseleave', () => { window.__left = 1; }), 1)")
+    t.mouse(400, y, action="move"); time.sleep(0.2); t.mouse(x, y, action="move"); time.sleep(0.3)
+    check("the page's hover ends as the pointer moves onto a toast", page_eval("window.__left") == 1)
+    t.click(x, y); t.click(x, y); time.sleep(0.4)
+    check("a double-click on a toast: the page gets none of it", OFF not in t.text() and page_eval("__ev") == [], page_eval("__ev"))
+    time.sleep(0.5)
+
+    # A pointer left still on a toast holds it for a while, not forever.
+    t.key("ctrl+a"); t.key("ctrl+c"); t.wait_text("Copied", 5)
+    col, row = toast_cell("Copied"); hover(col + 2, row)
+    time.sleep(5)
+    check("a pointer still on a toast holds it", rows_with("Copied"))
+    check("...but not forever", t.wait_for(lambda: not rows_with("Copied"), 9))
+    hover(10, 10)
+
     # Expiry: one left alone goes by itself (the pointer off it: a toast
     # that comes up under the pointer waits too).
     hover(10, 10)
@@ -152,7 +173,19 @@ try:
     during = borders()
     check("...in the corner", t2.wait_for(lambda: OFF not in t2.notes(), 8) and during != before and during[:20] == before[:20], (before, during))
     check("...and the panes' borders are back after it", t2.wait_for(lambda: borders() == before, 3), (before, borders()))
+
+    # What was noted while no terminal was attached, long over, isn't shown in the next.
+    t2.key("ctrl+b"); t2.key("shift+u"); t2.wait_for(lambda: OFF in t2.notes(), 5)
+    t2.key("ctrl+b"); t2.key("d")
+    t2.wait_for(lambda: os.waitpid(t2.pid, os.WNOHANG)[0] != 0, 10)
+    time.sleep(6)
+    t3 = Term(["bun", os.path.join(ROOT, "src/main.ts"), "attach"], cols=COLS, rows=ROWS, cwd=ROOT,
+              env={"XDG_RUNTIME_DIR": t.runtime_dir, "XDG_DATA_HOME": os.path.join(t.own_root, "data"),
+                   "XDG_STATE_HOME": os.path.join(t.own_root, "state")})
+    seen = t3.wait_text("New Tab", 10) and t3.wait_for(lambda: OFF in t3.notes(), 2)
+    check("a toast's time passes while detached", "New Tab" in t3.text() and not seen, t3.text()[-400:])
 finally:
+    if t3: t3.close()
     if t2: t2.close()
     t.close()
     srv.terminate()

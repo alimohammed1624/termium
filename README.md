@@ -312,7 +312,7 @@ whatever tmux's `set-clipboard` says.
 
 An agent (Claude Code, Codex, a script) can drive a session while you
 watch it in your terminal, a tmux or herdr pane say: everything it does
-shows as it happens (and is named in the status line as `agent: ...`,
+shows as it happens (and is named in a note in the corner, `agent: ...`,
 never with what it typed: a password stays unshown), and it never takes
 over your terminal or keyboard. While you're busy (editing the address
 bar, answering a prompt, reading help, or typing), an agent waits before
@@ -418,6 +418,10 @@ Ctrl+←/→ (move by word).
 The mouse works on everything: click tabs (middle click closes), spaces,
 the back, forward and reload buttons, the address, pane titles, and drag the
 divider between panes.
+
+Notes ("Copied 12 characters") stack in the bottom-right corner, each with a
+line that shrinks until it goes. The pointer on one holds it; a click
+dismisses it.
 
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the

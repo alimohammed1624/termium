@@ -41,7 +41,7 @@ import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
-import { TOAST_MAX, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
+import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
 import { UPGRADE_CMD, displayVersion, isNewer, parseVersion, stepLabel, type Step } from "./update";
@@ -398,11 +398,13 @@ export class App {
   private toastLast = "";
   /** The toast under the pointer: its timer waits. */
   private toastHover: Toast | null = null;
-  /** The pointer's cell, to tell which toast is under it when they move. */
-  private pointer: { col: number; row: number } | null = null;
+  /** The pointer's cell, to tell which toast is under it when they move, and when it last moved. */
+  private pointer: { col: number; row: number; at: number } | null = null;
+  /** Where and when a press last dismissed a toast. */
+  private toastClicked: { col: number; row: number; at: number } | null = null;
   /** A press on a toast: the rest of that click (moves, release) is the toast's too. */
   private toastPressed = false;
-  /** Toasts can't be seen (a dialog's message or an overlay over the pages, or no terminal): their timers wait. */
+  /** Toasts can't be seen (a dialog's message or an overlay over the pages): their timers wait. */
   private toastsHeld = false;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -1579,6 +1581,7 @@ export class App {
     if (this.prompt && (this.prompt.kind === "url" || this.prompt.kind === "rename" || this.prompt.kind === "find" || this.prompt.kind === "confirm")) this.prompt = null;
     this.terminalGen++;
     this.attached = true;
+    this.startToasts();
     this.pixelMouse = t.pixelMouse;
     this.placeholders = t.placeholders;
     const shown = new Set(this.tab ? leaves(this.tab.root) : []);
@@ -2565,7 +2568,7 @@ export class App {
     s += barBg + " ";
     const rightCol = urlStart + fieldW + 1;
     this.noticeHit = notice.text && rightW > 0 ? [rightCol, rightCol + Math.min(width(notice.text), rightW)] : null;
-    // (A notice is worded to fit; a toast may be cut.)
+    // (A notice is worded to fit.)
     if (rightW > 0) s += barBg + (notice.text ? notice.style + fit(right, rightW) : fg(C.orange) + clip(right, rightW, C.orange, C.background, true));
     if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
@@ -3226,10 +3229,19 @@ export class App {
     this.holdToasts();
     const toast: Toast = { id: this.nextToast++, text, ms, left: ms, since: this.toastsHeld ? null : now, action };
     this.toasts.push(toast);
-    while (this.toasts.length > TOAST_MAX) this.toasts.shift();
+    while (this.toasts.length > TOAST_MAX) this.toasts.splice(this.toasts.indexOf(dropToast(this.toasts, this.toastHover)), 1);
     this.toastChanged();
-    if (!this.toastTick) this.toastTick = setInterval(() => this.tickToasts(), 40);
+    this.startToasts();
     return toast.id;
+  }
+
+  private startToasts(): void {
+    if (this.toasts.length && !this.toastTick) this.toastTick = setInterval(() => this.tickToasts(), 40);
+  }
+
+  private stopToasts(): void {
+    if (this.toastTick) clearInterval(this.toastTick);
+    this.toastTick = null;
   }
 
   dismissToast(id: number): void {
@@ -3245,7 +3257,8 @@ export class App {
 
   /** Stops the toasts' timers while they can't be seen, and starts them again after. */
   private holdToasts(): void {
-    const held = !this.attached || this.covered() || !!this.panelPage;
+    // (With no terminal attached they run on: what happened then is old news in the next one.)
+    const held = this.attached && (this.covered() || !!this.panelPage);
     if (held === this.toastsHeld) return;
     this.toastsHeld = held;
     const now = Date.now();
@@ -3257,17 +3270,20 @@ export class App {
 
   /** Shrinks the timer lines and lets expired toasts go. */
   private tickToasts(): void {
+    if (!this.attached) return this.stopToasts(); // (attach starts it again)
     this.holdToasts();
     const now = Date.now();
+    if (this.toastHover && this.pointer && now - this.pointer.at > HOVER_MS) {
+      this.pointer = null;
+      this.hoverToast(null);
+    }
     const live = this.toasts.filter((t) => remaining(t, now) > 0);
     if (live.length !== this.toasts.length) {
       this.toasts = live;
       this.toastChanged();
     }
     if (!this.toasts.length && !this.toastBoxes.length) {
-      if (this.toastTick) clearInterval(this.toastTick);
-      this.toastTick = null;
-      return;
+      return this.stopToasts();
     }
     if (!this.started || this.closingAll || !this.attached || this.covered()) return;
     const boxes = this.layToasts();
@@ -4193,7 +4209,7 @@ export class App {
 
     // Pointer captured by a page while a button is held.
     const captured = this.mouseCapture;
-    this.pointer = captured ? null : { col, row };
+    this.pointer = captured ? null : { col, row, at: Date.now() };
     const toast = captured ? undefined : this.toastBoxes.find((b) => inRect(b, col, row));
     if (this.hoverToast(toast?.toast ?? null)) this.queueChrome();
     if (captured && (ev.action === "move" || ev.action === "release")) {
@@ -4209,9 +4225,18 @@ export class App {
       if (ev.action === "release") this.toastPressed = false;
       return;
     }
-    if (toast && ev.action !== "wheel") {
+    // The second press of a double-click on a toast that's gone since is no click on what's there now.
+    const c = this.toastClicked;
+    if (ev.action === "press" && c && c.col === col && c.row === row && Date.now() - c.at < AGAIN_MS) {
+      this.toastPressed = true;
+      return;
+    }
+    // (Back and Forward act on the pane there.)
+    if (toast && ev.action !== "wheel" && ev.button < 7) {
+      if (ev.action === "move" && this.hoverPage) this.leaveHover();
       if (ev.action === "press") {
         this.toastPressed = true;
+        this.toastClicked = { col, row, at: Date.now() };
         this.toastClick(ev, toast, col, row);
       }
       return;
