@@ -13,7 +13,7 @@ describe("parseLeader", () => {
   test("refuses what can't be a leader", () => {
     for (const s of ["", "a", "space", "alt-a", "ctrl-1", "ctrl-ab", "M-a", "None"]) expect("error" in parseLeader(s)).toBe(true);
     // termium's own shortcuts, and keys a terminal sends as Tab/Enter/Backspace
-    for (const k of "cflqrtwhijm") expect((parseLeader(`ctrl-${k}`) as { error: string }).error).toContain(`Ctrl+${k.toUpperCase()}`);
+    for (const k of "cflqrtwxhijm") expect((parseLeader(`ctrl-${k}`) as { error: string }).error).toContain(`Ctrl+${k.toUpperCase()}`);
   });
 });
 
@@ -69,9 +69,23 @@ describe("hostPrefixes: herdr", () => {
     }
   });
   test("an empty, \"none\" or unreadable prefix is herdr's default (herdr falls back to it)", () => {
-    for (const v of ["", "none", "invalid", "ctrl+"]) {
+    for (const v of ["", "none", "invalid", "ctrl+", "ctrl-a", "C-a", "^a", "c+a", "pageup"]) {
       writeFileSync(join(dir, "cfg", "herdr", "config.toml"), `[keys]\nprefix = "${v}"\n`);
       expect(hostPrefixes(env({ HERDR_ENV: "1" }))).toEqual([{ host: "herdr", keys: ["ctrl+b"] }]);
+    }
+  });
+  test("named keys herdr knows, its spellings of modifiers, and lists", () => {
+    const cases: [string, string[], string][] = [
+      ['"esc"', ["esc"], "ctrl+b"], ['"minus"', ["minus"], "ctrl+b"], ['"cmd+b"', ["super+b"], "ctrl+b"], ['"Control + A"', ["ctrl+a"], "ctrl+b"],
+      ['"ctrl+@"', ["ctrl+space"], "ctrl+b"], ['"ctrl++"', ["ctrl++"], "ctrl+b"],
+      ['["ctrl+space", "ctrl+b"]', ["ctrl+space", "ctrl+b"], "ctrl+a"], ['["ctrl+a"]', ["ctrl+a"], "ctrl+b"],
+      ['["C-a", "ctrl+b"]', ["ctrl+b"], "ctrl+space"], ["[]", ["ctrl+b"], "ctrl+space"],
+    ];
+    for (const [toml, keys, leader] of cases) {
+      writeFileSync(join(dir, "cfg", "herdr", "config.toml"), `[keys]\nprefix = ${toml}\n`);
+      const hosts = hostPrefixes(env({ HERDR_ENV: "1" }));
+      expect(hosts).toEqual([{ host: "herdr", keys }]);
+      expect(chooseLeader(undefined, hosts)).toBe(leader);
     }
   });
   test("a config it can't read counts as herdr's default", () => {

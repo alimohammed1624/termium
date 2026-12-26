@@ -14,11 +14,11 @@ const FALLBACK_LEADERS = ["ctrl+space", "ctrl+a"];
 
 /**
  * Ctrl+letters that can't be the leader: termium's own shortcuts (copy,
- * find, address bar, quit, reload, new tab, close), and ones a terminal sends as
+ * cut, find, address bar, quit, reload, new tab, close), and ones a terminal sends as
  * another key (Tab, Enter, Backspace).
  */
 const RESERVED: Record<string, string> = {
-  c: "copies", f: "finds in the page", l: "edits the address", q: "quits", r: "reloads", t: "opens a tab", w: "closes the pane",
+  c: "copies", f: "finds in the page", l: "edits the address", q: "quits", r: "reloads", t: "opens a tab", w: "closes the pane", x: "cuts",
   h: "is Backspace in most terminals", i: "is Tab in terminals", j: "is Enter in terminals", m: "is Enter in terminals",
 };
 
@@ -47,7 +47,7 @@ export function leaderLabel(combo: string, short = false): string {
 }
 
 /**
- * A multiplexer's key as a combo ("C-b", "ctrl+b" → "ctrl+b"), to compare
+ * tmux's key as a combo ("C-b" → "ctrl+b"), to compare
  * with leaders; any other key (F12, M-a, a backtick) as written: it can't
  * collide with a leader. null for none.
  */
@@ -56,7 +56,7 @@ function hostKey(s: string): string | null {
   if (!raw || raw === "none") return null;
   const m = raw.match(/^(?:ctrl|control|c)[-+](.+)$/) ?? raw.match(/^\^(.+)$/);
   if (!m) return raw;
-  return m[1] === "spc" || m[1] === "space" ? "ctrl+space" : `ctrl+${m[1]}`;
+  return m[1] === "@" || m[1] === "space" ? "ctrl+space" : `ctrl+${m[1]}`;
 }
 
 /** The tmux prefix keys (prefix, prefix2) for this pane, as combos; [] if tmux can't say. */
@@ -73,18 +73,35 @@ function tmuxPrefixes(env: NodeJS.ProcessEnv): string[] {
   }
 }
 
-/** herdr's prefix from its config.toml (herdr's own default, Ctrl+B, if it doesn't set one or can't be read). */
-function herdrPrefix(env: NodeJS.ProcessEnv): string[] {
+const HERDR_MODS: Record<string, string> = {
+  ctrl: "ctrl", control: "ctrl", alt: "alt", option: "alt", meta: "meta", shift: "shift", super: "super", cmd: "super", command: "super", hyper: "hyper",
+};
+/** herdr's named keys, besides single characters and F-keys. */
+const HERDR_KEYS = new Set(["esc", "escape", "enter", "return", "tab", "backspace", "bs", "space", "minus", "plus", "comma", "period", "slash",
+  "backslash", "semicolon", "colon", "quote", "backtick", "left", "right", "up", "down"]);
+
+/** A key as herdr's config spells it ("ctrl+a", not tmux's "C-a" or "ctrl-a") as a combo; null if herdr wouldn't take it. */
+function herdrKey(s: string): string | null {
+  const m = s.trim().toLowerCase().match(/^((?:[a-z]+\s*\+\s*)*)(\S+)$/);
+  if (!m) return null;
+  const mods = m[1]!.split("+").map((x) => x.trim()).filter(Boolean).map((x) => HERDR_MODS[x]);
+  const key = m[2]!;
+  if (mods.includes(undefined) || !(/^.$/u.test(key) || /^f\d{1,2}$/.test(key) || HERDR_KEYS.has(key))) return null;
+  // (Terminals send Ctrl+@ and Ctrl+Space alike.)
+  return [...mods, key === "@" && mods.join() === "ctrl" ? "space" : key].join("+");
+}
+
+/**
+ * herdr's prefix keys from its config.toml: one, or a list. As herdr does,
+ * those it can't read ("", "none", a typo) are ignored, and with none left
+ * (or no config) it's herdr's default, Ctrl+B.
+ */
+function herdrPrefixes(env: NodeJS.ProcessEnv): string[] {
   const path = env.HERDR_CONFIG_PATH || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "herdr", "config.toml");
   try {
     const prefix = (Bun.TOML.parse(readFileSync(path, "utf8")) as { keys?: { prefix?: unknown } }).keys?.prefix;
-    // herdr takes a prefix it can't read ("", "none", a typo) for its
-    // default, Ctrl+B: so does termium, for any that isn't plainly a key
-    // (modifiers, then a character, Space or an F-key).
-    if (typeof prefix === "string") {
-      const k = hostKey(prefix);
-      return [k && /^(?:(?:ctrl|alt|shift|super)\+)*(?:[^\s+]|space|f\d{1,2})$/.test(k) ? k : DEFAULT_LEADER];
-    }
+    const keys = [prefix].flat().flatMap((k) => (typeof k === "string" && herdrKey(k)) || []);
+    if (keys.length) return keys;
   } catch {}
   return [DEFAULT_LEADER];
 }
@@ -93,7 +110,7 @@ function herdrPrefix(env: NodeJS.ProcessEnv): string[] {
 export function hostPrefixes(env: NodeJS.ProcessEnv = process.env): { host: string; keys: string[] }[] {
   const hosts: { host: string; keys: string[] }[] = [];
   if (env.TMUX) hosts.push({ host: "tmux", keys: tmuxPrefixes(env) });
-  if (env.HERDR_ENV === "1" || env.HERDR_PANE_ID) hosts.push({ host: "herdr", keys: herdrPrefix(env) });
+  if (env.HERDR_ENV === "1" || env.HERDR_PANE_ID) hosts.push({ host: "herdr", keys: herdrPrefixes(env) });
   return hosts;
 }
 

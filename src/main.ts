@@ -63,6 +63,8 @@ Options:
   --leader <key>        the key that starts termium's key commands: ctrl-space, ctrl-a...
                         (default: Ctrl+B; Ctrl+Space inside tmux or herdr when they use
                         Ctrl+B; or $TERMIUM_LEADER). It's this terminal's, not the session's
+  --chromeless          hide the tab bar, address bar and sidebar: the page fills the terminal
+                        (the session keeps it; the leader then F or termium ctl chromeless off turns it off)
   --theme <name>        chrome colors: auto (follow the terminal's colors; default, or
                         $TERMIUM_THEME), catppuccin (Mocha), catppuccin-latte
   --no-update-check     don't check GitHub for a newer termium, nor offer to update
@@ -88,6 +90,7 @@ interface Args extends LaunchOptions {
   leader?: string;
   /** Whether it came from --leader (a restart passes it on). */
   leaderFlag: boolean;
+  chromeless: boolean;
   /** The chrome theme for this terminal (not a launch option: each terminal picks its own). */
   theme: ThemeName;
   themeFromFlag: boolean;
@@ -100,6 +103,7 @@ function parseArgs(argv: string[]): Args {
     launchFlags: [],
     noUpdateCheck: false,
     leaderFlag: false,
+    chromeless: false,
     theme: "auto",
     themeFromFlag: false,
     url: null,
@@ -156,6 +160,7 @@ function parseArgs(argv: string[]): Args {
         args.leaderFlag = true;
         break;
       }
+      case "--chromeless": args.chromeless = true; break;
       case "--theme": {
         const t = value();
         if (!isTheme(t)) fail(`unknown theme "${t}" (${THEMES.join(", ")})`);
@@ -220,6 +225,7 @@ function parseArgs(argv: string[]): Args {
   }
   if (args.leaderFlag && args.command !== "open" && args.command !== "attach") fail("--leader only applies to a terminal that attaches");
   if (args.incognito && args.profile) fail("--incognito and --profile can't be used together");
+  if (args.chromeless && args.command !== "open" && args.command !== "attach") fail("--chromeless only applies with a terminal (termium or termium attach)");
   if (args.command !== "open" && args.command !== "server" && args.command !== "start" && args.launchFlags.length) {
     fail(`${args.launchFlags.join(", ")} only apply when starting a session`);
   }
@@ -360,6 +366,7 @@ async function main(): Promise<void> {
         serverArgv: serverArgv(args),
         version: VERSION,
         updateCheck: checkEnabled(args.noUpdateCheck),
+        chromeless: args.chromeless,
         restartArgv,
         selfArgv: selfArgv(),
         leader: args.leader,

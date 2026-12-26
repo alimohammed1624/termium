@@ -7,6 +7,13 @@ All notable changes to termium are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Ctrl+L opens a popup address bar that is also a command palette: type an
+  address or search, or filter every action (each with its shortcut), open
+  tabs and pages seen in the session; ↑/↓ and Enter or the mouse run them,
+  `>` lists only actions and tabs.
+- Chromeless mode hides the tab bar, address bar and sidebar, so the page
+  fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
+  on|off|toggle`. The session keeps it across restarts.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 
