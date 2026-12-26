@@ -30,7 +30,7 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   close [TAB] [--force]         close a tab (--force: even if it asks "Leave this page?")
   snapshot [TAB]                the page's accessibility tree as text, with element ids
   hints [TAB]                   the clickable elements in view, with link-hint labels
-                                (as the person's Ctrl+B o shows them) and element ids
+                                (as the leader then o shows the person) and element ids
   text [TAB]                    the page's readable text
   click ID | LABEL | --xy X,Y [--double] [--right|--middle]
                                 click an element (by id, or by label from \`hints\`),

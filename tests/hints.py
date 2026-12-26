@@ -8,7 +8,9 @@ its element is (the label's top-left pixel, and its cell, against the
 element's box mapped to the pane), that typing a label clicks that element
 (a capital: a link opens in a background tab), that Esc and a click put
 the labels away, and that `termium ctl hints` gives the same labels and
-`ctl click LABEL` clicks by them.
+`ctl click LABEL` clicks by them. Then the same in a light theme, under
+another leader key, from the command palette and the ≡ menu, over the find
+bar, in one pane of a split and with no bars (chromeless).
 
 Usage: python3 tests/hints.py [--shots DIR]
 """
@@ -37,7 +39,7 @@ srv = subprocess.Popen([shutil.which("python3") or sys.executable, "-m", "http.s
 time.sleep(0.5)
 URL = f"http://127.0.0.1:{PORT}/hints.html"
 YELLOW = (0xf9, 0xe2, 0xaf)
-SIDEBAR_W, TOP_ROWS = 22, 2
+LATTE_YELLOW = (0xa5, 0x66, 0x0a)
 
 def ctl(session, *args):
     return subprocess.run(["bun", main, "ctl", "-s", session, *args], cwd=ROOT, env=dict(os.environ, **ENV),
@@ -60,11 +62,20 @@ def overlay_count(session):
     # The labels' host element (its shadow root is closed: only the host shows).
     return page(session, "document.querySelectorAll('termium-hints').length")
 
-def labels_line_up(t, session, what):
-    """Hints up: each label's top-left is on its element's top-left, in pixels and cells."""
+def hints_up(t, session, leader="ctrl+b"):
+    t.key(leader); t.key("o")
+    return t.wait_for(lambda: overlay_count(session) == 1, 10)
+
+def panes(t):
+    """Where the pages' pictures are: (row, col, cols, rows), left to right."""
+    with t.lock:
+        return sorted(t.placements.values(), key=lambda p: (p[1], p[0]))
+
+def labels_line_up(t, session, what, color=YELLOW, leader="ctrl+b", least=60):
+    """Hints up: each label's top-left is on its element's top-left, in pixels and cells (in the rightmost pane)."""
     hints = ctl_json(session, "hints").get("hints") or []
     css = page(session, "[innerWidth, innerHeight]") or [1, 1]
-    t.key("ctrl+b"); t.key("o")
+    t.key(leader); t.key("o")
     ok = t.wait_for(lambda: overlay_count(session) == 1, 10)
     t.wait_frames(2, 10); t.wait_idle(0.8, 10)
     path = os.path.join(tmp, f"{session}-{what}.png")
@@ -73,8 +84,7 @@ def labels_line_up(t, session, what):
         shutil.copy(path, os.path.join(SHOTS, f"{session}-{what}.png"))
     from PIL import Image
     img = Image.open(path).convert("RGB")
-    col0, row0 = SIDEBAR_W + 1, TOP_ROWS + 1
-    pane_cols, pane_rows = t.cols - col0 + 1, t.rows - row0 + 1
+    row0, col0, pane_cols, pane_rows = panes(t)[-1]
     sx = pane_cols * t.cell_w / css[0]
     sy = pane_rows * t.cell_h / css[1]
     ox, oy = (col0 - 1) * t.cell_w, (row0 - 1) * t.cell_h
@@ -94,7 +104,7 @@ def labels_line_up(t, session, what):
         found = None
         for k in range(0, int(9 * max(sx, sy)) + 1):
             x, y = int(ex - 3 * sx + k * sx / max(sx, sy)), int(ey - 3 * sy + k * sy / max(sx, sy))
-            if near(img.getpixel((max(0, x), max(0, y))), YELLOW):
+            if near(img.getpixel((max(0, x), max(0, y))), color):
                 found = (x - sx, y - sy)  # back over the border
                 break
         checked += 1
@@ -108,8 +118,8 @@ def labels_line_up(t, session, what):
                 (int((ex + sx) // t.cell_w) + 1, int((ey + sy) // t.cell_h) + 1) != lab_cell and
                 (int((ex - sx) // t.cell_w) + 1, int((ey - sy) // t.cell_h) + 1) != lab_cell):
             bad.append((h["label"], h["text"], found, (ex, ey), lab_cell, el_cell))
-    check(f"{what}: labels drawn ({len(hints)} hints)", ok and len(hints) > 60, (ok, len(hints)))
-    check(f"{what}: every label sits on its element (pixel and cell; {checked} checked)", checked > 50 and not bad, bad[:5])
+    check(f"{what}: labels drawn ({len(hints)} hints)", ok and len(hints) > least, (ok, len(hints)))
+    check(f"{what}: every label sits on its element (pixel and cell; {checked} checked)", checked > least * 0.8 and not bad, bad[:5])
     return hints
 
 def by_id(hints, text):
@@ -273,6 +283,76 @@ try:
         check(f"HiDPI: typing {h['label'].upper()} clicks {want}",
               t.wait_for(lambda: [c.get("id") for c in page(s2, "window.clicks") or []] == [want.replace("button ", "b").replace("link ", "l")], 10),
               page(s2, "window.clicks"))
+    t.close()
+
+    # --- A light theme and another leader; the palette, the ≡ menu and find; a split; no bars.
+    s3 = "pr18-hints-light"; sessions.append(s3)
+    t = Term(["bun", main, "-s", s3, "--theme", "catppuccin-latte", "--leader", "ctrl-a", "--profile", os.path.join(tmp, "p3"), URL],
+             cols=160, rows=45, cwd=ROOT, env=ENV)
+    check("light: the page shows", t.wait_frames(1, 40) and t.wait_text("Hints fixture", 30))
+    t.wait_idle(1, 10)
+    hints = labels_line_up(t, s3, "light", color=LATTE_YELLOW, leader="ctrl+a")
+    # The leader works over the labels: they go, and it waits for its key.
+    t.key("ctrl+a")
+    check("the leader puts the labels away and waits for its key",
+          t.wait_for(lambda: overlay_count(s3) == 0 and "^A" in t.line(2) and "HINTS" not in t.line(2), 5), t.line(2))
+    t.key("?")
+    check("the key help lists link hints", t.wait_text("link hints", 5))
+    t.key("escape"); t.wait_idle(0.5, 5)
+    t.key("ctrl+l"); time.sleep(0.4); t.type(">link hints")
+    check("the command palette lists them, with their keys", t.wait_text("Link hints", 5) and "Ctrl+A o" in t.text(), t.text())
+    t.key("down"); t.key("enter")
+    if not t.wait_for(lambda: overlay_count(s3) == 1, 5):
+        check("...and starts them", False, t.text())
+    b9 = by_id(hints, "button 9")
+    page(s3, "window.clicks = []")
+    for ch in b9["label"]:
+        t.key(ch)
+    check("...and starts them: typing a label clicks", t.wait_for(lambda: [c.get("id") for c in page(s3, "window.clicks") or []] == ["b9"], 10), page(s3, "window.clicks"))
+    # The find bar open: hints take over from it, from the keys and from the ≡ menu.
+    t.key("ctrl+f"); t.wait_text("Find", 5); t.type("link")
+    check("hints from the find bar: it closes", hints_up(t, s3, "ctrl+a") and t.wait_for(lambda: "HINTS" in t.line(2), 5), t.line(2))
+    t.key("escape"); t.wait_for(lambda: overlay_count(s3) == 0, 5)
+    t.click_cell(159, 2)
+    listed = t.wait_text("Link hints", 5)
+    row = next((r for r in range(1, 46) if "Link hints" in t.line(r)), 0)
+    t.click_cell(t.line(row).find("Link hints") + 3, row)
+    check("the ≡ menu starts them", listed and t.wait_for(lambda: overlay_count(s3) == 1, 5), t.line(row))
+    # A menu opened by mouse puts them away.
+    t.click_cell(159, 2)
+    check("opening a menu puts the labels away", t.wait_for(lambda: overlay_count(s3) == 0, 5) and "HINTS" not in t.line(2) and t.wait_text("Edit address", 5))
+    t.key("escape")
+
+    # A split: the labels are the focused pane's.
+    t.key("ctrl+a"); t.key("v"); time.sleep(1)
+    t.type(URL + "?right"); t.key("enter")
+    check("split: the second pane shows the page", t.wait_for(lambda: page(s3, "location.search") == "?right" and len(panes(t)) == 2, 15), panes(t))
+    t.wait_idle(1, 10)
+    left, right = [x["id"] for x in sorted(ctl_json(s3, "tabs"), key=lambda x: "?right" in x["url"])]
+    labels_line_up(t, s3, "split", color=LATTE_YELLOW, leader="ctrl+a", least=30)
+    count = lambda tab: ctl_json(s3, "eval", "document.querySelectorAll('termium-hints').length", "--tab", str(tab)).get("value")
+    check("split: only the focused pane is labelled", count(right) == 1 and count(left) == 0, (count(left), count(right)))
+    b2 = by_id(ctl_json(s3, "hints", str(right)).get("hints") or [], "button 2")
+    page(s3, "window.clicks = []")
+    for ch in b2["label"]:
+        t.key(ch)
+    check("split: typing a label clicks in that pane", t.wait_for(lambda: [c.get("id") for c in page(s3, "window.clicks") or []] == ["b2"], 10), page(s3, "window.clicks"))
+    hints_up(t, s3, "ctrl+a")
+    t.key("ctrl+a"); t.key("h")
+    check("split: moving to the other pane leaves no labels", t.wait_for(lambda: count(right) == 0 and count(left) == 0, 5) and "HINTS" not in t.line(2))
+    t.key("ctrl+a"); t.key("l"); t.key("ctrl+w")
+    t.wait_for(lambda: len(panes(t)) == 1, 10); t.wait_idle(1, 10)
+
+    # Chromeless: the page has every row; no line over its labels.
+    t.key("ctrl+a"); t.key("shift+f")
+    check("chromeless: the page fills the terminal", t.wait_for(lambda: panes(t) == [(1, 1, 160, 45)], 10), panes(t))
+    hints = labels_line_up(t, s3, "chromeless", color=LATTE_YELLOW, leader="ctrl+a")
+    check("chromeless: nothing covers the labels on the top row", not t.line(1).strip(), t.line(1))
+    b4 = by_id(hints, "button 4")
+    page(s3, "window.clicks = []")
+    for ch in b4["label"]:
+        t.key(ch)
+    check("chromeless: typing a label clicks", t.wait_for(lambda: [c.get("id") for c in page(s3, "window.clicks") or []] == ["b4"], 10), page(s3, "window.clicks"))
     t.close()
 finally:
     for s in sessions:

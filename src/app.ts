@@ -1310,8 +1310,8 @@ export class App {
         multiple: fc.multiple,
       };
     }
-    // Link hints give way to anything that asks the person something.
-    if (this.prompt && this.hintState) this.endHints();
+    // Link hints give way to anything that asks the person something, and to another page getting the focus.
+    if (this.hintState && (this.prompt || this.hintState.page !== page)) this.endHints();
   }
 
   private locate(page: Page): { space: Space; tab: Tab } | null {
@@ -3540,6 +3540,7 @@ export class App {
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
       { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
+      { label: "Link hints", keys: `${L} o`, keywords: "open click links buttons labels keyboard vimium", run: b("o") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
         label: "Copy page address", keys: "", keywords: "url link clipboard",
@@ -4349,6 +4350,7 @@ export class App {
 
   /** Changes mode, re-laying out when that shows or hides the sidebar. */
   private setMode(mode: Mode, wasSpaces = this.mode === "spaces"): void {
+    if (mode !== "hints") this.endHints();
     this.mode = mode;
     const sidebarChanged = (!this.sidebar || this.chromeless) && wasSpaces !== (mode === "spaces");
     if (sidebarChanged) this.relayoutAndRedraw();
@@ -4369,7 +4371,13 @@ export class App {
    */
   private async startHints(): Promise<void> {
     const page = this.focused;
-    if (!page || page.dialog || this.prompt || !this.hintShape(page)) return;
+    if (!page || page.dialog || page.crashed || !this.hintShape(page)) return;
+    // The address bar, find or a rename steps aside, as for a click on the page; a question stays.
+    const kind = this.prompt?.kind;
+    if (kind === "url" || kind === "find" || kind === "rename") this.prompt = null;
+    if (this.prompt) return;
+    // (Chromeless: labels on the top row aren't to be under a page's title.)
+    if (this.chromeless && this.toast?.nav) this.toast = null;
     const h: NonNullable<App["hintState"]> = {
       page,
       hints: new PageHints((m, p, s) => this.cdp.send(m, p, s), page),
@@ -4392,7 +4400,7 @@ export class App {
         return this.showToast("No links or buttons in view");
       }
       h.labels = hintLabels(found.length);
-      await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf));
+      await h.hints.draw(h.labels, hintFontPx(this.cellH, page.css?.dsf ?? this.dsf), { bg: `#${C.yellow}`, text: `#${C.onYellow}` });
       if (this.hintState !== h) return void h.hints.clear();
       h.ready = true;
       for (const ev of h.early.splice(0)) if (this.hintState === h) this.hintKey(ev, comboOf(ev));
@@ -4427,8 +4435,8 @@ export class App {
       this.mode = "normal";
       return void this.queueChrome();
     }
-    if (combo === "ctrl+b") {
-      // The prefix still works: hints give way to it.
+    if (combo === this.leader) {
+      // The leader still works: hints give way to it.
       this.endHints();
       this.mode = "prefix";
       return void this.queueChrome();
@@ -4471,6 +4479,10 @@ export class App {
       const newTab = h.newTab && t.link;
       const modifiers = newTab ? (process.platform === "darwin" ? 4 : 2) : 0;
       if (newTab) this.lastMiddlePress = Date.now();
+      // As a click by mouse does (see pageMouse): what it opens is the person's, and the pointer is over this page now.
+      this.lastInputPage = page;
+      this.lastKeyAt = Date.now();
+      this.hoverPage = page;
       const send = (p: object) =>
         this.cdp.send("Input.dispatchMouseEvent", { x: t.x, y: t.y, modifiers, ...p }, page.sessionId).catch(() => {});
       await send({ type: "mouseMoved", button: "none", buttons: 0 });
@@ -5651,7 +5663,7 @@ export class App {
         entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
       }
     };
-    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
+    group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Link hints", "Copy selection", "Copy page address");
     entries.push("-");
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");

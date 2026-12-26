@@ -175,7 +175,7 @@ const INSTALL = String.raw`(() => {
         role: el.getAttribute('role') || '', text: nameOf(el), href: isLink(el) ? String(el.href) : '', link: isLink(el) }));
     },
     elements(slot) { return sets[slot] || []; },
-    draw(slot, labels, fontPx) {
+    draw(slot, labels, fontPx, colors) {
       takeDown();
       const els = sets[slot] || [];
       owner = slot;
@@ -190,7 +190,7 @@ const INSTALL = String.raw`(() => {
         const s = document.createElement('span');
         css(s, { position: 'absolute', left: p.left + 'px', top: p.top + 'px', 'box-sizing': 'border-box',
           font: 'bold ' + fontPx + 'px/1 ui-monospace, "JetBrains Mono", "DejaVu Sans Mono", monospace',
-          padding: '1px 3px', background: '#f9e2af', color: '#11111b', border: '1px solid #11111b',
+          padding: '1px 3px', background: colors.bg, color: colors.text, border: '1px solid ' + colors.text,
           'border-radius': '3px', 'box-shadow': '0 1px 3px rgba(0,0,0,.45)', 'white-space': 'nowrap',
           'text-transform': 'uppercase', 'letter-spacing': '0', 'pointer-events': 'none' });
         s.textContent = label;
@@ -293,9 +293,9 @@ export class PageHints {
     return ((await this.call("collect", [MAX_HINTS], true)) ?? []) as HintInfo[];
   }
 
-  /** Draws labels for the elements collected (replacing any others'); how many could be drawn. */
-  async draw(labels: string[], fontPx: number): Promise<number> {
-    return Number(await this.call("draw", [labels, fontPx], false)) || 0;
+  /** Draws labels for the elements collected (replacing any others'), in these colors; how many could be drawn. */
+  async draw(labels: string[], fontPx: number, colors: { bg: string; text: string }): Promise<number> {
+    return Number(await this.call("draw", [labels, fontPx, colors], false)) || 0;
   }
 
   /** Shows only the labels starting with `typed`, its letters dimmed. */
