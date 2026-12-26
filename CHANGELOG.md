@@ -29,6 +29,10 @@ All notable changes to termium are documented here. The format follows
   click copies a description of it for an agent (the click never reaches
   the page). `termium ctl picked [--wait]` reads the last or next pick,
   `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
+- Link hints: Ctrl+B o labels every link, button and field in view; typing
+  a label clicks it (a capital opens a link in a background tab).
+  `termium ctl hints` lists the same labels for agents, for `ctl click` and
+  `ctl type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 

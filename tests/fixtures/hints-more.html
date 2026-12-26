@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><title>More hints</title>
+<style>
+  body { font: 15px sans-serif; margin: 12px; background: #fff; }
+  section { margin: 0 0 14px; }
+  [role=button], [role=link], [role=menuitem] { display: inline-block; border: 1px solid #888; padding: 3px 8px; }
+  .pane { padding: 10px; border: 1px solid #aaa; width: 420px; }
+  #map { width: 200px; height: 60px; padding: 10px 30px; border: 3px solid #888; background: #ccd; }
+  #hidden-check { display: none; }
+  #clear-check { position: absolute; opacity: 0; width: 0; height: 0; }
+</style>
+</head>
+<!-- Controls inside something else that's clickable or focusable, and ones with no box of their own. -->
+<body onclick="window.bodyClicks = (window.bodyClicks || 0) + 1">
+<h1>More hints</h1>
+<section>
+  <a id="plain" href="#plain">plain link</a>
+  <span id="body-span" onclick="1">body span</span>
+  <div id="body-button" role="button" tabindex="0">body button</div>
+  <input id="more-field" placeholder="More field">
+</section>
+<section class="pane" id="pane" tabindex="0" aria-label="the pane">
+  <div id="pane-button" role="button">pane button</div> <div id="pane-link" role="link">pane link</div>
+</section>
+<section class="pane" id="menu" role="menu" tabindex="0" aria-label="the menu">
+  <div id="item1" role="menuitem">first item</div> <div id="item2" role="menuitem">second item</div>
+</section>
+<section>
+  <div id="parent-item" role="treeitem" aria-label="parent item">parent<div id="child-item" role="treeitem" style="margin-left: 20px">child item</div></div>
+</section>
+<section class="pane" id="card" onclick="1" aria-label="the card">
+  card text <div id="card-menu" role="button">card menu</div>
+</section>
+<section>
+  <img id="map" usemap="#areas" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <map name="areas">
+    <area id="area1" shape="rect" coords="0,0,90,60" href="#area1" alt="left area">
+    <area id="area2" shape="circle" coords="150,30,25" href="#area2" alt="round area">
+    <area id="area3" shape="poly" coords="180,0,199,0,199,59" href="#area3" alt="slanted area">
+  </map>
+</section>
+<section style="position: relative; height: 34px">
+  <a id="floated" href="#floated"><span style="float: left; width: 110px">floated child</span></a>
+  <a id="absolute" href="#absolute"><span style="position: absolute; left: 160px; top: 0">absolute child</span></a>
+  <span style="position: absolute; left: 320px; top: 0"><a id="contents" href="#contents" style="display: contents">contents link</a></span>
+</section>
+<section>
+  <input type="checkbox" id="hidden-check"><label id="hidden-label" for="hidden-check">hidden check</label>
+  <input type="checkbox" id="clear-check"><label id="clear-label" for="clear-check">clear check</label>
+  <label id="terms-label"><input type="checkbox" id="terms-check" style="display: none">agree to <a id="terms" href="#terms">the long terms of use</a> now</label>
+</section>
+<iframe id="padded" style="width: 260px; height: 40px; padding: 30px 60px; border: 1px solid #888"
+  srcdoc="<body style='margin:0'><button id='pb'>padded frame button</button><script>document.addEventListener('click', (e) => parent.clicks.push(e.target.id), true)</script></body>"></iframe>
+<div style="position: fixed; right: 10px; top: 10px; width: 300px; background: #fff">
+  <p><x-link id="slot-text">slotted text</x-link></p>
+  <p><x-link id="slot-span"><span>slotted span</span></x-link></p>
+  <p><x-button id="slot-button">slotted button</x-button></p>
+  <a id="card-link" href="#card-link" style="display: block; height: 60px; text-align: center; background: #eef">card link
+    <span id="save" role="button" tabindex="0" style="display: block; margin: 5px 60px">save card</span></a>
+  <svg width="200" height="40"><a id="svg-link" href="#svg-link"><rect width="200" height="40" fill="#efe" /><text x="10" y="25">svg link</text></a></svg>
+</div>
+<script>
+  for (const [name, html] of [["x-link", '<a href="#x"><slot></slot></a>'], ["x-button", '<button style="padding: 0; border: 0"><slot></slot></button>']]) {
+    customElements.define(name, class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: "open" }).innerHTML = html; } });
+  }
+</script>
+<script>
+  window.clicks = [];
+  document.addEventListener("click", (e) => {
+    const t = e.composedPath().find((n) => n.id) || e.target;
+    if (e.isTrusted) window.clicks.push(t.id);
+    if (t.closest && t.closest("a,area")) e.preventDefault();
+  }, true);
+</script>
+</body></html>
