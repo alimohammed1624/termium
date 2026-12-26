@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { KEEP_ENTRIES, countLeaves, isBlank, keepAround, moveTo, posAt, stepKept, withKept } from "../src/reopen";
+import { KEEP_ENTRIES, baseOf, countLeaves, isBlank, keepAround, moveTo, posAt, withKept } from "../src/reopen";
 
 const blank = (u: string) => u.startsWith("about:blank");
 const e = (id: number, url = `u${id}`) => ({ id, url, title: "" });
@@ -23,24 +23,25 @@ describe("a closed page's history", () => {
     expect(at(2, [e(10, "about:blank#y"), e(11), e(12)])).toEqual([[10, 2, 3, 11, 5, 12], 12]);
     expect(at(0, [e(10, "about:blank#y"), e(11)])).toEqual([[10, 2, 3, 11, 5], 10]);
     // Still on its way there.
-    expect(at(0, [e(10, "about:blank#y")])).toEqual([[2, 3, 0, 5], 0]);
+    expect(at(0, [e(10, "about:blank#y")])).toEqual([[10, 2, 3, 0, 5], 0]);
+  });
+
+  test("goes around the entry it was taken to; the browser's own before that isn't shown twice", () => {
+    // Closed on 11, reopened (11 again), then Back to 3: 12 in the browser's list, after 11.
+    const kept = { back: [e(2)], forward: [e(11), e(5)], base: { id: 12, index: 2 } };
+    const own = [e(10, "about:blank#y"), e(11), e(12, "u3")];
+    const h = withKept({ currentIndex: 2, entries: own }, kept, blank, e(0));
+    expect([ids(h.entries), h.entries[h.currentIndex]!.id]).toEqual([[10, 2, 12, 11, 5], 12]);
+    // The page went on from there, to 13.
+    const on = withKept({ currentIndex: 3, entries: [...own, e(13)] }, { ...kept, forward: [] }, blank, e(0));
+    expect([ids(on.entries), on.entries[on.currentIndex]!.id]).toEqual([[10, 2, 12, 13], 13]);
+    // It replaced its entry: still there.
+    expect(baseOf({ currentIndex: 2, entries: [own[0]!, own[1]!, e(14)] }, kept, blank)).toBe(2);
   });
 
   test("on the way to a kept entry, that one is where the page is", () => {
-    const h = withKept({ currentIndex: 1, entries: [e(10, "about:blank#y"), e(11)] }, { back: [e(2)], forward: [e(11), e(5)] }, blank, e(0), e(3));
-    expect([ids(h.entries), h.entries[h.currentIndex]!.id]).toEqual([[10, 2, 3, 11, 5], 3]);
-  });
-
-  test("moves along as the person goes through it", () => {
-    const kept = { back: [e(2), e(3)], forward: [e(5)] };
-    const back = stepKept(kept, 3, e(11))!;
-    expect([back.entry.id, ids(back.kept.back), ids(back.kept.forward)]).toEqual([3, [2], [11, 5]]);
-    const far = stepKept(kept, 2, e(11))!;
-    expect([far.entry.id, ids(far.kept.back), ids(far.kept.forward)]).toEqual([2, [], [3, 11, 5]]);
-    const on = stepKept(kept, 5, e(11))!;
-    expect([on.entry.id, ids(on.kept.back), ids(on.kept.forward)]).toEqual([5, [2, 3, 11], []]);
-    expect(stepKept(kept, 11, e(11))).toBeNull();
-    expect(stepKept(kept, 99, e(11))).toBeNull();
+    const h = withKept({ currentIndex: 1, entries: [e(10, "about:blank#y"), e(11), e(12)] }, { back: [e(2)], forward: [e(11), e(12)] }, blank, e(3), true);
+    expect([ids(h.entries), h.entries[h.currentIndex]!.id]).toEqual([[10, 2, 3, 11, 12], 3]);
   });
 });
 
@@ -51,6 +52,8 @@ test("leaves are counted", () => {
 test("order keys: new ones go between, and moving keeps the places", () => {
   const list = [{ n: "a", pos: 0 }, { n: "b", pos: 1 }, { n: "c", pos: 2.5 }];
   expect([posAt(list, 0), posAt(list, 1), posAt(list, 3), posAt([], 0)]).toEqual([-1, 0.5, 3.5, 0]);
+  // Not the key of one closed there: past it, so both have a place.
+  expect([posAt(list, 3, [3.5, 7]), posAt(list, 1, [0.5, 9]), posAt([], 0, [4])]).toEqual([8, 0.75, 5]);
   moveTo(list, 2, 0);
   expect(list).toEqual([{ n: "c", pos: 0 }, { n: "a", pos: 1 }, { n: "b", pos: 2.5 }]);
 });

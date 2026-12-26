@@ -53,7 +53,7 @@ import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem,
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
-import { CLOSED_MAX, countLeaves, isBlank, keepAround, moveTo, posAt, stepKept, withKept, type ClosedTab, type HistoryEntry, type KeptHistory, type NavHistory } from "./reopen";
+import { CLOSED_MAX, countLeaves, baseOf, isBlank, keepAround, moveTo, posAt, withKept, type ClosedTab, type HistoryEntry, type KeptHistory, type NavHistory } from "./reopen";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -72,8 +72,8 @@ export interface Page {
   sizeRecheck?: ReturnType<typeof setTimeout>;
   /** Reopened: what it had behind and ahead of it, loaded only when gone to (see pageHistory). */
   kept?: KeptHistory;
-  /** The kept entry it's being taken to, and what `kept` is once it's there; `loading`: that has begun, `moved`: it's on another address since (a redirect). */
-  keptNext?: { entry: HistoryEntry; kept: KeptHistory; loading?: boolean; moved?: boolean };
+  /** The kept entry it's being taken to, and what `kept` is once it's there. */
+  keptNext?: { entry: HistoryEntry; kept: KeptHistory };
   /** Steps through `kept`, one at a time (see inTurn). */
   keptSteps?: Promise<unknown>;
   /** The fresh page now in its place, once it crashed or hung (see recover). */
@@ -633,7 +633,7 @@ export class App {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
       if (!page || p.frame?.id !== page.targetId) return;
-      if (page.kept) this.keptMoved(page, p.frame.url + (p.frame.urlFragment ?? ""));
+      if (page.kept) this.keptMoved(page);
       // A new document in the page: what find found there is gone.
       if (this.prompt?.kind === "find" && this.prompt.page === page) {
         this.prompt = null;
@@ -650,7 +650,7 @@ export class App {
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
       if (page && p.frameId === page.targetId) void this.refreshInfo(page);
-      if (page?.kept && p.frameId === page.targetId) this.keptMoved(page, p.url);
+      if (page?.kept && p.frameId === page.targetId) this.keptMoved(page);
     });
     cdp.on("Page.javascriptDialogOpening", (p, sid) => this.onDialog(sid, p));
     cdp.on("Page.javascriptDialogClosed", (_p, sid) => {
@@ -948,7 +948,7 @@ export class App {
 
   private newSpaceModel(): Space {
     const id = this.nextSpaceId++;
-    return { id, pos: posAt(this.spaces, this.spaces.length), name: `space ${id}`, tabs: [], active: 0, recent: [] };
+    return { id, pos: posAt(this.spaces, this.spaces.length, this.closed.map((c) => c.space.pos)), name: `space ${id}`, tabs: [], active: 0, recent: [] };
   }
 
   private get space(): Space | undefined {
@@ -1203,12 +1203,12 @@ export class App {
       this.cdp.send("Target.closeTarget", { targetId: old.targetId }).catch(() => {});
     } else if (placement.kind === "replace") {
       const space = this.space!;
-      space.tabs.splice(space.active + 1, 0, { id: this.nextTabId++, pos: posAt(space.tabs, space.active + 1), root: leaf(page), focused: page, zoomed: false });
+      space.tabs.splice(space.active + 1, 0, { id: this.nextTabId++, pos: posAt(space.tabs, space.active + 1, this.closedKeys(space)), root: leaf(page), focused: page, zoomed: false });
       space.active++;
     } else if (placement.kind === "tab") {
       const space = this.spaces.includes(placement.space) ? placement.space : this.space!;
       const index = Math.min(placement.index, space.tabs.length);
-      const tab: Tab = { id: this.nextTabId++, pos: posAt(space.tabs, index), root: leaf(page), focused: page, zoomed: false };
+      const tab: Tab = { id: this.nextTabId++, pos: posAt(space.tabs, index, this.closedKeys(space)), root: leaf(page), focused: page, zoomed: false };
       space.tabs.splice(index, 0, tab);
       // An agent's tab opens in the background while the person is busy (checked as it arrives).
       if (placement.background || (placement.agent && this.humanBusy())) {
@@ -1228,7 +1228,7 @@ export class App {
         tab.zoomed = false;
       } else {
         const space = this.space!;
-        space.tabs.push({ id: this.nextTabId++, pos: posAt(space.tabs, space.tabs.length), root: leaf(page), focused: page, zoomed: false });
+        space.tabs.push({ id: this.nextTabId++, pos: posAt(space.tabs, space.tabs.length, this.closedKeys(space)), root: leaf(page), focused: page, zoomed: false });
         space.active = space.tabs.length - 1;
       }
     }
@@ -1303,7 +1303,7 @@ export class App {
       // Never leave an empty browser: open a fresh tab.
       const space = this.spaces[0] ?? this.newSpaceModel();
       if (!this.spaces.includes(space)) {
-        space.pos = posAt(this.spaces, this.spaces.length);
+        space.pos = posAt(this.spaces, this.spaces.length, this.closed.map((c) => c.space.pos));
         this.spaces.push(space);
       }
       this.activeSpace = this.spaces.indexOf(space);
@@ -1378,9 +1378,6 @@ export class App {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page || frameId !== page.targetId) return;
     page.loading = loading;
-    const next = page.keptNext;
-    if (loading && next) next.loading = true;
-    else if (next?.loading) void this.inTurn(page, () => this.settleKept(page, next.moved ? next : null, next));
     if (loading) page.crashed = false;
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
@@ -1457,6 +1454,7 @@ export class App {
   }
 
   navigate(page: Page, url: string, attempt = 0): void {
+    page.keptNext = undefined;
     page.url = url;
     page.loading = true;
     const seq = ++page.navSeq;
@@ -1541,6 +1539,7 @@ export class App {
     if (this.wedged(page)) return void this.recover(page, page.url);
     // Blocked on a dialog, it would reload without asking about unsaved changes.
     if (page.dialog) return;
+    page.keptNext = undefined;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
     this.cdp
@@ -1635,6 +1634,11 @@ export class App {
     return { root: node(tab.root), focus: Math.max(0, pages.indexOf(tab.focused)), zoomed: tab.zoomed, history, pos: tab.pos, foreign };
   }
 
+  /** The order keys of a space's closed tabs: a new tab goes beside them, not in their place. */
+  private closedKeys(space: Space): number[] {
+    return this.closed.filter((c) => c.space === space).flatMap((c) => (c.kind === "tab" ? [c.tab.pos] : c.tabs.map((t) => t.pos)));
+  }
+
   /** Keeps what was closed for reopening, and offers to undo it (blank pages aren't worth it). */
   private keepClosed(c: Closed): void {
     if (c.kind !== "tab") {
@@ -1725,7 +1729,7 @@ export class App {
     const h = await this.ownHistory(page);
     // (On its way to an entry: from there, so quick presses each count, as in the browser's own list.)
     const next = page.keptNext;
-    return withKept(h, next?.kept ?? page.kept, isBlankUrl, { id: 0, url: page.url, title: page.title }, next?.entry);
+    return withKept(h, next?.kept ?? page.kept, isBlankUrl, next?.entry ?? { id: 0, url: page.url, title: page.title }, !!next);
   }
 
   /** The browser's own list for a page. (Asked just as the page turns into another document, it may refuse for a moment.) */
@@ -1742,34 +1746,36 @@ export class App {
 
   /** Goes to an entry of pageHistory. */
   private async goHistory(page: Page, id: number): Promise<void> {
-    const own = async (): Promise<{ h: NavHistory; base: number }> => {
-      const h = await this.ownHistory(page);
-      return { h, base: h.entries.findIndex((e) => !isBlankUrl(e.url)) };
-    };
-    let { h, base } = await own();
-    const at = h.entries[base];
-    const next = page.keptNext;
-    const kept = next?.kept ?? page.kept;
-    const step = kept && at ? stepKept(kept, id, next?.entry ?? at) : null;
-    if (!step || !at) {
+    const list = await this.pageHistory(page);
+    if (!list.kept?.has(id)) {
+      page.keptNext = undefined;
       await this.cdp.send("Page.navigateToHistoryEntry", { entryId: id }, page.sessionId);
       return;
     }
-    // It takes the place of the entry those are kept around: there first, if the page has gone on from it.
-    if (h.currentIndex !== base) {
-      await this.cdp.send("Page.navigateToHistoryEntry", { entryId: at.id }, page.sessionId);
-      for (const end = Date.now() + 8000; h.currentIndex !== base; await Bun.sleep(50)) {
-        if (Date.now() > end || !this.pages.has(page.sessionId)) return;
-        ({ h, base } = await own());
-      }
+    const i = list.entries.findIndex((e) => e.id === id);
+    const entry = list.entries[i]!;
+    // A navigation like one from the address bar (the page it leaves has no part in it). In the
+    // browser's list it comes after where the page is, and drops what was ahead: both are kept from now on.
+    const next = { entry, kept: keepAround({ entries: list.entries, currentIndex: i }, isBlankUrl) };
+    if (page.crashed) {
+      page.kept = next.kept;
+      return this.go(page, entry.url);
     }
-    const { url } = step.entry;
-    page.keptNext = step;
-    const scheme = (u: string) => (URL.canParse(u) ? new URL(u).protocol.replace("https:", "http:") : "");
-    // (A page may only send itself to its own kind of address; to another it's a navigation like any, after this entry.)
-    if (page.crashed || scheme(url) !== scheme(at.url) || scheme(url) === "chrome:") this.go(page, url);
-    // (A hung page never answers.)
-    else await Promise.race([this.evalApart(page, `location.replace(${JSON.stringify(url)})`), Bun.sleep(1000)]);
+    const from = await this.ownHistory(page);
+    page.keptNext = next;
+    void this.cdp
+      .send("Page.navigate", { url: entry.url }, page.sessionId)
+      .catch((e) => ({ errorText: String(e) }))
+      .then((res: any) => this.inTurn(page, async () => {
+        if (page.keptNext !== next) return; // (another step, or navigation, since)
+        page.keptNext = undefined;
+        const h = await this.ownHistory(page);
+        const at = h.entries[h.currentIndex];
+        // (Blocked, a download, an empty answer: the page stayed where it was. One that can't be reached shows its error there.)
+        if (!at || (res?.errorText && at.id === from.entries[from.currentIndex]?.id)) return;
+        page.kept = { ...next.kept, base: { id: at.id, index: h.currentIndex } };
+      }))
+      .catch((e) => this.opts.log(`history: ${e}`));
   }
 
   /** A reopened page's history steps and what they lead to, strictly in order: each goes by what the one before left. */
@@ -1780,25 +1786,15 @@ export class App {
     return turn;
   }
 
-  /** A reopened page is on another address. */
-  private keptMoved(page: Page, url: string): void {
+  /** A reopened page is on another address: if it went on from where its history is kept around, nothing kept is ahead of it any more. */
+  private keptMoved(page: Page): void {
     void this.inTurn(page, async () => {
-      const next = page.keptNext;
-      if (next && next.entry.url !== url) next.moved = true;
-      await this.settleKept(page, next?.entry.url === url ? next : null, next?.entry.url === url ? next : undefined);
-    });
-  }
-
-  /**
-   * What's kept of a reopened page's history moves along to `arrived`, or its
-   * forward part goes if the page went on from there. `done`: that step is over.
-   */
-  private async settleKept(page: Page, arrived: Page["keptNext"] | null, done?: Page["keptNext"]): Promise<void> {
-    if (done && page.keptNext === done) page.keptNext = undefined;
-    if (arrived) page.kept = arrived.kept;
-    const h = await this.ownHistory(page).catch(() => null);
-    if (!h || !page.kept) return;
-    if (h.currentIndex > h.entries.findIndex((e) => !isBlankUrl(e.url))) page.kept = { ...page.kept, forward: [] };
+      if (page.keptNext || !page.kept) return; // (that step settles it: see goHistory)
+      const h = await this.ownHistory(page);
+      const base = baseOf(h, page.kept, isBlankUrl);
+      const at = h.entries[base];
+      if (at) page.kept = { ...page.kept, base: { id: at.id, index: base }, forward: h.currentIndex > base ? [] : page.kept.forward };
+    }).catch(() => {});
   }
 
   /**
@@ -5970,7 +5966,8 @@ export class App {
     entries.push("-");
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
-    group(!this.closed.length, "Reopen closed tab or space");
+    if (this.closed.length) group(false, "Reopen closed tab or space");
+    else left.delete("Reopen closed tab or space");
     entries.push("-");
     // (With arrows, and a preview of the new divider while one is highlighted.)
     if (page) entries.push(...this.splitItems(page, (run) => () => {
@@ -6186,7 +6183,7 @@ export class App {
     from.recent = from.recent.filter((t) => t !== tab);
     if (from.active > i) from.active--;
     from.active = Math.max(0, Math.min(from.active, from.tabs.length - 1));
-    tab.pos = posAt(to.tabs, to.tabs.length);
+    tab.pos = posAt(to.tabs, to.tabs.length, this.closedKeys(to));
     to.tabs.push(tab);
     to.active = to.tabs.length - 1;
     if (from.tabs.length === 0) this.spaces.splice(this.spaces.indexOf(from), 1);

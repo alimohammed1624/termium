@@ -13,16 +13,22 @@ export interface HistoryEntry {
   title: string;
 }
 
-/** A page's history as Page.getNavigationHistory gives it. */
+/** A page's history as Page.getNavigationHistory gives it (`kept`: the ids of those withKept added). */
 export interface NavHistory {
   currentIndex: number;
   entries: HistoryEntry[];
+  kept?: Set<number>;
 }
 
-/** What a page had behind and ahead of it when it was closed, oldest first. */
+/**
+ * What a page had behind and ahead of it when it was closed, oldest first.
+ * Reopened, they go either side of `base`, an entry of its own list (its
+ * first real one if not given); its own before that are among these already.
+ */
 export interface KeptHistory {
   back: HistoryEntry[];
   forward: HistoryEntry[];
+  base?: { id: number; index: number };
 }
 
 /** A closed tab: its splits with their addresses, and each page's history (leftmost first) where it could be read. */
@@ -46,32 +52,32 @@ export function keepAround(h: NavHistory, blank: (url: string) => boolean): Kept
   };
 }
 
-/**
- * A reopened page's history as the person sees it: what's kept goes either
- * side of the first real entry of its own. Before there is one, `loading`
- * (where the page is going) stands for it; `next` does while the page is on
- * its way to a kept entry, which takes that place.
- */
-export function withKept(h: NavHistory, kept: KeptHistory, blank: (url: string) => boolean, loading: HistoryEntry, next?: HistoryEntry): NavHistory {
-  const base = h.entries.findIndex((e) => !blank(e.url));
-  const { back, forward } = kept;
-  if (base < 0) return { entries: [...back, loading, ...forward], currentIndex: back.length };
-  const past = h.currentIndex < base ? 0 : back.length + (h.currentIndex > base ? forward.length : 0);
-  return {
-    entries: [...h.entries.slice(0, base), ...back, next ?? h.entries[base]!, ...forward, ...h.entries.slice(base + 1)],
-    currentIndex: h.currentIndex + past,
-  };
+/** Where in a reopened page's own list what's kept goes; -1 while it has no real entry yet. */
+export function baseOf(h: NavHistory, kept: KeptHistory, blank: (url: string) => boolean): number {
+  if (!kept.base) return h.entries.findIndex((e) => !blank(e.url));
+  const i = h.entries.findIndex((e) => e.id === kept.base!.id);
+  // (The page may have replaced that entry with another.)
+  return i >= 0 ? i : Math.min(kept.base.index, h.entries.length - 1);
 }
 
 /**
- * Going from the entry they're kept around (`from`) to the kept one with
- * this id: that entry, and what's kept around it then. Null if none has it.
+ * A reopened page's history as the person sees it: what's kept either side
+ * of its base entry. `going` stands for that one before there is one, or
+ * when the page is `leaving` for it (a kept entry): what's kept is around
+ * that then, and nothing of the page's own list is.
  */
-export function stepKept(kept: KeptHistory, id: number, from: HistoryEntry): { entry: HistoryEntry; kept: KeptHistory } | null {
-  const all = [...kept.back, from, ...kept.forward];
-  const i = all.findIndex((e) => e.id === id && e !== from);
-  if (i < 0) return null;
-  return { entry: all[i]!, kept: { back: all.slice(0, i), forward: all.slice(i + 1) } };
+export function withKept(h: NavHistory, k: KeptHistory, blank: (url: string) => boolean, going: HistoryEntry, leaving = false): NavHistory {
+  const base = leaving ? -1 : baseOf(h, k, blank);
+  const { back, forward } = k;
+  const kept = new Set([...back, ...forward].map((e) => e.id));
+  // The blank page a tab starts with stays first.
+  const start = h.entries[0] && base !== 0 && blank(h.entries[0].url) ? [h.entries[0]] : [];
+  if (base < 0) return { entries: [...start, ...back, going, ...forward], currentIndex: start.length + back.length, kept };
+  const entries = [...start, ...back, h.entries[base]!, ...forward, ...h.entries.slice(base + 1)];
+  const id = h.entries[h.currentIndex]?.id;
+  // (Somewhere before the base only by the page's own doing: shown as the base.)
+  const at = entries.findIndex((e) => e.id === id && !kept.has(e.id));
+  return { entries, currentIndex: at >= 0 ? at : entries.indexOf(h.entries[base]!), kept };
 }
 
 export function countLeaves(n: SavedNode): number {
@@ -83,10 +89,15 @@ export function isBlank(n: SavedNode): boolean {
   return "url" in n ? !n.url : isBlank(n.a) && isBlank(n.b);
 }
 
-/** An order key for something put at `index` in `list`: between its neighbours' keys. */
-export function posAt(list: { pos: number }[], index: number): number {
-  const a = list[index - 1]?.pos;
+/**
+ * An order key for something put at `index` in `list`: between its
+ * neighbours' keys, and after those of `closed` ones that were there.
+ */
+export function posAt(list: { pos: number }[], index: number, closed: number[] = []): number {
+  const before = list[index - 1]?.pos;
   const b = list[index]?.pos;
+  const gone = closed.filter((k) => (before === undefined || k > before) && (b === undefined || k < b));
+  const a = gone.length ? Math.max(...gone) : before;
   if (a !== undefined && b !== undefined) return (a + b) / 2;
   return a !== undefined ? a + 1 : b !== undefined ? b - 1 : 0;
 }

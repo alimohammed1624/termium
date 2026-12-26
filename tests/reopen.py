@@ -15,9 +15,11 @@ profile = os.path.join(tmp, "profile")
 # The fixtures, and: every address asked for (HITS), one with "nocontent" in it answers 204
 # (No Content: the page stays) while NOCONTENT is set, and "login" sends itself on to "inbox".
 HITS = []
+SENT = []  # how pages with "x=A" were asked for: (Sec-Fetch-Site, Referer)
 NOCONTENT = False
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
+        if "x=A" in self.path: SENT.append((self.headers.get("Sec-Fetch-Site"), self.headers.get("Referer")))
         if "favicon" not in self.path: HITS.append(self.path.split("?", 1)[-1])
         if "login" in self.path:
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
@@ -209,6 +211,18 @@ try:
     NOCONTENT = False
     t.key("alt+left"); check("...and it's still there to go to", wait(lambda: active()[2] == "nocontent=1"), active())
 
+    # 6c-. Across sites and kinds of address: asked for as from the address bar, and in the right order.
+    local = os.path.join(tmp, "local.html"); open(local, "w").write("<title>local</title>local")
+    new_tab(BASE.replace("127.0.0.1", "localhost") + "?x=A"); go(f"file://{local}?x=file"); wait(lambda: active()[2] == "x=file")
+    go(f"{BASE}?x=B"); wait(lambda: active()[2] == "x=B")
+    t.key("ctrl+w"); wait(lambda: all(x[2] != "x=B" for x in tabs()))
+    t.key("ctrl+shift+t"); wait(lambda: active()[2] == "x=B"); SENT.clear()
+    went = []
+    for key, want in (("left", "x=file"), ("left", "x=A"), ("right", "x=file"), ("right", "x=B"), ("left", "x=file"), ("right", "x=B")):
+        t.key("alt+" + key); went.append(wait(lambda: active()[2] == want, 8))
+    check("back and forward across http: and file:", all(went), (went, active()))
+    check("a page gone back to isn't told where from", SENT == [("none", None)], SENT)
+
     # 6c'. "Leave this page?" answered with Stay: that close is off the books.
     new_tab(f"{BASE}?stay=1")
     ctl("eval", "onbeforeunload = (e) => e.preventDefault(); 1")
@@ -363,6 +377,16 @@ try:
     t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=2"])
     t.key("ctrl+shift+t")
     check("...a tab closed then goes back between the same two", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 15), mine())
+
+    # 11b. A tab opened after another closed has a place of its own beside it.
+    t.key("ctrl+b"); t.key("3"); wait(lambda: active()[2] == "m=2")
+    t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=1"])
+    t.key("ctrl+b"); t.key("2"); wait(lambda: active()[2] == "m=1"); new_tab(f"{BASE}?m=n")
+    t.key("ctrl+shift+t"); a = wait(lambda: mine() == ["m=3", "m=1", "m=2", "m=n"], 15)
+    t.key("ctrl+b"); t.key("4"); wait(lambda: active()[2] == "m=n"); t.key("ctrl+w"); wait(lambda: "m=n" not in mine())
+    t.key("ctrl+shift+t"); b = wait(lambda: mine() == ["m=3", "m=1", "m=2", "m=n"], 15)
+    check("a new tab and a closed one keep apart", a and b, (a, b, mine()))
+    t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=1", "m=2"]); t.key("ctrl+b"); t.key("2"); wait(lambda: active()[2] == "m=1")
 
     # 12. "Close other tabs": one Undo brings them all back, in order.
     t.wait_for(lambda: "Undo" not in t.text(), 10); time.sleep(1)
