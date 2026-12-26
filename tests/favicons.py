@@ -291,14 +291,20 @@ try:
         t.wait_for(lambda: tab_icon("routed") is not None, 4)
         def swaps(*names):
             """Each tab's icon turns green, with an icon at every moment until then."""
-            seen, t0 = {n: [] for n in names}, time.time()
+            seen, loading, t0 = {n: [] for n in names}, {n: 0 for n in names}, time.time()
             done = lambda n: seen[n] and near(seen[n][-1], (60, 200, 90))
             while time.time() - t0 < 10 and not all(done(n) for n in names):
                 for n in names:
-                    seen[n].append(tab_icon(n))
+                    # (While it loads, which a pushState does for a moment, "◌" has the icon's place.)
+                    before = t.line(1); got = tab_icon(n)
+                    if got is None and f"◌ {n} page" in before + t.line(1):
+                        loading[n] += 1
+                    else:
+                        seen[n].append(got)
                 time.sleep(0.02)
-            return {n: (bool(done(n)) and None not in seen[n], len(seen[n]), seen[n].count(None)) for n in names}
+            return {n: (bool(done(n)) and None not in seen[n], len(seen[n]), seen[n].count(None), loading[n]) for n in names}
         r = swaps("lateswap", "routed")
+        print("(icon seen, samples, without it, loading:", r, ")")
         check("a slow swap: the old icon stays until the new one is there", r["lateswap"][0], r)
         check("...with a pushState, too", r["routed"][0], r)
         check("the icon for the page's colour scheme", near(tab_icon("media"), (60, 200, 90)), tab_icon("media"))

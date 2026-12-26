@@ -358,7 +358,7 @@ termium --skill                # a SKILL.md that teaches an agent all this
   needed) and acts through the session's own DevTools connection:
   `tabs`, `open`, `select`, `close`, `snapshot`, `hints`, `text`, `click`, `type`,
   `key`, `scroll`, `shot`, `eval`, `wait`, `dialog`, `show`, `pick`,
-  `picked`
+  `picked`, `mute`, `unmute`
   (`termium ctl --help`).
   Tabs are numbered (one per pane); element ids are `TAB:NODE@DOC`, good
   while the element exists in that document (a new document makes them
@@ -417,6 +417,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
 | `o` | link hints: label the links and buttons in view; type a label to click it (a capital: a link opens in a background tab), Esc cancels; frames from other sites get none |
+| `m` | mute or unmute the tab |
 | `g` | pick an element for an agent: hover outlines it, a click copies its description (Esc cancels) |
 | `f` | find in page (also Ctrl+F, unless the page takes it) |
 | `F` | chromeless: hide the tab bar, address bar and sidebar |
@@ -458,6 +459,12 @@ to reorder them; the wheel scrolls the tab bar.
 Point at `⊞` in a pane title for arrows that split the pane on that side (a
 click on `⊞` lists the same as a menu). Point at a divider for a `=` button
 that makes its panes equal; double-click a divider to put it back half way.
+
+A tab playing sound shows `♪`, and so does its space in the sidebar. Click
+the tab's `♪` (or press `Ctrl+B m`, or run `termium ctl mute`) to mute the
+tab, shown as `🔇`. This is the browser's own tab mute: it covers the page's
+iframes and Web Audio, and stays across tab switches and navigation until you
+unmute or the session restarts.
 
 Notes ("Copied 12 characters") stack in the bottom-right corner, each with a
 line that shrinks until it goes. The pointer on one holds it; a click
