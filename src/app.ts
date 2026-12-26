@@ -1868,6 +1868,7 @@ export class App {
     this.terminalGen++;
     this.attached = false;
     this.holdToasts();
+    for (const page of this.pages.values()) page.shown = undefined;
     this.resetInput();
     if (this.prompt?.kind === "find") this.prompt = null;
     this.syncFind();
@@ -2599,6 +2600,7 @@ export class App {
     const skip = this.underStrip(r) ? 1 : 0;
     if (r.rows - skip < 1) {
       // A one-row pane: nothing of it shows meanwhile.
+      page.shown = undefined;
       this.staleImages.push(...page.imageIds);
       page.imageIds = [];
       page.placed = null;
@@ -3657,6 +3659,7 @@ export class App {
     const r = g.content;
     let s = page.imageIds.map(deleteImage).join("");
     page.imageIds = [];
+    page.shown = undefined;
     page.placed = null;
     const inner = Math.max(10, Math.min(r.cols - 4, 100));
     const lines: string[] = [];
