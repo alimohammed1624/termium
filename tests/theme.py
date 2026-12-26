@@ -197,7 +197,8 @@ try:
         last, far, field = tail()
         if name == "truecolor":
             check("a cut-off address fades out over its last cells", last != "…" and fades(far), (last, far))
-            t.mouse(55 * t.cell_w, t.cell_h + 5, action="move"); time.sleep(0.5)
+            # (Read before the pause after which the row's end says what a click does.)
+            t.mouse(55 * t.cell_w, t.cell_h + 5, action="move"); time.sleep(0.25)
             last, far, lit = tail()
             check("...and into the lighter background under the pointer", lit != field and last != "…" and fades(far), (last, far, field, lit))
         else:
