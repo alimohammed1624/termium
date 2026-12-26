@@ -27,7 +27,7 @@ describe("ctl pick / picked", () => {
   });
   test("bad usage is exit 2", () => {
     const ctl = (...args: string[]) => spawnSync("bun", [join(import.meta.dir, "../src/main.ts"), "ctl", ...args], { encoding: "utf8" });
-    for (const args of [["pick", "--wait"], ["picked", "extra"], ["open", "x", "--wait"]]) {
+    for (const args of [["pick", "extra"], ["picked", "extra"], ["open", "x", "--wait"]]) {
       const r = ctl(...args);
       expect(r.status).toBe(2);
       expect(r.stderr).toMatch(/^termium: /);
