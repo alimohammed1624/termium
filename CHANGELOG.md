@@ -15,7 +15,7 @@ All notable changes to termium are documented here. The format follows
   fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
   on|off|toggle`. The session keeps it across restarts.
 - Tab audio: a tab playing sound shows `♪` on the tab bar and on its space
-  in the sidebar; clicking it, `Ctrl+B m` or `termium ctl mute/unmute`
+  in the sidebar; clicking the tab's `♪`, `Ctrl+B m` or `termium ctl mute`
   mutes the tab (`🔇`) with the browser's own tab mute, which covers
   iframes and Web Audio and survives tab switches. `termium ctl tabs`
   shows `playing sound` or `muted`.

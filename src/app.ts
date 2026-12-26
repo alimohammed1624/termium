@@ -148,6 +148,8 @@ export interface Page {
   audible?: boolean;
   /** Muted (the browser's tab mute: it stays until unmuted). */
   muted?: boolean;
+  /** Being muted or unmuted: shown, and toggled from, before the browser has answered. */
+  muting?: { muted: boolean };
   /** How far it's scrolled, for its scrollbar (see trackScroll). */
   scroll?: ScrollMetrics;
   /** Document positions (CSS px from the top) marked in its scrollbar. */
@@ -300,7 +302,8 @@ const at = (row: number, col: number) => `\x1b[${row};${col}H`;
  * clicking it does: ♪ mutes, 🔇 unmutes.
  */
 function audioOf(pages: Page[]): "playing" | "muted" | null {
-  return pages.some((p) => p.audible && !p.muted) ? "playing" : pages.some((p) => p.muted) ? "muted" : null;
+  const muted = (p: Page) => (p.muting ? p.muting.muted : p.muted);
+  return pages.some((p) => p.audible && !muted(p)) ? "playing" : pages.some(muted) ? "muted" : null;
 }
 function audioIcon(pages: Page[]): string {
   const a = audioOf(pages);
@@ -1364,10 +1367,16 @@ export class App {
   /** Mutes or unmutes a page (the browser's tab mute: it covers its frames, and stays across tab switches and navigation). */
   async setMuted(page: Page, muted: boolean, stillOk?: () => boolean): Promise<void> {
     if (!this.audio) throw new Error("muting isn't available in this session");
-    if (!(await this.audio.setMuted(page.targetId, muted, stillOk))) throw new Error(`tab ${page.num} isn't a browser tab that can be muted`);
     // Shown at once; the browser confirms it (and anything else that changed) right after.
-    page.muted = muted;
+    const mine = (page.muting = { muted });
     this.queueChrome();
+    try {
+      if (!(await this.audio.setMuted(page.targetId, muted, stillOk))) throw new Error(`tab ${page.num} isn't a browser tab that can be muted`);
+      page.muted = muted;
+    } finally {
+      if (page.muting === mine) page.muting = undefined;
+      this.queueChrome();
+    }
   }
 
   /** As its icon says: mutes every page of a tab if sound comes out of it (or there's no icon), else unmutes them. */

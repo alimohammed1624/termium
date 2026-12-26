@@ -23,6 +23,7 @@ python3 tests/chromeless.py              # no bars: the page fills the terminal
 python3 tests/lifecycle.py               # second instances, kill -9 recovery, bad terminals
 python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill, dead servers
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
+python3 tests/audio.py                   # which tabs play sound, muting them (needs PipeWire, pactl, parec)
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/split.py                   # split arrows, divider drags, equalize and reset

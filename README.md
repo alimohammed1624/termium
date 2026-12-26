@@ -456,10 +456,11 @@ Point at `⊞` in a pane title for arrows that split the pane on that side (a
 click on `⊞` lists the same as a menu). Point at a divider for a `=` button
 that makes its panes equal; double-click a divider to put it back half way.
 
-A tab playing sound shows `♪`, and its space shows it in the sidebar; click
-it (or `Ctrl+B m`, or `termium ctl mute`) to mute the tab, shown as `🔇`.
-This is the browser's own tab mute: it covers the page's iframes and Web
-Audio, and stays until you unmute, across tab switches and navigation.
+A tab playing sound shows `♪`, and so does its space in the sidebar. Click
+the tab's `♪` (or press `Ctrl+B m`, or run `termium ctl mute`) to mute the
+tab, shown as `🔇`. This is the browser's own tab mute: it covers the page's
+iframes and Web Audio, and stays across tab switches and navigation until you
+unmute or the session restarts.
 
 Each pane's last column is a scrollbar: drag its thumb to scroll the page,
 or click above or below the thumb to scroll by a page. It replaces the

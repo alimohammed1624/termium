@@ -93,6 +93,8 @@ export class TabAudio {
     private onChange: (states: Map<string, AudioState>) => void,
     /** A page's DevTools session (to wake the extension's worker from), if there's one. */
     private anyPage: () => string | undefined = () => undefined,
+    /** How long the browser gets to load the extension. */
+    private loadMs = 10_000,
   ) {}
 
   /**
@@ -161,10 +163,11 @@ export class TabAudio {
         writeFileSync(join(this.dir, "manifest.json"), JSON.stringify(MANIFEST, null, 2));
         writeFileSync(join(this.dir, "worker.js"), WORKER);
         try {
-          ({ id: this.id } = await withTimeout(this.cdp.send("Extensions.loadUnpacked", { path: this.dir }), 10_000, "loading the extension"));
+          ({ id: this.id } = await withTimeout(this.cdp.send("Extensions.loadUnpacked", { path: this.dir }), this.loadMs, "loading the extension"));
         } catch (e) {
-          // Never loaded: this browser can't (or won't) load it; don't keep trying.
-          if (!worked) this.unsupported = true;
+          // Refused, and never loaded: this browser can't (or won't) load it; don't keep trying.
+          // (One that was only too busy to answer is asked again.)
+          if (!worked && !(e instanceof NoAnswer)) this.unsupported = true;
           throw e;
         }
         sid = await this.attach(this.id!, 50);
@@ -259,8 +262,11 @@ export class TimeoutError extends Error {
   }
 }
 
+/** The browser (or the extension's worker) didn't answer in time. */
+class NoAnswer extends Error {}
+
 function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`${what} didn't answer in ${ms / 1000} s`)), ms)));
+  const timeout = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new NoAnswer(`${what} didn't answer in ${ms / 1000} s`)), ms)));
   return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
 }

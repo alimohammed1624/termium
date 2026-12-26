@@ -79,7 +79,7 @@ alsa = os.path.join(tmp, "asound.conf")
 with open(alsa, "w") as f:
     f.write("pcm.!default { type null }\n")
 ENV = {"PULSE_SERVER": PULSE, "ALSA_CONFIG_PATH": alsa, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}
-t = Term(["bun", main, "-s", SESSION, "--profile", os.path.join(tmp, "profile"), f"{BASE}?mode=media"], cwd=ROOT, env=ENV)
+t = Term(["bun", main, "-s", SESSION, "--profile", os.path.join(tmp, "profile"), f"{BASE}?mode=none"], cwd=ROOT, env=ENV)
 CENV = dict(os.environ, PULSE_SERVER=PULSE, XDG_RUNTIME_DIR=t.runtime_dir, TERMIUM_NO_UPDATE_CHECK="1")
 
 def ctl(*args):
@@ -124,8 +124,11 @@ def prefix(k):
 
 try:
     check("termium starts", t.wait_for(lambda: "audio" in t.line(1), 40), t.text()[:400])
-    ctl("open", f"{BASE}?mode=osc", "--new-tab")
-    ctl("open", FRAME, "--new-tab")
+    # (Not in the first tab: a fresh profile's reloads by itself in its first seconds.)
+    first = ctl_json("tabs")[0]["id"]
+    for u in (f"{BASE}?mode=media", f"{BASE}?mode=osc", FRAME):
+        ctl("open", u, "--new-tab")
+    ctl("close", str(first))
     tabs = ctl_json("tabs")
     ids = {m: next(x["id"] for x in tabs if f"mode={m}" in x["url"]) for m in ("media", "osc", "frame")}
     check("nothing plays yet: no icon", "♪" not in tabbar() and "🔇" not in tabbar(), tabbar())
@@ -278,6 +281,12 @@ try:
         if row:
             t.click_cell(t.line(row).find(label) + 1, row)
         check(f"tab menu: {label}", row > 0 and t.wait_for(lambda: tab(ids["media"]).get("muted") is want, 5), t.text()[:1500])
+        time.sleep(0.6)  # (a second click on that cell sooner would be a double-click)
+    # Pressed twice before the browser has answered the first: muted, then not.
+    for k in ("ctrl+b", "m", "ctrl+b", "m"):
+        t.key(k)
+    time.sleep(2)
+    check("Ctrl+B m twice, fast: not muted in the end", tab(ids["media"]).get("muted") is False and "🔇" not in seg(1), tabbar())
     prefix("2")
 
     # 6. A tab bar too narrow for the icon: clicking what's left of the tab never mutes.
