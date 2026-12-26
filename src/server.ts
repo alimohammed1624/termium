@@ -61,7 +61,7 @@ import {
 } from "./update";
 
 /** Environment a session runs with that a restart keeps (see restartSession). */
-const RESTART_ENV = ["XDG_DATA_HOME", "XDG_STATE_HOME", "TERMIUM_BROWSER", "TERMIUM_SEARCH", "TERMIUM_DOWNLOAD_DIR", "TMPDIR", "HOME"];
+const RESTART_ENV = ["XDG_DATA_HOME", "XDG_STATE_HOME", "TERMIUM_BROWSER", "TERMIUM_SEARCH", "TERMIUM_DOWNLOAD_DIR", "TERMIUM_NATIVE_SCROLLBAR", "TMPDIR", "HOME"];
 
 /** A queued agent command whose time ran out before its turn. */
 const SKIPPED = Symbol("skipped");
@@ -97,6 +97,8 @@ export interface Hello {
   cwd?: string;
   /** Placeholder ids may use RGB colours (the terminal under tmux shows RGB). */
   rgbIds?: boolean;
+  /** The terminal shows 24-bit color (cut-off text fades out instead of ending in "…"). */
+  truecolor?: boolean;
   /** How pictures reach the terminal (for the log): "direct", "tmux-files" or "tmux-paced". */
   via?: string;
   /** Open this in a new tab (attaching to a session that's already running). */
@@ -107,6 +109,8 @@ export interface Hello {
   colors?: TermColors;
   /** This terminal wants update news: the session checks for a newer termium while it's attached. */
   updateCheck?: boolean;
+  /** Turn chromeless mode on (`termium --chromeless`); the session keeps it until it's turned off. */
+  chromeless?: boolean;
   /** How to run this terminal's termium (its binary, or bun and the script): a restart into it runs that. */
   argv?: string[];
   /**
@@ -516,6 +520,8 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
       });
       // Whoever is attached by now (a takeover may have happened meanwhile).
       app.setUpdatesShown((lastHello ?? h).updateCheck === true && !!client);
+      // (Set before anything is drawn; set again once a restart snapshot, which has its own, is reopened.)
+      if ((lastHello ?? h).chromeless === true) app.chromeless = true;
       app.attach(terminalOf(lastHello ?? h));
       if (!client) app.detach();
       log(`start ${bin} dsf=${app.dsf}`);
@@ -545,6 +551,8 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
         return;
       }
       appReady = true;
+      // (After the restart snapshot, whose setting it overrides.)
+      if (client && lastHello?.chromeless === true) app.setChromeless(true);
       app.flushEarlyInput();
       for (const url of pendingUrls.splice(0)) app.openTab(url);
       // The UI is up: now look for a newer termium (never before, never in the way).
@@ -838,6 +846,8 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
       } else {
         // Whether this terminal shows update news is settled before anything is drawn for it.
         app.setUpdatesShown(h.updateCheck === true);
+        // (Before attaching, which draws it: the first thing drawn is chromeless.)
+        if (h.chromeless === true && appReady) app.setChromeless(true, false);
         app.attach(terminalOf(h));
         if (h.url) {
           if (appReady) app.openTab(h.url);
@@ -871,6 +881,10 @@ export async function runServer(name: string, args: LaunchOptions, version: stri
         return;
       case "repaint":
         app?.repaintVisible();
+        return;
+      case "copyFailed":
+        // The terminal's termium found the copy can't reach the clipboard (see sendCopy).
+        app?.copyFailed(String(msg.why ?? ""));
         return;
       case "ping":
         c.send({ t: "pong" });
@@ -1032,6 +1046,7 @@ function terminalOf(h: Partial<Hello>) {
     pixelMouse: !!h.pixelMouse,
     placeholders: !!h.placeholders,
     rgbIds: !!h.rgbIds,
+    truecolor: !!h.truecolor,
     cwd: typeof h.cwd === "string" && h.cwd.startsWith("/") ? h.cwd : undefined,
     theme: isTheme(h.theme) ? h.theme : undefined,
     colors: termColors(h.colors),

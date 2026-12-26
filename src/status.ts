@@ -68,13 +68,20 @@ export function splitLink(url: string): { lead: string; host: string; rest: stri
 
 /**
  * A link's URL in `w` columns: host bright, the rest dim. A long path is
- * cut at its end, so the host stays in view.
+ * cut at its end, so the host stays in view. `cut` shortens a part (`dim`:
+ * one of the dim ones) to a number of columns.
  */
-export function linkText(url: string, w: number, bright: string, dim: string): string {
+export function linkText(
+  url: string,
+  w: number,
+  bright: string,
+  dim: string,
+  cut: (s: string, w: number, dim: boolean) => string = truncate,
+): string {
   const { lead, host, rest } = splitLink(url.replace(/[\x00-\x1f\x7f]/g, ""));
-  const leadT = truncate(lead, w);
-  const hostT = truncate(host, w - width(leadT));
-  const restT = truncate(rest, w - width(leadT) - width(hostT));
+  const leadT = cut(lead, w, true);
+  const hostT = cut(host, w - width(leadT), false);
+  const restT = cut(rest, w - width(leadT) - width(hostT), true);
   const used = width(leadT) + width(hostT) + width(restT);
   return dim + leadT + bright + hostT + dim + restT + " ".repeat(Math.max(0, w - used));
 }

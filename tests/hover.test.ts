@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Hover, POINTER_HAND, POINTER_RESET, type Zone } from "../src/hover";
 
-const styles = () => ({ hover: "<H>", hoverLit: "<L>", press: "<P>" });
+const styles = () => ({ hover: "<H>", press: "<P>" });
 
 function setup(pressMs = 20) {
   const writes: string[] = [];
@@ -11,7 +11,7 @@ function setup(pressMs = 20) {
     h.begin();
     h.add({ id: "tab:0", row: 1, col: 1, text: " 1 one ", style: "<tab>" });
     h.add({ id: "tab:1", row: 1, col: 9, text: " 2 \x1b[1mtwo ", style: "<tab>" });
-    h.add({ id: "pane", row: 3, col: 1, text: " focused", style: "<lit>", lit: true });
+    h.add({ id: "pane", row: 3, col: 1, text: " focused", style: "<lit>", over: "<L>" });
     return h.end();
   };
   return { h, writes, draw, detach: () => (attached = false) };
@@ -57,7 +57,7 @@ describe("Hover", () => {
     expect(writes[1]).toBe("\x1b[1;1H<tab> 1 one \x1b[0m\x1b[1;9H<tab><H> 2 \x1b[1mtwo \x1b[0m");
   });
 
-  test("an already lit span uses the lifted color", () => {
+  test("a span with its own hover color uses that", () => {
     const { h, writes, draw } = setup();
     draw();
     h.move(1, 3);
@@ -83,6 +83,29 @@ describe("Hover", () => {
     expect(s).toContain("\x1b[1;1H<tab><H> 1 one ");
     expect(s).toContain("\x1b[1;9H<tab><P> 2 two ");
     expect(s).not.toContain(POINTER_HAND); // the hand is already up
+    h.reset();
+  });
+
+  test("a span may show another text when hovered (a fade into the hover's background)", () => {
+    const { h, writes, draw } = setup();
+    draw();
+    h.begin();
+    h.add({ id: "tab:9", row: 1, col: 1, text: " lo", hovered: " LO", style: "<tab>" });
+    h.end();
+    h.move(2, 1);
+    expect(writes.at(-1)).toContain("<tab><H> LO\x1b[0m");
+    h.move(30, 30);
+    expect(writes.at(-1)).toContain("<tab> lo\x1b[0m");
+  });
+
+  test("a flash pinned to the clicked cell stays there when the button moves", () => {
+    const { h, draw } = setup(1000);
+    draw();
+    h.press(h.at(10, 1), { col: 10, row: 1 });
+    h.begin();
+    h.add({ id: "new", row: 1, col: 9, text: " new ", style: "<tab>" });
+    h.add({ id: "tab:1", row: 1, col: 14, text: " 2 two ", style: "<tab>" });
+    expect(h.end()).toBe("\x1b[1;9H<tab><P> new \x1b[0m");
     h.reset();
   });
 

@@ -24,10 +24,12 @@ export interface Zone {
    * the hover's.
    */
   text: string;
+  /** What it shows when hovered, where that differs (a fade into the hover's background). */
+  hovered?: string;
   /** The SGR it is normally drawn with, background included. */
   style: string;
-  /** Its normal background already is the hover color (a focused pane title, say): hover lifts it further. */
-  lit?: boolean;
+  /** The SGR it is hovered with, if not the usual (its normal background is the hover color already, say). */
+  over?: string;
   /** What a click does, for a status line. */
   hint?: string;
 }
@@ -38,8 +40,6 @@ export type ZoneState = "hover" | "press";
 export interface HoverStyles {
   /** Background (and text color) over a hovered span. */
   hover: string;
-  /** Background over a hovered span whose background is the hover color already. */
-  hoverLit: string;
   /** Background and text color while a click flashes. */
   press: string;
 }
@@ -61,7 +61,7 @@ export const PRESS_MS = 120;
 export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles): string {
   const go = `\x1b[${z.row};${z.col}H`;
   if (state === "press") return go + z.style + styles.press + z.text.replace(SGR, "") + RESET;
-  if (state === "hover") return go + z.style + (z.lit ? styles.hoverLit : styles.hover) + z.text + RESET;
+  if (state === "hover") return go + z.style + (z.over ?? styles.hover) + (z.hovered ?? z.text) + RESET;
   return go + z.style + z.text + RESET;
 }
 
@@ -69,8 +69,8 @@ export class Hover {
   private zones: Zone[] = [];
   /** Where the pointer is (cell), or null when it isn't over the chrome as far as we know. */
   private pointer: { col: number; row: number } | null = null;
-  /** The zone flashing after a click, by id, until its timer ends. */
-  private pressed: string | null = null;
+  /** The zone flashing after a click, by id or by the cell clicked, until its timer ends. */
+  private pressed: string | { col: number; row: number } | null = null;
   private pressTimer: ReturnType<typeof setTimeout> | null = null;
   /** Spans drawn in a state other than normal right now. */
   private shown = new Map<string, { zone: Zone; state: ZoneState }>();
@@ -116,6 +116,11 @@ export class Hover {
     if (w > 0) this.zones.push({ ...zone, width: w });
   }
 
+  /** Something drawn over row `row` hides the spans recorded there. */
+  forgetRow(row: number): void {
+    this.zones = this.zones.filter((z) => z.row !== row);
+  }
+
   /**
    * A chrome redraw ends (having drawn every span as normal): returns what
    * draws the hovered and pressed spans over it. `live` false: nothing is
@@ -140,11 +145,14 @@ export class Hover {
     this.flush();
   }
 
-  /** Flashes `zone` (the one clicked) for a moment. */
-  press(zone: Zone | undefined): void {
+  /**
+   * Flashes `zone` (the one clicked) for a moment, wherever a redraw puts
+   * it; with `at`, whatever is at that cell by then.
+   */
+  press(zone: Zone | undefined, at?: { col: number; row: number }): void {
     if (!zone) return;
     if (this.pressTimer) clearTimeout(this.pressTimer);
-    this.pressed = zone.id;
+    this.pressed = at ?? zone.id;
     this.pressTimer = setTimeout(() => {
       this.pressTimer = null;
       this.pressed = null;
@@ -177,7 +185,8 @@ export class Hover {
   private update(): string {
     const want = new Map<string, { zone: Zone; state: ZoneState }>();
     const hovered = this.current;
-    const pressed = this.pressed ? this.zones.find((z) => z.id === this.pressed) : undefined;
+    const p = this.pressed;
+    const pressed = p === null ? undefined : typeof p === "string" ? this.zones.find((z) => z.id === p) : this.at(p.col, p.row);
     if (hovered) want.set(hovered.id, { zone: hovered, state: "hover" });
     if (pressed) want.set(pressed.id, { zone: pressed, state: "press" });
     const styles = this.styles();

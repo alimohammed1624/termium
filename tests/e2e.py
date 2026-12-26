@@ -88,15 +88,15 @@ def state(match="page.html"):
 t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "--profile", profile], cols=160, rows=45, cwd=ROOT,
          env={"TERMIUM_DOWNLOAD_DIR": dl_dir})
 try:
-    # 1. starts with the URL bar focused; type a URL
-    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and t.screen.cursor.y == 1, 20))
+    # 1. starts with the address box (Ctrl+L's popup) open and focused; type a URL
+    check("starts with the URL bar focused", t.wait_for(lambda: not t.screen.cursor.hidden and "› " in t.screen.display[t.screen.cursor.y], 20))
     t.type(f"{BASE}/page.html"); t.key("enter")
     check("navigates from URL bar", t.wait_for(lambda: state() is not None, 25))
     t.wait_text("termium test page", 10); t.wait_idle(0.8, 10)
     check("tab title shows page title", "termium test page" in t.line(1), t.line(1))
     t.shot(f"{OUT}/01-page.png")
     s = state()
-    check("viewport matches pane", s and s["w"] == 1380 and s["h"] == 860, s and (s["w"], s["h"]))
+    check("viewport matches pane", s and s["w"] == 1370 and s["h"] == 860, s and (s["w"], s["h"]))
 
     # 2. click the input and type (pixel mouse). Pane content starts at col 23,row 3 => px (220, 40)
     inp = pages("(() => { const r = document.getElementById('inp').getBoundingClientRect(); return [r.x + 10, r.y + r.height/2]; })()")[0]["value"]
@@ -147,6 +147,13 @@ try:
     h = pages("document.getElementById('h') && document.getElementById('h').textContent")
     check("prompt answer reaches page", any(p["value"] == "prompt: Ada" for p in h), h)
 
+    # 6a. pasting a joiner between two emoji makes them one character; Delete then removes only the next
+    t.click(220 + int(pr[0]), 40 + int(pr[1]))
+    check("prompt shown (joined emoji)", t.wait_text("Your name?", 5))
+    t.paste("\U0001f469\U0001f469Z"); t.key("home"); t.key("right"); t.paste("\u200d"); t.key("delete"); t.key("enter"); time.sleep(0.6)
+    h = pages("document.getElementById('h') && document.getElementById('h').textContent")
+    check("Delete after a pasted joiner removes one character", any(p["value"] == "prompt: \U0001f469\u200d\U0001f469" for p in h), h)
+
     # 6b. user agent does not say HeadlessChrome / webdriver
     st = state() or {}
     check("user agent hides HeadlessChrome", "HeadlessChrome" not in st.get("ua", "x") and st.get("webdriver") is False, (st.get("ua"), st.get("webdriver")))
@@ -161,6 +168,21 @@ try:
     click_el("sel"); time.sleep(0.5)
     t.key("escape"); time.sleep(0.3)
     check("select menu Esc keeps value", (state() or {}).get("sel") == "gamma")
+
+    # 6c'. only the primary button picks an option; the others leave the menu open
+    def option_at(i):
+        "Pixel position of option i in the open menu (24 px rows, below the select)."
+        r = next(p["value"] for p in pages("(() => { const e = document.getElementById('sel'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.x, r.bottom]; })()") if p["value"])
+        return 220 + int(r[0]) + 30, 40 + int(r[1]) + 5 + 24 * i + 12
+    menu_open = lambda: any(p["value"] for p in pages("!!document.querySelector('termium-select')"))
+    click_el("sel"); time.sleep(0.5)
+    for button, name in ((2, "right"), (1, "middle")):
+        t.click(*option_at(1), button=button); time.sleep(0.4)
+        check(f"{name}-clicking an option in the select menu picks nothing and leaves it open",
+              (state() or {}).get("sel") == "gamma" and menu_open(), ((state() or {}).get("sel"), menu_open()))
+    if not menu_open(): click_el("sel"); time.sleep(0.5)
+    t.click(*option_at(1)); time.sleep(0.4)
+    check("...and a left click picks it", (state() or {}).get("sel") == "beta" and not menu_open(), ((state() or {}).get("sel"), menu_open()))
 
     # 6d. file input asks for a path in the address line
     click_el("file")
@@ -177,6 +199,13 @@ try:
     check("file chooser prompt (again)", t.wait_text("Upload file:", 5), t.line(2))
     t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "Project Notes.txt")); t.key("enter"); time.sleep(0.6)
     check("path with spaces attaches the whole name", (state() or {}).get("file") == "Project Notes.txt", state() and state().get("file"))
+    # an apostrophe is part of the name, even when a file without it exists
+    open(os.path.join(updir, "OBrien.txt"), "w").write("wrong")
+    open(os.path.join(updir, "O'Brien.txt"), "w").write("right")
+    click_el("file")
+    check("file chooser prompt (apostrophe)", t.wait_text("Upload file:", 5), t.line(2))
+    t.key("ctrl+a"); t.key("ctrl+k"); t.paste(os.path.join(updir, "O'Brien.txt")); t.key("enter"); time.sleep(0.6)
+    check("path with an apostrophe attaches that file", (state() or {}).get("file") == "O'Brien.txt", state() and state().get("file"))
     shutil.rmtree(updir, ignore_errors=True)
 
     # 6d2a. a relative path is taken relative to where termium runs, and doesn't crash the page
@@ -279,6 +308,21 @@ try:
     # 8. tab switching with prefix
     t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
     check("prefix+1 switches tab", "page.html" in t.line(2) and "popup" not in t.line(2), t.line(2))
+
+    # 8a. switching tabs with a mouse button held: the old page gets its mouseup, the new one hovers at once
+    pages("window.mlog = []; for (const k of ['mousedown', 'mouseup', 'mousemove']) addEventListener(k, () => mlog.push(k)); 1")
+    clicks_before = (state() or {}).get("clicks")
+    mlogs = lambda: {("popup" if "popup=1" in p["url"] else "main"): p["value"] for p in pages("window.mlog") if p["value"] is not None}
+    hx, hy = center("btn"); hx, hy = 220 + int(hx), 40 + int(hy)
+    t.mouse(hx, hy, action="press"); time.sleep(0.2)
+    t.key("ctrl+b"); t.key("2"); time.sleep(0.5)
+    check("switching tabs releases a held mouse button on the page left", mlogs().get("main") == ["mousedown", "mouseup"], mlogs())
+    check("...without clicking what was pressed", (state() or {}).get("clicks") == clicks_before, (clicks_before, (state() or {}).get("clicks")))
+    t.mouse(hx, hy, action="release"); time.sleep(0.2)
+    t.mouse(hx + 40, hy, action="move"); time.sleep(0.1); t.mouse(hx + 80, hy, action="move"); time.sleep(0.3)
+    ml = mlogs()
+    check("...and the page switched to gets the moves, not a stray mouseup", ml.get("popup") and set(ml["popup"]) == {"mousemove"} and len(ml.get("main") or []) == 2, ml)
+    t.key("ctrl+b"); t.key("1"); time.sleep(0.5)
 
     # 8b. a pending dialog survives switching away and back
     click_el("cf")
@@ -412,8 +456,23 @@ try:
     check("keyup goes to the pane that got the keydown", right_log.rstrip().endswith("up q"), right_log[-60:])
     t.key("ctrl+b"); t.key("z"); time.sleep(0.8)
     zw = [p["value"]["w"] for p in pages() if p["value"] and "right" not in p["url"] and "popup" not in p["url"]]
-    check("zoom gives full width", zw == [1380], zw)
+    check("zoom gives full width", zw == [1370], zw)
     t.key("ctrl+b"); t.key("z"); time.sleep(0.5)
+
+    # 9'. mouse Back/Forward act on the pane under the pointer, focused or not (the left one is)
+    def split_urls():
+        return sorted(p["url"].split("/")[-1] for p in pages("1") if "popup" not in p["url"])
+    before = split_urls()
+    pages("location.search === '?right=1' ? (location.hash = 'there', 1) : null")
+    moved = sorted(u + "#there" if u.endswith("right=1") else u for u in before)
+    check("right pane has somewhere to go back to", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 500, button=128)
+    check("mouse Back over an unfocused pane goes back there, not in the focused one", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    t.mouse(1250, 500, button=129)
+    check("mouse Forward over an unfocused pane goes forward there", t.wait_for(lambda: split_urls() == moved, 5), split_urls())
+    t.mouse(1250, 50, button=128)
+    check("mouse Back over an unfocused pane's header goes back there", t.wait_for(lambda: split_urls() == before, 5), split_urls())
+    check("...and the focus stays where it was", "right=1" not in t.line(2), t.line(2))
 
     # 9a. both panes of a split are live
     time.sleep(1.0)
@@ -456,6 +515,18 @@ try:
     t.key("escape"); time.sleep(0.8)
     t.shot(f"{OUT}/05-three-panes.png")
 
+    # 10b. Ctrl+W in the address bar closes just the focused pane of a split tab
+    tabs_now = t.line(1).count("│")
+    t.key("ctrl+b"); t.key("minus")
+    check("another split creates a pane", t.wait_for(lambda: len(pages("1")) == 5, 8))
+    t.key("escape"); time.sleep(0.3); t.key("ctrl+l")
+    check("the address bar is open", t.wait_for(lambda: "Go to an address" in t.text(), 5))
+    t.key("ctrl+w"); time.sleep(1.0)
+    left = [p["url"] for p in pages("1")]
+    check("ctrl+w in the address bar closes only the focused pane of a split", len(left) == 4 and "⊞3" in t.line(1)
+          and t.line(1).count("│") == tabs_now and any(u.endswith("/page.html") for u in left) and any("right=1" in u for u in left),
+          (left, t.line(1)))
+
     # 11. new space
     t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.5)
     t.type("example.com"); t.key("enter")
@@ -471,6 +542,13 @@ try:
     t.shot(f"{OUT}/07-help.png")
     t.key("escape"); time.sleep(0.5)
     check("help closes", "termium keys" not in t.text())
+    # ...in a narrow terminal (a multiplexer split) every description still shows whole, and the sidebar comes back
+    t.key("ctrl+b"); t.key("?"); time.sleep(0.5); t.resize(55, 45)
+    check("help in a narrow terminal cuts no description", t.wait_for(lambda: "focus pane left/down/up/right" in t.text() and "this help" in t.text()
+          and not any(l.rstrip().endswith("…") for l in t.text().split("\n")[2:] if "Ctrl+B then…" not in l), 5), t.text())
+    t.key("escape")
+    check("closing it brings the sidebar back", t.wait_for(lambda: "+ new space" in t.text() and "termium keys" not in t.text(), 5), t.text())
+    t.resize(160, 45); time.sleep(1.5)
 
     # 12a. paste while the help overlay is up doesn't reach the page
     click_el("inp"); time.sleep(0.2)
@@ -528,7 +606,7 @@ try:
     time.sleep(1.2)
     with t.lock:
         placed = list(t.placements.values())
-    full_w = t.cols - 22
+    full_w = t.cols - 22 - 1  # less the scrollbar column
     check("survivor fills the pane area after closes", len(placed) == 1 and placed[0][2] == full_w, placed)
     t.shot(f"{OUT}/09-after-close.png")
 
