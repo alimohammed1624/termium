@@ -69,6 +69,8 @@ def mods_value(mods: set[str]) -> int:
 
 # Where termium puts patches: right over a page's full frame, below the text (BELOW_CELLS in src/terminal.ts).
 PATCH_Z = -1073741825
+# Site icons in the tab bar and the sidebar (ABOVE_CELLS there).
+ICON_Z = -1
 
 
 def _crop(kv: dict) -> tuple[int, int, int, int]:
@@ -513,15 +515,15 @@ class Term:
         return self.wait_for(lambda: self.frames >= target, timeout)
 
     def frame_placements(self) -> dict[int, tuple[int, int, int, int]]:
-        """Placements of full frames, leaving out the patches over them."""
+        """Placements of full frames, leaving out the patches over them and the site icons."""
         with self.lock:
-            return {i: p for i, p in self.placements.items() if self.zindex.get(i) != PATCH_Z}
+            return {i: p for i, p in self.placements.items() if self.zindex.get(i) not in (PATCH_Z, ICON_Z)}
 
     def latest_image(self, region=None) -> Image.Image | None:
         """Most recent full frame, optionally the one at a (row, col) cell,
         with the patches over it (changed regions) pasted in."""
         with self.lock:
-            items = [(i, p) for i, p in self.placements.items() if self.zindex.get(i) != PATCH_Z]
+            items = [(i, p) for i, p in self.placements.items() if self.zindex.get(i) not in (PATCH_Z, ICON_Z)]
             if region:
                 r, c = region
                 items = [(i, p) for i, p in items if p[0] <= r < p[0] + p[3] and p[1] <= c < p[1] + p[2]]

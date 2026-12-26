@@ -10,7 +10,7 @@ equals a full repaint.
 import json, os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
-from drive import PATCH_Z, Term
+from drive import ICON_Z, PATCH_Z, Term
 from PIL import Image, ImageChops
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-dirty-")
@@ -76,7 +76,7 @@ class Run:
         got = []
         ok = self.t.wait_for(lambda: got.append(self.sent(1.0)) or (got[-1][0] == 0 and got[-1][1] >= 3), 8)
         with self.t.lock:
-            high = [z for z in self.t.zindex.values() if z > PATCH_Z]
+            high = [z for z in self.t.zindex.values() if z > PATCH_Z and z != ICON_Z]
         self.check(name, ok and not high, (got, high))
 
     def over(self, rect):
