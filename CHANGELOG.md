@@ -29,6 +29,10 @@ All notable changes to termium are documented here. The format follows
   click copies a description of it for an agent (the click never reaches
   the page). `termium ctl picked [--wait]` reads the last or next pick,
   `termium ctl pick` asks for one; its id works with `ctl click`/`type`.
+- Link hints: Ctrl+B o labels every link, button and field in view; typing
+  a label clicks it (a capital opens a link in a background tab).
+  `termium ctl hints` lists the same labels for agents, for `ctl click` and
+  `ctl type`.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
 - A loading page shows a thin progress bar along the bottom edge of the
@@ -37,6 +41,9 @@ All notable changes to termium are documented here. The format follows
   quarter of a second, so fast loads don't flicker it.
 
 ### Changed
+- Only the changed regions of a page's picture are sent to the terminal
+  (typing, spinners, blinking carets), not the whole frame each time; tmux
+  still gets whole frames.
 - Inside tmux or herdr, when their prefix is Ctrl+B, the leader is
   Ctrl+Space (Ctrl+A if that's taken too) and Ctrl+B is left to them;
   no more pressing it twice. The help and hints show the key in use.

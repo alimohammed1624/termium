@@ -61,7 +61,7 @@ try:
     r = row_with("› ")
     check("the address shows selected in the box", r > 0 and BASE in t.line(r), t.text())
     check("actions are listed with their shortcuts", row_with("New tab") and "Ctrl+T" in t.line(row_with("New tab")), t.text())
-    check("the list counts every action", "/40 " in t.text(), t.text())
+    check("the list counts every action", "/41 " in t.text(), t.text())
     t.shot(os.path.join(OUT, "palette-open.png"))
 
     # Typing filters; Enter on the default row searches/goes, never runs an action by surprise.
@@ -78,13 +78,13 @@ try:
     time.sleep(2)
     tabs = ctl("tabs") or []
     check("the split made a second pane in the tab", len(tabs) == 2 and any("second=1" in x.get("url", "") for x in tabs), tabs)
-    check("pages painted again after the popup closes", t.wait_for(lambda: len(t.placements) >= 2, 8), t.placements)
+    check("pages painted again after the popup closes", t.wait_for(lambda: len(t.frame_placements()) >= 2, 8), t.placements)
 
     # Esc closes, nothing done.
     t.key("ctrl+l"); t.wait_for(popup_open, 3)
     t.key("escape")
     check("Esc closes", t.wait_for(lambda: not popup_open(), 3))
-    check("pages come back after Esc", t.wait_for(lambda: len(t.placements) >= 2, 8), t.placements)
+    check("pages come back after Esc", t.wait_for(lambda: len(t.frame_placements()) >= 2, 8), t.placements)
 
     # ">" lists actions only; Enter runs the first.
     t.key("ctrl+l"); t.wait_for(popup_open, 3); t.type(">zoom in")
@@ -253,12 +253,12 @@ try:
     check("choosing it focuses that pane", u.wait_for(lambda: "?two" in u.line(2) and not uopen(), 5), u.line(2))
 
     # Resizing with the box open shows the panes; the box comes back after.
-    u.wait_for(lambda: len(u.placements) >= 2, 5)
+    u.wait_for(lambda: len(u.frame_placements()) >= 2, 5)
     box("a draft"); u.key("ctrl+b"); u.key("r")
-    check("Ctrl+B r with the box open shows the panes", u.wait_for(lambda: len(u.placements) >= 2 and not uopen(), 5), u.placements)
-    before = sorted(p[2] for p in u.placements.values())
+    check("Ctrl+B r with the box open shows the panes", u.wait_for(lambda: len(u.frame_placements()) >= 2 and not uopen(), 5), u.placements)
+    before = sorted(p[2] for p in u.frame_placements().values())
     u.key("l"); u.key("l")
-    check("...resizing them", u.wait_for(lambda: len(u.placements) >= 2 and sorted(p[2] for p in u.placements.values()) != before, 5), u.placements)
+    check("...resizing them", u.wait_for(lambda: len(u.frame_placements()) >= 2 and sorted(p[2] for p in u.frame_placements().values()) != before, 5), u.placements)
     u.key("escape")
     check("...and the box is back after, draft intact", u.wait_for(lambda: uopen() and "a draft" in u.text(), 5), u.text())
     picking = lambda: u.line(2).rstrip(" ≡").endswith("SPACES")  # the mode's label, at the end of the line (before ≡)
