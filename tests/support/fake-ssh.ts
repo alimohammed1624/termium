@@ -1,6 +1,6 @@
 // Stands in for ssh in tests/tunnel.test.ts: takes ssh's -D 127.0.0.1:PORT
 // and listens there (no proxying). Destination "denied" fails as a refused
-// login; "noforward" runs without opening the port; with FAKE_SSH_EXIT_MS it exits on its own after that long (a drop).
+// login, "noisy" with escape sequences in what it says, "banner" says something at login; "noforward" runs without opening the port; with FAKE_SSH_EXIT_MS it exits on its own after that long (a drop).
 // FAKE_SSH_PIDFILE: where to write its pid.
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -12,6 +12,11 @@ if (dest === "denied") {
   console.error("me@denied: Permission denied (publickey).");
   process.exit(255);
 }
+if (dest === "noisy") {
+  console.error("\x1b[31mred\x1b[0m \x07alert");
+  process.exit(255);
+}
+if (dest === "banner") console.error("Welcome to the far side");
 if (process.env.FAKE_SSH_PIDFILE) writeFileSync(process.env.FAKE_SSH_PIDFILE, String(process.pid));
 const port = Number(d.split(":").pop());
 if (dest === "noforward") setInterval(() => {}, 1000); // connected, but no proxy (ClearAllForwardings)

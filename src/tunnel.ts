@@ -8,8 +8,14 @@ import type { Subprocess } from "bun";
 
 /** Whether `dest` may be given to ssh as its destination ([user@]host, or ssh://[user@]host[:port]). */
 export function validSshDest(dest: string): boolean {
-  // Never an option (ssh would take "-oProxyCommand=..." as one), nor spaces or control characters.
-  return dest.length > 0 && dest.length <= 255 && !dest.startsWith("-") && !/[\s\x00-\x1f\x7f]/.test(dest);
+  // No spaces, control characters, or what a shell acts on: ~/.ssh/config can put the user and
+  // host in a command (ProxyCommand %h, Match exec), which older versions of ssh don't check for.
+  if (dest.length > 255 || /[\s\x00-\x1f\x7f-\x9f'"`$;&|<>(){}]/.test(dest)) return false;
+  const rest = dest.replace(/^ssh:\/\//, "");
+  const at = rest.lastIndexOf("@");
+  const host = rest.slice(at + 1);
+  // Never an option: ssh would take "-oProxyCommand=..." as one, and so would a jump host's "me@-o...".
+  return at !== 0 && host.length > 0 && !rest.startsWith("-") && !host.startsWith("-");
 }
 
 /** The host part of an ssh destination, for display: "user@host" and "ssh://user@host:22" are "host". */
@@ -43,8 +49,10 @@ export function proxyArgs(port: number): string[] {
 const WATCHED = [
   "sh",
   "-c",
-  'exec 3<&0 </dev/null; "$@" & p=$!; (read _ <&3; kill $p 2>/dev/null) & w=$!; ' +
-    "trap 'kill $p $w 2>/dev/null; wait $p; exit 143' TERM; wait $p; s=$?; kill $w 2>/dev/null; exit $s",
+  // (The trap comes first, and knows ssh by $! too: told to stop before p is set, it still ends it.)
+  "trap 'kill $p $w $! 2>/dev/null; wait $p; exit 143' TERM; " +
+    'exec 3<&0 </dev/null; "$@" & p=$!; (read _ <&3; kill $p 2>/dev/null) & w=$!; ' +
+    "wait $p; s=$?; kill $w 2>/dev/null; exit $s",
   "termium-ssh",
 ];
 
@@ -107,7 +115,6 @@ function socksReady(port: number): Promise<boolean> {
 
 export type TunnelState = "up" | "down";
 
-
 /**
  * The session's SSH tunnel. start() opens it (or throws why it couldn't);
  * if it drops later, it's reopened on the same port (the browser's proxy
@@ -149,6 +156,7 @@ export class Tunnel {
 
   /** Runs ssh on this.port until its proxy answers (resolves) or it exits (rejects). */
   private async open(): Promise<void> {
+    if (this.stopped) throw new Error("stopped");
     const argv = sshArgv(this.dest, this.port);
     this.log(`ssh: ${argv.join(" ")}`);
     // stdin: our end of the pipe that keeps it alive (see WATCHED); never written to.
@@ -161,7 +169,7 @@ export class Tunnel {
     })().catch(() => {});
     const exited = proc.exited.then(async () => {
       await Promise.race([reading, Bun.sleep(500)]);
-      return lastLines(err) || (proc.signalCode || (proc.exitCode ?? 0) > 128 ? "ssh was stopped" : proc.exitCode === 0 ? "ssh ended" : `ssh exited with code ${proc.exitCode}`);
+      return lastLines(err) || (proc.signalCode || ((proc.exitCode ?? 0) > 128 && proc.exitCode !== 255) ? "ssh was stopped" : proc.exitCode === 0 ? "ssh ended" : `ssh exited with code ${proc.exitCode}`);
     });
     // Ready once its SOCKS proxy answers on the port while this ssh still runs; given up
     // on (ssh stopped) if it never does, past ssh's own ConnectTimeout and a login.
@@ -188,6 +196,7 @@ export class Tunnel {
     }
     this.state = "up";
     this.attempt = 0;
+    err = ""; // (a login banner, say: not why it drops later)
     this.log(`ssh: tunnel to ${this.dest} up on 127.0.0.1:${this.port} (pid ${proc.pid})`);
     void exited.then((why) => {
       if (this.proc === proc) this.proc = null;
@@ -240,7 +249,8 @@ export class Tunnel {
 function lastLines(s: string): string {
   return s
     .split(/\r?\n/)
-    .map((l) => l.trim())
+    // (A ProxyCommand's or the far side's words end up on the screen: no escape sequences.)
+    .map((l) => l.replace(/\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]/g, "").trim())
     // Not the reason: known-hosts notes, and a page's connection the far side couldn't make.
     .filter((l) => l && !/^Warning: Permanently added|^channel \d+: open failed/.test(l))
     .slice(-3)

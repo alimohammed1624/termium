@@ -21,8 +21,8 @@ const open = (port: number) =>
   });
 
 test("ssh destinations: never an option, spaces or control characters", () => {
-  for (const d of ["host", "me@host", "me@host.example", "ssh://me@host:2222", "alias_1"]) expect(validSshDest(d)).toBe(true);
-  for (const d of ["", "-oProxyCommand=x", "a b", "a\nb", "-p"]) expect(validSshDest(d)).toBe(false);
+  for (const d of ["host", "me@host", "me@host.example", "ssh://me@host:2222", "ssh://[::1]:22", "me@corp@host", "CORP\\me@host", "fe80::1%eth0", "alias_1"]) expect(validSshDest(d)).toBe(true);
+  for (const d of ["", "-oProxyCommand=x", "a b", "a\nb", "-p", "me@-oProxyCommand=x", "ssh://-oProxyCommand=x", "me@", "@host", "$(x)@host", "a;b", "a`b`", "a|b", "a\x9bb"]) expect(validSshDest(d)).toBe(false);
 });
 
 test("the host shown for a destination", () => {
@@ -60,6 +60,38 @@ test("a refused login fails the start with ssh's reason and what to do", async (
   const t = new Tunnel("denied", () => {});
   await expect(t.start()).rejects.toThrow(/Permission denied \(publickey\).*ssh-agent/);
   await t.stop();
+});
+
+test("what ssh says can't put escape sequences on the screen", async () => {
+  const t = new Tunnel("noisy", () => {});
+  await expect(t.start()).rejects.toThrow("can't open the SSH tunnel to noisy: red alert");
+  await t.stop();
+});
+
+test("a drop's reason isn't the banner shown at login", async () => {
+  process.env.FAKE_SSH_EXIT_MS = "600";
+  let why = "";
+  const t = new Tunnel("banner", () => {}, (s, w) => s === "down" && (why = w));
+  try {
+    await t.start();
+    for (let i = 0; i < 60 && !why; i++) await Bun.sleep(50);
+    expect(why).toBe("ssh exited with code 255");
+  } finally {
+    delete process.env.FAKE_SSH_EXIT_MS;
+    await t.stop();
+  }
+});
+
+test("stopped while ssh is still connecting: ssh ends, and start() rejects at once", async () => {
+  const t = new Tunnel("noforward", () => {});
+  const start = t.start();
+  start.catch(() => {});
+  await Bun.sleep(400);
+  const began = Date.now();
+  await t.stop();
+  await expect(start).rejects.toThrow();
+  expect(Date.now() - began).toBeLessThan(2500);
+  await expect(t.start()).rejects.toThrow(/stopped/); // (for good)
 });
 
 test("ssh that runs but never opens its proxy fails the start, and is stopped", async () => {
