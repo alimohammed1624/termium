@@ -3,7 +3,7 @@
 (issue #21): real termium + real headless Helium in a Ghostty-like PTY,
 driven only by pointer moves, clicks and drags.
 
-Usage: python3 tests/split.py [outdir [part...]]    parts: main, placeholders (default: both)
+Usage: python3 tests/split.py [outdir [part...]]    parts: main, tabs, placeholders (default: all)
 """
 import json, os, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,7 @@ from drive import Term
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="termium-split-")
 os.makedirs(OUT, exist_ok=True)
-PARTS = sys.argv[2:] or ["main", "placeholders"]
+PARTS = sys.argv[2:] or ["main", "tabs", "placeholders"]
 profile = tempfile.mkdtemp(prefix="termium-split-profile-")
 with socket.socket() as sock:
     sock.bind(("127.0.0.1", 0)); PORT = sock.getsockname()[1]
@@ -122,9 +122,9 @@ try:
             t.shot(f"{OUT}/03-divider-hover.png")
             t.click_cell(sep_col, eq_row); time.sleep(1.5)
             vp = viewports()
-            print("viewports after equalizing E|B|F:", vp)
-            ws = [vp[k][0] for k in "EBF"]
-            check("= gives E, B and F the same width", max(ws) - min(ws) <= 12, ws)
+            print("viewports after equalizing the row:", vp)
+            ws = [vp[k][0] for k in "AEBF"]
+            check("= gives the whole row (A's column, E, B and F) the same width", max(ws) - min(ws) <= 12, ws)
             hs = [vp[k][1] for k in "ADC"]
             check("the left column wasn't touched (A taller than D and C)", hs[0] > hs[1] + 50, hs)
 
@@ -140,21 +140,50 @@ try:
             check("= on the grip gives A, D and C the same height", max(hs) - min(hs) <= 22, hs)
 
             # Drag the main divider, then double-click it: back to half way.
-            main_col = hE[0] - 1
+            main_col = header("E")[0] - 1
             before = viewports()["A"][0]
             t.mouse(*px(main_col, 30), 0, "press"); time.sleep(0.2)
-            for c in range(main_col, main_col - 30, -3):
+            for c in range(main_col, main_col + 30, 3):
                 t.mouse(*px(c, 30), 0, "drag"); time.sleep(0.05)
-            t.mouse(*px(main_col - 30, 30), 0, "release"); time.sleep(1.5)
+            t.mouse(*px(main_col + 30, 30), 0, "release"); time.sleep(1.5)
             dragged = viewports()["A"][0]
-            check("dragging the divider resizes the panes", dragged < before - 200, (before, dragged))
+            check("dragging the divider resizes the panes", dragged > before + 200, (before, dragged))
             time.sleep(0.6)
-            new_col = find("│", 30)[0] if find("│", 30) else main_col - 30
             new_col = header("E")[0] - 1
             t.click_cell(new_col, 30); time.sleep(0.05); t.click_cell(new_col, 30); time.sleep(1.5)
             after = viewports()["A"][0]
-            check("double-clicking the divider resets it to half way", abs(after - before) <= 12, (before, dragged, after))
+            half = (160 - 22 - 1) / 2 * 10  # (css pixels: a cell is 10 wide)
+            check("double-clicking the divider resets it to half way", abs(after - half) <= 12, (before, dragged, after))
             t.shot(f"{OUT}/05-after-reset.png")
+
+            # The middle of a divider (its =) drags like the rest of it; only a click there equalizes.
+            page_log = lambda: json.loads(subprocess.run(["bun", os.path.join(ROOT, "tests/support/cdp-eval.ts"), profile,
+                "(() => { const got = window.log || []; if (!window.log) for (const k of ['mousedown', 'mouseup']) addEventListener(k, () => log.push(k)); window.log = []; return got; })()"],
+                capture_output=True, text=True, timeout=20).stdout or "[]")
+            page_log()
+            def equal_cell(col):
+                move(col, 30); time.sleep(0.5)
+                return next((r for r in range(4, 46) if t.line(r)[col - 1] == "="), None)
+            c = header("E")[0] - 1
+            r = equal_cell(c)
+            w = viewports()["A"][0]
+            t.mouse(*px(c, r), 0, "press"); time.sleep(0.1)
+            for x in range(c, c - 21, -4):
+                t.mouse(*px(x, r), 0, "drag"); time.sleep(0.05)
+            t.mouse(*px(c - 20, r), 0, "release"); time.sleep(1.2)
+            check("a drag from the divider's = drags it", abs(viewports()["A"][0] - (w - 200)) <= 22, (w, viewports()["A"][0]))
+            c = header("E")[0] - 1
+            r = equal_cell(c)
+            t.click_cell(c, r); time.sleep(0.08); t.click_cell(c, r); time.sleep(1.5)
+            check("double-clicking the = resets the divider too", abs(viewports()["A"][0] - half) <= 12, viewports()["A"][0])
+            check("...and the page that came under the pointer gets no click", not any(p["value"] for p in page_log()))
+            # An inner divider's = evens the same row.
+            r = equal_cell(header("F")[0] - 1)
+            t.click_cell(header("F")[0] - 1, r); time.sleep(1.5)
+            ws = [viewports()[k][0] for k in "AEBF"]
+            check("= on an inner divider gives the whole row the same width", max(ws) - min(ws) <= 12, ws)
+            c = header("E")[0] - 1
+            t.click_cell(c, 30); time.sleep(0.05); t.click_cell(c, 30); time.sleep(1.2)
 
             # The pane menu: the four splits and Equalize panes.
             c, r = header("C")
@@ -273,7 +302,7 @@ try:
             line = t.line(r)
             check("on a stacked divider's header, the arrows and the grip's = both show", "← ↑ ↓ →" in line and " = " in line, line)
             a = line.find("←") + 1
-            t.click_cell(a, r)
+            t.click_cell(a, r); time.sleep(0.1); t.click_cell(a, r)  # (twice: one split, and the new pane keeps the address bar)
             check("clicking ← there splits (not equalize)", open_url("G"))
             move(2, 30); time.sleep(0.4)
 
@@ -297,6 +326,36 @@ try:
             t.resize(150, 45); time.sleep(1.5)
             check("a resize closes the menu and its preview", find("→ Split right") is None and find("┊") is None)
             t.resize(160, 45); time.sleep(1)
+        finally:
+            t.close()
+
+    if "tabs" in PARTS:
+        # Two tabs laid out just the same: what was pointed at in one is forgotten in the other.
+        shutil.rmtree(profile, ignore_errors=True); os.makedirs(profile)
+        t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "-s", SESSION + "-tabs", "--profile", profile, f"{BASE}/pane.html?A"],
+                 cols=160, rows=45, cwd=ROOT)
+        def ctl(*args):
+            return subprocess.run(["bun", os.path.join(ROOT, "src/main.ts"), "ctl", "-s", SESSION + "-tabs", *args], cwd=ROOT, capture_output=True,
+                                  text=True, timeout=40, env=dict(os.environ, XDG_RUNTIME_DIR=t.runtime_dir)).stdout
+        try:
+            t.wait_text("pane A", 25); t.wait_idle(0.8, 10); time.sleep(1)
+            t.key("ctrl+b"); t.key("v"); open_url("B"); time.sleep(1)
+            t.key("ctrl+t"); open_url("C"); time.sleep(0.5)
+            t.key("ctrl+b"); t.key("v"); open_url("D"); time.sleep(1)
+            c, r = split_button("C") if header("C") else (None, None)
+            move(c, r); time.sleep(0.4)
+            a = t.line(r).find("→") + 1
+            move(a, r); time.sleep(0.6)
+            check("tabs: the arrow previews", find("┊") is not None)
+            ids = [x["id"] for x in json.loads(ctl("tabs", "--json"))]
+            time.sleep(1.6)
+            ctl("select", str(ids[0]))
+            check("tabs: the other tab shows, without arrows or a preview",
+                  t.wait_for(lambda: header("A") is not None, 8) and find("┊") is None and "← ↑ ↓ →" not in t.line(r), t.line(r))
+            ctl("select", str(ids[-1])); t.wait_for(lambda: header("C") is not None, 8); time.sleep(0.6)
+            check("tabs: back again, no arrows are left from before", "← ↑ ↓ →" not in t.line(r) and find("┊") is None, t.line(r))
+            move(split_button("C")[0], r); time.sleep(0.4); move(a, r); time.sleep(0.8)
+            check("tabs: ...and the same arrow previews again", find("┊") is not None and "← ↑ ↓ →" in t.line(r), t.line(r))
         finally:
             t.close()
 

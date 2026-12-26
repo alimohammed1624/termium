@@ -17,6 +17,7 @@ import {
   neighbor,
   removeLeaf,
   replaceLeaf,
+  rowOf,
   sideDir,
   splitLeaf,
   splitPreview,
@@ -436,8 +437,15 @@ export class App {
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  /** A divider being dragged: where it was pressed, whether the pointer left that cell, and whether it's a double-click's second press. */
-  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; double: boolean } | null = null;
+  /**
+   * A divider being dragged: where it was pressed, whether the pointer left
+   * that cell, whether that was its `=`, and whether it's a double-click's second press.
+   */
+  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean } | null = null;
+  /** Where the `=` of the divider pointed at is, from the last draw. */
+  private equalHit: Rect | null = null;
+  /** The last split arrow clicked: a double-click's second press there does nothing (the panes moved under it). */
+  private arrowPress: { col: number; row: number; time: number } | null = null;
   /** The last click (press and release in one cell) on a divider: a second one there soon after resets it to 50/50. */
   private sepPress: SepPress = NO_SEP_PRESS;
   /** The divider under the pointer: it shows a grip and an equalize button. */
@@ -1739,7 +1747,10 @@ export class App {
         setTimeout(() => this.fullRedraw(), 0);
       }
     }
+    // (Another tab may be laid out just the same: its panes and dividers aren't the ones pointed at.)
     if (this.preview && !this.geom.has(this.preview.page)) this.preview = null;
+    if (this.splitPad && !this.geom.has(this.splitPad.page)) this.splitPad = null;
+    if (this.sepHover && !this.seps.some((x) => x.split === this.sepHover)) this.sepHover = null;
     // The page a button is held on isn't shown any more, so it wouldn't get the release either.
     if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
@@ -2647,6 +2658,7 @@ export class App {
   private drawPaneChrome(): string {
     let s = "";
     this.headerFree.clear();
+    this.equalHit = null;
     const tab = this.tab;
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
@@ -2689,16 +2701,13 @@ export class App {
     for (const sep of this.seps) {
       const hover = sep.split === this.sepHover;
       const { row, col, cols, rows } = sep.rect;
-      // (Other buttons do what they do on the header or divider under it.)
-      const equal = (r: number, c: number, w: number) =>
-        this.clicks.add(r, c, w, (b) => (b === 0 ? this.equalizeSplit(sep) : this.headerButton(c, r, b)));
       if (sep.split.dir === "h") {
         // A thick line while pointed at, with an equalize button half way down.
         const mid = row + Math.floor(rows / 2);
         for (let r = 0; r < rows; r++) {
           const button = hover && rows >= 3 && row + r === mid;
           s += at(row + r, col) + (button ? bg(C.mauve) + fg(C.crust) + BOLD + "=" + RESET : hover ? bg(C.crust) + fg(C.mauve) + "┃" : bg(C.crust) + fg(C.surface1) + "│");
-          if (button) equal(mid, col, 1);
+          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
         }
       } else if (hover) {
         // Stacked panes: the lower pane's header is the divider; a grip in the
@@ -2711,7 +2720,7 @@ export class App {
         if (free.cols < 5) continue;
         const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
         s += at(row, c) + fg(C.mauve) + bg(C.surface0) + grip + bg(C.mauve) + fg(C.crust) + BOLD + " = " + RESET + fg(C.mauve) + bg(C.surface0) + grip;
-        equal(row, c + grip.length, 3);
+        this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
     }
     return s + RESET;
@@ -4020,17 +4029,22 @@ export class App {
       }
       if (ev.action === "move") {
         if (col !== d.at.col || row !== d.at.row) d.travelled = true;
-        return this.dragTo(col, row);
+        if (d.travelled) this.dragTo(col, row);
+        return;
       }
       // Another button pressed meanwhile: not a click any more.
       if (ev.action === "press") d.travelled = true;
       if (ev.action === "release") {
         this.drag = null;
-        // A quick left click that stayed in its cell (released there too).
-        const click = !d.travelled && ev.button === 0 && col === d.at.col && row === d.at.row && Date.now() - d.at.time < DOUBLE_CLICK_MS;
-        if (click && d.double) d.sep.split.ratio = 0.5;
-        // Only such a click can be the first half of a double-click.
-        else if (click) this.sepPress = { split: d.sep.split, ...d.at };
+        // A left click that stayed in its cell (released there too).
+        const still = !d.travelled && ev.button === 0 && col === d.at.col && row === d.at.row;
+        const quick = still && Date.now() - d.at.time < DOUBLE_CLICK_MS;
+        if (quick && d.double) d.sep.split.ratio = 0.5;
+        else {
+          if (still && d.equal) this.equalizeSplit(d.sep.split);
+          // Only a quick click can be the first half of a double-click.
+          if (quick) this.sepPress = { split: d.sep.split, ...d.at };
+        }
         this.relayoutAndRedraw();
         // The pointer may have left the divider while dragging.
         this.chromeHover(col, row);
@@ -4061,10 +4075,26 @@ export class App {
     if (ev.action === "wheel" && row === 1 && col >= this.mainCol()) {
       return this.scrollTabs(ev.wheel === "up" || ev.wheel === "left" ? -1 : 1);
     }
-    // Any other press in between: the next divider press isn't a double-click.
-    const sepPress = this.sepPress;
-    if (ev.action === "press") this.sepPress = NO_SEP_PRESS;
-    if (ev.action === "press" && this.chromeClick(ev, col, row, sepPress)) return;
+    if (ev.action === "press") {
+      // Any other press in between: the next divider press isn't a double-click.
+      const { split, ...first } = this.sepPress;
+      this.sepPress = NO_SEP_PRESS;
+      const arrow = this.arrowPress;
+      this.arrowPress = null;
+      const now = Date.now();
+      if (ev.button === 0 && first.col === col && first.row === row && now - first.time < DOUBLE_CLICK_MS) {
+        // A double-click (in the same cell, without moving) resets the divider to half way, on its
+        // release; also when its first click, on `=`, moved the divider away from the pointer.
+        const sep = this.seps.find((s) => s.split === split);
+        if (sep) {
+          this.drag = { sep, moved: false, at: { col, row, time: now }, travelled: false, equal: false, double: true };
+          return;
+        }
+      }
+      // (Presses wait while the new pane opens: more than a double-click's time may have passed.)
+      if (ev.button === 0 && arrow?.col === col && arrow.row === row && now - arrow.time < 2000) return;
+      if (this.chromeClick(ev, col, row)) return;
+    } else if (ev.action === "move" && (col !== this.arrowPress?.col || row !== this.arrowPress.row)) this.arrowPress = null;
 
     const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
     if (!g) return;
@@ -4080,8 +4110,12 @@ export class App {
   }
 
   /** Handles clicks on the sidebar, tab bar, URL bar, pane headers and separators. */
-  private chromeClick(ev: MouseEvent, col: number, row: number, sepPress: SepPress = NO_SEP_PRESS): boolean {
-    if (this.clicks.click(col, row, ev.button)) return true;
+  private chromeClick(ev: MouseEvent, col: number, row: number): boolean {
+    const pads = this.padHits;
+    if (this.clicks.click(col, row, ev.button)) {
+      if (ev.button === 0 && pads.some((h) => h.side && h.row === row && col >= h.col && col < h.col + h.cols)) this.arrowPress = { col, row, time: Date.now() };
+      return true;
+    }
     const mainCol = this.mainCol();
     if (col < mainCol) {
       const hit = this.spaceHits.find((h) => h.row === row);
@@ -4136,14 +4170,12 @@ export class App {
     }
     const sep = this.seps.find((s) => inRect(s.rect, col, row));
     if (sep && ev.button === 0) {
-      // A double-click (in the same cell, without moving) resets the divider to half way, on its release.
-      const now = Date.now();
-      const double = sepPress.split === sep.split && now - sepPress.time < DOUBLE_CLICK_MS &&
-        sepPress.col === col && sepPress.row === row;
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false, at: { col, row, time: now }, travelled: false, double };
+      // (On its `=` too: a click there makes the panes equal, on release; a drag still drags.)
+      const equal = !!this.equalHit && inRect(this.equalHit, col, row);
+      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false };
       return true;
     }
     return this.headerButton(col, row, ev.button);
@@ -4218,10 +4250,11 @@ export class App {
     void this.createPage({ kind: "split", tab, next: page, dir, before, editUrl: true });
   }
 
-  /** Gives the panes the divider splits (side by side, or stacked) the same size. */
-  private equalizeSplit(sep: SepGeom<Page>): void {
-    equalize(sep.split, sep.parent);
-    this.relayoutAndRedraw();
+  /** Gives every pane in the row (or column) a divider is in the same size. */
+  private equalizeSplit(split: Split<Page>): void {
+    const row = this.tab && rowOf(this.tab.root, split);
+    const parent = this.seps.find((s) => s.split === row)?.parent;
+    if (row && parent) equalize(row, parent);
   }
 
   /** The split items of a menu for `page` (each previews its divider while highlighted). */

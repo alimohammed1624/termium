@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { computeLayout, enclosingSplit, equalize, leaf, leaves, neighbor, removeLeaf, sideDir, splitLeaf, splitPreview, type Node, type Split } from "../src/layout";
+import { computeLayout, enclosingSplit, equalize, leaf, leaves, neighbor, removeLeaf, rowOf, sideDir, splitLeaf, splitPreview, type Node, type Split } from "../src/layout";
 
 const area = { col: 1, row: 1, cols: 101, rows: 40 };
 
@@ -87,6 +87,24 @@ describe("layout", () => {
     const rows = computeLayout(col, r, true).panes.map((p) => p.rect.rows);
     expect(rows.reduce((x, y) => x + y)).toBe(40);
     expect(Math.max(...rows) - Math.min(...rows)).toBeLessThanOrEqual(1);
+  });
+
+  test("a divider's row is every pane beside it, whichever split came first", () => {
+    // left (x over y) | (b | (c | d)): the row of any of the three side-by-side dividers is the whole width.
+    let root: Node<string> = splitLeaf(leaf("x"), "x", "b", "h");
+    root = splitLeaf(root, "b", "c", "h");
+    root = splitLeaf(root, "c", "d", "h");
+    root = splitLeaf(root, "x", "y", "v");
+    const top = root as Split<string>;
+    const cd = (top.b as Split<string>).b as Split<string>;
+    expect(rowOf(root, cd)).toBe(top);
+    expect(rowOf(root, top)).toBe(top);
+    expect(rowOf(root, top.a as Split<string>)).toBe(top.a as Split<string>);
+    // A split the other way in between ends the row.
+    const inner = splitLeaf(splitLeaf(splitLeaf(leaf("a"), "a", "b", "h"), "b", "c", "v"), "c", "d", "h") as Split<string>;
+    const deep = (inner.b as Split<string>).b as Split<string>;
+    expect(rowOf(inner, deep)).toBe(deep);
+    expect(rowOf(inner, splitLeaf(leaf("p"), "p", "q", "h") as Split<string>)).toBeNull();
   });
 
   test("equalize leaves splits the other way alone unless deep", () => {

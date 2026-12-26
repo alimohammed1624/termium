@@ -68,6 +68,16 @@ export function sideDir(side: Side): { dir: Dir; before: boolean } {
   return { dir: side === "left" || side === "right" ? "h" : "v", before: side === "left" || side === "up" };
 }
 
+/**
+ * The top split of the row (or column) of panes `split` divides: nested
+ * splits the same way look like one row, whichever was made first.
+ */
+export function rowOf<T>(node: Node<T>, split: Split<T>): Split<T> | null {
+  if (node.kind === "leaf" || node === split) return node === split ? split : null;
+  const found = rowOf(node.a, split) ?? rowOf(node.b, split);
+  return found && (found === node.a || found === node.b) && found.dir === node.dir ? node : found;
+}
+
 /** Panes in a row along `dir` (a split the other way counts as one). */
 function span<T>(node: Node<T>, dir: Dir): number {
   return node.kind === "split" && node.dir === dir ? span(node.a, dir) + span(node.b, dir) : 1;
