@@ -12,14 +12,16 @@ from drive import Term
 
 tmp = tempfile.mkdtemp(prefix="termium-reopen-")
 profile = os.path.join(tmp, "profile")
-# The fixtures, where an address with "slow" in it answers SLOW seconds late,
-# and one with "nocontent" answers 204 (No Content: the page stays) while NOCONTENT is set.
-SLOW = 0
+# The fixtures, and: every address asked for (HITS), one with "nocontent" in it answers 204
+# (No Content: the page stays) while NOCONTENT is set, and "login" sends itself on to "inbox".
+HITS = []
 NOCONTENT = False
 class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
-        if "slow" in self.path and SLOW:
-            time.sleep(SLOW)
+        if "favicon" not in self.path: HITS.append(self.path.split("?", 1)[-1])
+        if "login" in self.path:
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
+            self.wfile.write(b"<title>login</title><script>setTimeout(() => { if (window.sent !== 1) { window.sent = 1; location.href = 'page.html?inbox'; } }, 300)</script>"); return
         if "nocontent" in self.path and NOCONTENT:
             self.send_response(204); self.end_headers(); return
         super().do_GET()
@@ -63,10 +65,6 @@ def active():
 def go(url):
     t.key("ctrl+l"); time.sleep(0.2); t.type(url); t.key("enter")
 
-def history():
-    v = ctl("eval", "history.length")
-    return v.get("value") if isinstance(v, dict) else v
-
 def wait(pred, timeout=15):
     end = time.time() + timeout
     while time.time() < end:
@@ -95,17 +93,19 @@ try:
     check("three tabs", wait(lambda: len(tabs()) == 3 and active()[2] == "t=3"), tabs())
     t.key("ctrl+b"); t.key("2")
     check("middle tab is on t=2b", wait(lambda: active()[2] == "t=2b"), active())
-    before, depth = tabs(), history()
-    check("...with its history", depth >= 3, depth)
+    before = tabs()
 
     # 1. Close it; Undo on the toast brings it back, in its place.
     t.key("ctrl+b"); t.key("shift+x")
     check("closed", wait(lambda: len(tabs()) == 2), tabs())
     check("toast says what closed, with Undo", t.wait_text("Undo", 5) and "Closed" in t.text(), t.text()[-500:])
+    HITS.clear()
     col, row = toast_cell("Undo")
     t.click((col) * t.cell_w + 3, (row - 1) * t.cell_h + 8)
     check("Undo reopens it in its old place, focused", wait(lambda: tabs() == before and active()[1] == before[1][1]), (tabs(), before))
-    check("...on the entry it was on, with its history", wait(lambda: active()[2] == "t=2b" and history() == depth, 20), (active(), history()))
+    check("...on the address it was on", wait(lambda: active()[2] == "t=2b", 20), active())
+    time.sleep(1.5)
+    check("...asking for that one only, none of its history", [h for h in HITS if h.startswith("t=")] == ["t=2b"], HITS)
     check("...and the toast is gone", wait(lambda: "Undo" not in t.text(), 3))
     t.key("alt+left")
     check("back goes to t=2", wait(lambda: active()[2] == "t=2"), active())
@@ -122,7 +122,13 @@ try:
     check("...and goes by itself", t.wait_for(lambda: "Undo" not in t.text(), 10))
     t.key("ctrl+shift+t")
     check("Ctrl+Shift+T reopens it in its place", wait(lambda: tabs() == before, 20), (tabs(), before))
-    check("...with its history", wait(lambda: active()[2] == "t=2b" and history() == depth, 20), (active(), history()))
+    # The ← menu lists what's behind it, though none of that is loaded.
+    t.wait_text("⟳", 5); time.sleep(0.5)
+    t.click_cell(t.line(2).index("←") + 1, 2, 2)
+    check("...with its history in the ← menu", t.wait_text("127.0.0.1", 5) and "New Tab" in t.text(), t.text()[:900])
+    t.key("escape"); time.sleep(0.3)
+    t.key("alt+left"); check("...and behind Back", wait(lambda: active()[2] == "t=2"), active())
+    t.key("alt+right"); check("...and Forward", wait(lambda: active()[2] == "t=2b"), active())
 
     # 3. A space: two tabs in a second space, closed with Ctrl+B D, back with Ctrl+B u.
     t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.6); t.type(f"{BASE}?s=1"); t.key("enter")
@@ -149,51 +155,74 @@ try:
         t.key("ctrl+t"); time.sleep(0.6); t.type(url); t.key("enter")
         return wait(lambda: active()[2] == url.split("?", 1)[-1])
 
-    # 5. A history entry that doesn't answer in time: the page still ends up where it was.
-    new_tab(f"{BASE}?f=1"); go(f"{BASE}?slow=1"); wait(lambda: active()[2] == "slow=1")
+    # 5. Closed again while it's coming back, and reopened: it still has its address and history.
+    new_tab(f"{BASE}?f=1"); go(f"{BASE}?f=2"); wait(lambda: active()[2] == "f=2")
     go(f"{BASE}?f=cur"); wait(lambda: active()[2] == "f=cur")
-    SLOW = 12  # longer than a step may take, shorter than two
-    t.key("ctrl+w"); wait(lambda: all(x[2] != "f=cur" for x in tabs()))
-    t.key("ctrl+shift+t")
-    check("a slow history entry: the page still comes back on its address", wait(lambda: active()[2] == "f=cur", 25), active())
-    SLOW = 0
+    for _ in range(2):
+        n = len(tabs())
+        t.key("ctrl+w"); wait(lambda: len(tabs()) == n - 1)
+        t.key("ctrl+shift+t"); wait(lambda: len(tabs()) == n)
+    check("closed again as it comes back, reopened: on its address", wait(lambda: active()[2] == "f=cur"), active())
+    t.key("alt+left"); wait(lambda: active()[2] == "f=2"); t.key("alt+left")
+    check("...with its history", wait(lambda: active()[2] == "f=1"), active())
 
-    # 6. Something else navigating the page while its history is rebuilt wins.
-    new_tab(f"{BASE}?g=1"); go(f"{BASE}?slow=2"); wait(lambda: active()[2] == "slow=2")
-    go(f"{BASE}?g=cur"); wait(lambda: active()[2] == "g=cur")
-    SLOW = 4
-    t.key("ctrl+w"); wait(lambda: all(x[2] != "g=cur" for x in tabs()))
-    t.key("ctrl+shift+t")
-    wait(lambda: active()[2] == "slow=2", 10); time.sleep(1)
+    # 5b. Following a link from there drops what was ahead, as in any browser; Back still works.
     ctl("eval", "location.href = '?person'; 1")
-    check("a link followed during the rebuild is where the page goes", wait(lambda: active()[2] == "person", 10), active())
-    time.sleep(8)
-    check("...and stays", active()[2] == "person", active())
-    SLOW = 0
+    check("a link followed", wait(lambda: active()[2] == "person"), active())
+    t.key("alt+right"); time.sleep(1)
+    check("...leaves nothing ahead", active()[2] == "person", active())
+    t.key("alt+left"); check("...and Back goes to where it was", wait(lambda: active()[2] == "f=1"), active())
+    t.key("alt+right"); check("...and Forward to the link again", wait(lambda: active()[2] == "person"), active())
 
-    # 6b. ...going back between #fragments too.
-    new_tab(f"{BASE}?fr=1"); go(f"{BASE}?fr=1#one"); time.sleep(0.5); go(f"{BASE}?slow=3"); wait(lambda: active()[2] == "slow=3")
-    go(f"{BASE}?fr=cur"); wait(lambda: active()[2] == "fr=cur")
-    SLOW = 5
-    t.key("ctrl+w"); wait(lambda: all(x[2] != "fr=cur" for x in tabs()))
+    # 6. A page in its history that sends itself on: the closed address isn't lost to it.
+    new_tab(f"{BASE}?login"); wait(lambda: active()[2] == "inbox"); go(f"{BASE}?doc"); wait(lambda: active()[2] == "doc")
+    t.key("ctrl+w"); wait(lambda: all(x[2] != "doc" for x in tabs()))
     t.key("ctrl+shift+t")
-    wait(lambda: active()[2] == "slow=3", 10); time.sleep(1)
-    t.key("alt+left")
-    time.sleep(10)
-    # (The browser may still finish loading the step under way; the rebuild goes no further.)
-    check("Alt+Left during the rebuild (to another #fragment) stops it", active()[2] in ("fr=1", "slow=3"), active())
-    SLOW = 0
+    check("behind it a page that redirects: it's on its address", wait(lambda: active()[2] == "doc"), active())
+    time.sleep(1.5); check("...and stays", active()[2] == "doc", active())
 
-    # 6c. An entry that doesn't load (204 No Content) isn't there: the page still ends up where it was.
-    new_tab(f"{BASE}?n=1"); go(f"{BASE}?n=cur"); wait(lambda: active()[2] == "n=cur")
-    go(f"{BASE}?nocontent=1"); wait(lambda: active()[2] == "nocontent=1")
-    t.key("alt+left"); wait(lambda: active()[2] == "n=cur")
-    NOCONTENT = True
+    # 6b. An entry that differs by its #fragment only.
+    new_tab(f"{BASE}?fr=1"); go(f"{BASE}?fr=1#one"); wait(lambda: active()[2] == "fr=1#one")
+    t.key("ctrl+w"); wait(lambda: all("fr=1" not in x[2] for x in tabs()))
+    t.key("ctrl+shift+t"); wait(lambda: active()[2] == "fr=1#one"); time.sleep(0.8)
+    t.key("alt+left"); a = wait(lambda: active()[2] == "fr=1"); time.sleep(0.5)
+    t.key("alt+right")
+    check("back and forward between #fragments", a and wait(lambda: active()[2] == "fr=1#one"), (a, active()))
+
+    # 6c. An entry that no longer loads (204 No Content): the page stays, and its history too.
+    new_tab(f"{BASE}?nocontent=1"); go(f"{BASE}?n=cur"); wait(lambda: active()[2] == "n=cur")
     t.key("ctrl+w"); wait(lambda: all(x[2] != "n=cur" for x in tabs()))
-    t.key("ctrl+shift+t")
-    time.sleep(6)
-    check("a forward entry that doesn't load: the page is on its address", wait(lambda: active()[2] == "n=cur", 15), active())
+    t.key("ctrl+shift+t"); wait(lambda: active()[2] == "n=cur"); time.sleep(0.8)
+    NOCONTENT = True
+    t.key("alt+left"); time.sleep(1.5)
+    check("an entry that doesn't load: the page stays", active()[2] == "n=cur", active())
     NOCONTENT = False
+    t.key("alt+left"); check("...and it's still there to go to", wait(lambda: active()[2] == "nocontent=1"), active())
+
+    # 6c'. "Leave this page?" answered with Stay: that close is off the books.
+    new_tab(f"{BASE}?stay=1")
+    ctl("eval", "onbeforeunload = (e) => e.preventDefault(); 1")
+    t.mouse(600, 700, 0, "press"); t.mouse(600, 700, 0, "release"); time.sleep(0.3)
+    t.key("ctrl+w"); asked = t.wait_text("Leave this page?", 5); t.key("escape"); time.sleep(0.5)
+    ctl("eval", "onbeforeunload = null; 1")
+    n = len(tabs()); t.mouse(5, 5, action="move"); t.wait_for(lambda: "Undo" not in t.text(), 12)
+    t.key("ctrl+w"); wait(lambda: len(tabs()) == n - 1); time.sleep(0.5)
+    check("stayed, then closed: one thing to undo", asked and t.text().count("Undo") == 1, (asked, t.notes()))
+    t.key("ctrl+shift+t"); wait(lambda: active()[2] == "stay=1"); t.key("ctrl+w"); wait(lambda: len(tabs()) == n - 1)
+
+    # 6c''. A space whose close is confirmed while an agent adds a tab to it: what closed can still be undone.
+    t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.6); t.type(f"{BASE}?w=1"); t.key("enter"); wait(lambda: active()[2] == "w=1")
+    new_tab(f"{BASE}?w=2")
+    ctl("eval", "onbeforeunload = (e) => e.preventDefault(); 1")
+    t.mouse(600, 600, 0, "press"); t.mouse(600, 600, 0, "release"); time.sleep(0.3)
+    wspace = active()[0]
+    t.key("ctrl+b"); t.key("shift+d"); asked = t.wait_text("anyway?", 6)
+    ctl("open", f"{BASE}?w=agent", "--new-tab", "--background"); t.key("enter")
+    left = wait(lambda: [x[2] for x in tabs() if x[0] == wspace] == ["w=agent"])
+    check("a space closed as a tab arrives in it", asked and left and t.wait_text("Closed space", 4), (asked, tabs(), t.notes()))
+    t.key("ctrl+shift+t")
+    check("...its tabs come back beside that one", wait(lambda: sorted(x[2] for x in tabs() if x[0] == wspace) == ["w=1", "w=2", "w=agent"], 20), tabs())
+    t.key("ctrl+b"); t.key("shift+d"); wait(lambda: all(x[0] != wspace for x in tabs()), 6)
 
     # 6d. Undo on an older toast, then the newer: both back in their order.
     for r in ("o=a", "o=b", "o=c"):
@@ -245,14 +274,13 @@ try:
 
     # 6g. The same address twice in its history: it goes back to the right one.
     new_tab(f"{BASE}?h=A"); go(f"{BASE}?h=B"); wait(lambda: active()[2] == "h=B")
-    go(f"{BASE}?h=A"); wait(lambda: active()[2] == "h=A" and history() >= 4)
+    go(f"{BASE}?h=A"); wait(lambda: active()[2] == "h=A"); time.sleep(0.5)
     go(f"{BASE}?h=C"); wait(lambda: active()[2] == "h=C")
     for want in ("h=A", "h=B", "h=A"):
         t.key("alt+left"); wait(lambda: active()[2] == want); time.sleep(0.3)
-    hdepth = history()
     t.key("ctrl+w"); wait(lambda: all(not x[2].startswith("h=") for x in tabs()))
     t.key("ctrl+shift+t")
-    wait(lambda: active()[2] == "h=A" and history() == hdepth, 25); time.sleep(1)
+    wait(lambda: active()[2] == "h=A"); time.sleep(1)
     t.key("alt+right")
     check("an address twice in its history: forward goes to the entry after the right one", wait(lambda: active()[2] == "h=B", 10), active())
 

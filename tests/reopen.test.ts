@@ -1,41 +1,46 @@
 import { describe, expect, test } from "bun:test";
-import { REPLAY_BACK, REPLAY_FORWARD, countLeaves, isBlank, mapLeaves, moveTo, posAt, replayPlan } from "../src/reopen";
+import { KEEP_ENTRIES, countLeaves, isBlank, keepAround, moveTo, posAt, stepKept, withKept } from "../src/reopen";
 
 const blank = (u: string) => u.startsWith("about:blank");
-const h = (urls: string[], currentIndex: number) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
+const e = (id: number, url = `u${id}`) => ({ id, url, title: "" });
+const ids = (list: { id: number }[]) => list.map((x) => x.id);
 
-describe("replayPlan", () => {
-  test("loads the entries in order and goes back to the current one", () => {
-    expect(replayPlan(h(["a", "b", "c", "d"], 2), blank)).toEqual({ urls: ["a", "b", "c", "d"], forward: 1 });
-    expect(replayPlan(h(["a"], 0), blank)).toEqual({ urls: ["a"], forward: 0 });
+describe("a closed page's history", () => {
+  test("is what's either side of its entry, without blank pages", () => {
+    const k = keepAround({ currentIndex: 3, entries: [e(1, "about:blank#x"), e(2), e(3), e(4), e(5)] }, blank);
+    expect([ids(k.back), ids(k.forward)]).toEqual([[2, 3], [5]]);
+    const many = keepAround({ currentIndex: 40, entries: Array.from({ length: 80 }, (_, i) => e(i)) }, blank);
+    expect([many.back[0]!.id, many.back.length, many.forward.length]).toEqual([40 - KEEP_ENTRIES, KEEP_ENTRIES, KEEP_ENTRIES]);
   });
 
-  test("leaves out blank placeholders and merges repeats in a row", () => {
-    expect(replayPlan(h(["about:blank#x", "a", "a", "b"], 3), blank)).toEqual({ urls: ["a", "b"], forward: 0 });
-    expect(replayPlan(h(["a", "about:blank", "a", "b"], 2), blank)).toEqual({ urls: ["a", "b"], forward: 1 });
+  test("goes around the first real entry of the reopened page's own", () => {
+    const kept = { back: [e(2), e(3)], forward: [e(5)] };
+    const at = (currentIndex: number, entries: ReturnType<typeof e>[]) => {
+      const h = withKept({ currentIndex, entries }, kept, blank, e(0, "going"));
+      return [ids(h.entries), h.entries[h.currentIndex]!.id];
+    };
+    expect(at(1, [e(10, "about:blank#y"), e(11)])).toEqual([[10, 2, 3, 11, 5], 11]);
+    expect(at(2, [e(10, "about:blank#y"), e(11), e(12)])).toEqual([[10, 2, 3, 11, 5, 12], 12]);
+    expect(at(0, [e(10, "about:blank#y"), e(11)])).toEqual([[10, 2, 3, 11, 5], 10]);
+    // Still on its way there.
+    expect(at(0, [e(10, "about:blank#y")])).toEqual([[2, 3, 0, 5], 0]);
   });
 
-  test("nothing to reopen at a blank current entry", () => {
-    expect(replayPlan(h(["a", "about:blank#x"], 1), blank)).toBeNull();
-    expect(replayPlan(h([], 0), blank)).toBeNull();
-  });
-
-  test("keeps a few entries either side of the current one", () => {
-    const urls = Array.from({ length: 30 }, (_, i) => `u${i}`);
-    const plan = replayPlan(h(urls, 15), blank)!;
-    expect(plan.urls).toEqual(urls.slice(15 - REPLAY_BACK, 16 + REPLAY_FORWARD));
-    expect(plan.forward).toBe(REPLAY_FORWARD);
+  test("moves along as the person goes through it", () => {
+    const kept = { back: [e(2), e(3)], forward: [e(5)] };
+    const back = stepKept(kept, 3, e(11))!;
+    expect([back.entry.id, ids(back.kept.back), ids(back.kept.forward)]).toEqual([3, [2], [11, 5]]);
+    const far = stepKept(kept, 2, e(11))!;
+    expect([far.entry.id, ids(far.kept.back), ids(far.kept.forward)]).toEqual([2, [], [3, 11, 5]]);
+    const on = stepKept(kept, 5, e(11))!;
+    expect([on.entry.id, ids(on.kept.back), ids(on.kept.forward)]).toEqual([5, [2, 3, 11], []]);
+    expect(stepKept(kept, 11, e(11))).toBeNull();
+    expect(stepKept(kept, 99, e(11))).toBeNull();
   });
 });
 
-describe("leaves", () => {
-  const tree = { dir: "h" as const, ratio: 0.5, a: { url: "a" }, b: { dir: "v" as const, ratio: 0.3, a: { url: "b" }, b: { url: "c" } } };
-  test("counts and maps them left to right", () => {
-    expect(countLeaves(tree)).toBe(3);
-    expect(mapLeaves(tree, (i, old) => `${i}${old}`)).toEqual({
-      dir: "h", ratio: 0.5, a: { url: "0a" }, b: { dir: "v", ratio: 0.3, a: { url: "1b" }, b: { url: "2c" } },
-    });
-  });
+test("leaves are counted", () => {
+  expect(countLeaves({ dir: "h", ratio: 0.5, a: { url: "a" }, b: { dir: "v", ratio: 0.3, a: { url: "b" }, b: { url: "c" } } })).toBe(3);
 });
 
 test("order keys: new ones go between, and moving keeps the places", () => {
