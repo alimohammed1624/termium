@@ -68,7 +68,7 @@ def mods_value(mods: set[str]) -> int:
 
 
 class Term:
-    def __init__(self, argv, cols=160, rows=45, cell_w=10, cell_h=20, cwd=None, env=None, passthrough=False):
+    def __init__(self, argv, cols=160, rows=45, cell_w=10, cell_h=20, cwd=None, env=None, passthrough=False, colors=None):
         """With passthrough, run inside a real terminal: the child's output goes
         to our stdout and the terminal's replies come back from our stdin, so the
         real terminal renders and answers; scripted input is mixed in.
@@ -80,6 +80,9 @@ class Term:
         XDG_STATE_HOME default to private ones as well (profiles, logs), all
         under one temp dir removed on close or when Python exits."""
         self.passthrough = passthrough
+        # The terminal's colors, answered to OSC 10/11/4 queries: {"fg": "rrggbb",
+        # "bg": ..., "ansi": {12: ...}}. None: the queries go unanswered.
+        self.colors = colors
         env = dict(env or {})
         # No update check (GitHub, and an update box taking keys) unless a
         # test asks for one (tests/update.py, with a fake GitHub).
@@ -126,7 +129,11 @@ class Term:
             if cwd:
                 os.chdir(cwd)
             e = dict(os.environ, TERM="xterm-ghostty", **env)
-            e.pop("TMUX", None)  # we are the terminal here, not whatever tmux runs this script
+            # We are the terminal here, not whatever tmux or herdr runs this
+            # script (termium would take their prefix, and pick another leader).
+            for k in ("TMUX", "TMUX_PANE", "HERDR_ENV", "HERDR_PANE_ID", "TERMIUM_LEADER"):
+                if k not in env:
+                    e.pop(k, None)
             os.execvpe(argv[0], argv, e)
         self._set_size()
         self.alive = True
@@ -204,9 +211,9 @@ class Term:
         hold = b""
         if start >= 0 and buf.find(b"\x1b\\", start) < 0:
             buf, hold = buf[:start], buf[start:]
-        elif buf.endswith(b"\x1b"):
-            # Could be the start of an APC split across reads.
-            buf, hold = buf[:-1], b"\x1b"
+        elif cut := re.search(rb"\x1b(\[[0-9:;<=>?]*)?$", buf):
+            # The start of an APC, or of a CSI (a colour, rewritten below), split across reads.
+            buf, hold = buf[:cut.start()], cut.group(0)
         self._answer_queries(buf)
         text = bytearray()
         pos = 0
@@ -269,6 +276,14 @@ class Term:
             replies += f"\x1b[6;{self.cell_h};{self.cell_w}t".encode()
         if b"\x1b[14t" in data:
             replies += f"\x1b[4;{self.rows * self.cell_h};{self.cols * self.cell_w}t".encode()
+        if self.colors:
+            for m in re.finditer(rb"\x1b\](10|11|4;(\d+));\?(?:\x1b\\|\x07)", data):
+                which = m.group(1)
+                c = (self.colors.get("fg") if which == b"10" else self.colors.get("bg") if which == b"11"
+                     else self.colors.get("ansi", {}).get(int(m.group(2))))
+                if c:
+                    spec = "rgb:" + "/".join(c[i:i + 2] * 2 for i in (0, 2, 4))
+                    replies += b"\x1b]" + which + b";" + spec.encode() + b"\x1b\\"
         if re.search(rb"\x1b\[0?c", data):
             replies += b"\x1b[?62;22c"
         if replies:
@@ -616,7 +631,13 @@ class Term:
 
     def _cleanup(self):
         if self.own_runtime:
-            self.stop_server()
+            # Every session in it, whatever its name: one detached, or left asking "Quit anyway?", still runs.
+            try:
+                names = [f[:-4] for f in os.listdir(os.path.join(self.runtime_dir, "termium")) if f.endswith(".pid")]
+            except OSError:
+                names = []
+            for name in names:
+                self.stop_server(name)
         if self.own_root:
             shutil.rmtree(self.own_root, ignore_errors=True)
             self.own_root = None
