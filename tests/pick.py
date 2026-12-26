@@ -330,6 +330,31 @@ try:
     r = ctl("picked", "--json")
     check("a field labelled by itself: no name", json.loads(r.stdout).get("selector") == "#self" and "self-secret" not in r.stdout, r.stdout)
 
+    # What a page can do to its elements doesn't get in the way of picking them.
+    def picked_at(where):
+        since = len(t.raw)
+        pick_on(t); t.click(*where); time.sleep(0.8)
+        r = ctl("picked", "--json")
+        return json.loads(r.stdout or "{}"), r.stdout + "\n".join(clipboards(t, since))
+    def corner(sel, dx=6, dy=10):
+        c = js(f"(() => {{ const b = document.querySelector({json.dumps(sel)}).getBoundingClientRect(); return [b.x, b.y]; }})()")
+        return at(int(c[0]) + dx, int(c[1]) + dy)
+    q, _ = picked_at(center("#moved"))
+    check("a button made in another frame's document picks", q.get("selector") == "#moved" and q.get("text") == "Moved here" and "frame" not in q, q)
+    q, _ = picked_at(center("#chart"))
+    check("a custom element with labels of its own picks", q.get("selector") == "#chart", q)
+    q, said = picked_at(corner("#cell"))
+    check("a field in a slot stays out of the name", q.get("role") == "button" and "-secret" not in said, said)
+    q, said = picked_at(center("#owner"))
+    check("so does one an element owns", q.get("selector") == "#owner" and "-secret" not in said, said)
+    q, said = picked_at(corner("#login", 5, 50))
+    check("a form's own name is kept, its fields' contents not", q.get("name") == "Login form" and "-secret" not in said, said)
+    q, said = picked_at(corner("#soft"))
+    check("text made editable by CSS counts as typed", q.get("selector") == "#soft" and q.get("text") == "Soft" and "-secret" not in said, said)
+    before = js("window.errors")
+    q, _ = picked_at(corner("#loads"))
+    check("picking doesn't load the element's images again", q.get("selector") == "#loads" and before == 1 and js("window.errors") == 1, (q, before, js("window.errors")))
+
     # 15i. A question that comes up ends pick mode, and gets the keys; the agent is told.
     w = ctl_bg("pick", "--timeout", "20")
     t.wait_text("PICK", 10)

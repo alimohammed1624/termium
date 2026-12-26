@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { parseCtl } from "../src/ctl";
-import { fieldInside, pickedLine, pickedText, plain, type Picked } from "../src/pick";
+import { DESCRIBE, ELEMENT, pickedLine, pickedText, plain, type Picked } from "../src/pick";
 
 const picked: Picked = {
   tab: 3,
@@ -65,12 +65,7 @@ describe("what a page puts in a pick", () => {
     expect(plain("a\x1b[201~b\x1b]0;t\x07 \x9bc\n d")).toBe("a [201~b ]0;t c d");
   });
 
-  test("a field is found through shadow roots, but not the browser's own inside a control", () => {
-    const input = { nodeName: "INPUT" };
-    expect(fieldInside({ nodeName: "A", children: [{ nodeName: "B" }] })).toBe(false);
-    expect(fieldInside({ nodeName: "A", children: [{ nodeName: "X-F", shadowRoots: [{ shadowRootType: "closed", children: [input] }] }] })).toBe(true);
-    expect(fieldInside({ nodeName: "VIDEO", shadowRoots: [{ shadowRootType: "user-agent", children: [input] }] })).toBe(false);
-    expect(fieldInside({ nodeName: "DIV", attributes: ["id", "contenteditable"] })).toBe(false);
-    expect(fieldInside({ nodeName: "DIV", attributes: ["contenteditable", ""] })).toBe(true);
+  test("the scripts run in the page parse", () => {
+    for (const js of [DESCRIBE, ELEMENT]) expect(() => new Function(`return ${js}`)).not.toThrow();
   });
 });

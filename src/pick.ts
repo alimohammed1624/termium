@@ -38,25 +38,31 @@ const HIGHLIGHT = {
   marginColor: { r: 246, g: 178, b: 107, a: 0.4 },
 };
 
-/** Run on the element: what describes it, never a field's typed value. */
-const DESCRIBE = `function () {
+/**
+ * Run on the element, given its accessible name: what describes it, never a
+ * field's typed value (the name comes back only if it's the page's own words).
+ */
+export const DESCRIBE = `function (name) {
   const el = this;
-  // A form's fields hide its own properties of the same name (<input name=children>):
-  // everything is read through the DOM's own getters and methods.
+  // A form's fields, or a document's forms, hide its own properties of the same
+  // name (<input name=children>), and a custom element may define its own: all
+  // is read through the DOM's getters and methods. (Those of one frame work on
+  // another's nodes; instanceof doesn't, for a node made there.)
   const own = (proto, name) => {
     const d = Object.getOwnPropertyDescriptor(proto, name);
     return d.get ? (n) => d.get.call(n) : (n, ...args) => d.value.apply(n, args);
   };
-  const N = (name) => own(Node.prototype, name), E = (name) => own(Element.prototype, name);
-  const H = (name) => { const f = own(HTMLElement.prototype, name); return (n) => (n instanceof HTMLElement ? f(n) : undefined); };
-  const up = N("parentElement"), childNodes = N("childNodes"), content = N("textContent"), clone = N("cloneNode"), rootOf = N("getRootNode"), docOf = N("ownerDocument");
+  const N = (name) => own(Node.prototype, name), E = (name) => own(Element.prototype, name), D = (name) => own(Document.prototype, name);
+  const typeOf = N("nodeType"), up = N("parentElement"), childNodes = N("childNodes"), content = N("textContent"), rootOf = N("getRootNode"), docOf = N("ownerDocument");
   const idOf = E("id"), tagOf = E("localName"), attr = E("getAttribute"), is = E("matches"), closest = E("closest"), all = E("querySelectorAll"),
-    kids = E("children"), shadowOf = E("shadowRoot"), empty = E("replaceChildren"), outer = E("outerHTML");
+    kids = E("children"), shadowOf = E("shadowRoot"), empty = E("replaceChildren"), outer = E("outerHTML"), visible = E("checkVisibility"), space = E("namespaceURI");
+  const H = (name) => { const f = own(HTMLElement.prototype, name); return (n) => (space(n) === "http://www.w3.org/1999/xhtml" ? f(n) : undefined); };
   const editableIn = H("isContentEditable"), shown = H("innerText");
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
-  const root = rootOf(el);
+  const root = rootOf(el), doc = docOf(el);
+  const find = typeOf(root) === 9 ? D("querySelectorAll") : typeOf(root) === 11 ? own(DocumentFragment.prototype, "querySelectorAll") : all;
   // Unique, and that one is the element itself.
-  const unique = (sel, e) => { try { const all = root.querySelectorAll(sel); return all.length === 1 && all[0] === e; } catch { return false; } };
+  const unique = (sel, e) => { try { const found = find(root, sel); return found.length === 1 && found[0] === e; } catch { return false; } };
   const hex = (c) => "\\\\" + c.charCodeAt(0).toString(16) + " ";
   const esc = (s) => CSS.escape(s).replace(/[\\x80-\\x9f]/g, hex);
   // A CSS string (not JSON: "\\n" means "n" in CSS).
@@ -73,7 +79,7 @@ const DESCRIBE = `function () {
     }
     let s = tag;
     const p = up(e);
-    const beside = p ? kids(p) : root.nodeType === 11 ? root.children : [];
+    const beside = p ? kids(p) : typeOf(root) === 11 ? root.children : [];
     const same = [...beside].filter((c) => tagOf(c) === tagOf(e));
     if (same.length > 1) s += ":nth-of-type(" + (same.indexOf(e) + 1) + ")";
     return { sel: s, done: false };
@@ -84,69 +90,87 @@ const DESCRIBE = `function () {
     parts.unshift(p.sel);
     if (p.done || unique(parts.join(" > "), el)) break;
     // At the top of a shadow root (no element above): said so, or it could match elements deeper in it too.
-    if (!up(e) && root !== docOf(el)) parts[0] += ":not(* > *)";
+    if (!up(e) && root !== doc) parts[0] += ":not(* > *)";
   }
-  const doc = docOf(el);
   // Nothing typed into a field (its value, an editable's content) ever leaves
   // the page: not in the HTML (inputs lose their value, textareas and
-  // editables their content, also inside the element), nor in the text.
-  const FIELDS = "input, textarea, [contenteditable]:not([contenteditable=false])";
+  // editables their content, also inside the element), nor in the text or name.
+  const EDITABLE = "[contenteditable]:not([contenteditable=false])";
+  // (CSS can make an element editable too.)
+  const editable = (n) => is(n, EDITABLE) || (getComputedStyle(n).webkitUserModify || "read-only") !== "read-only";
+  const typed = (n) => is(n, "input, textarea") || editable(n);
   // Inside an editable (also a contenteditable=false part of one, a rich-text
   // widget), all of it may have been typed: only the tag, no text, no name.
-  const EDITABLE = "[contenteditable]:not([contenteditable=false])";
-  const inEditable = editableIn(el) || !!(up(el) && closest(up(el), EDITABLE));
-  const clean = clone(el, !inEditable);
-  for (const f of [clean, ...all(clean, FIELDS)]) {
-    if (!is(f, FIELDS)) continue;
-    if (tagOf(f) === "input") f.removeAttribute("value");
-    else empty(f);
-  }
+  const above = up(el) && (closest(up(el), EDITABLE) || editable(up(el)) || editableIn(up(el)));
+  const inEditable = !!above || editableIn(el) || editable(el);
+  // (Copied into a document of its own, where images don't load again and custom elements stay inert.)
+  const clean = D("implementation")(doc).createHTMLDocument("").importNode(el, !inEditable);
+  const live = [el, ...(inEditable ? [] : all(el, "*"))], copies = [clean, ...all(clean, "*")];
+  const fields = live.map(typed);
+  live.forEach((n, i) => {
+    if (!fields[i]) return;
+    if (tagOf(n) === "input") copies[i].removeAttribute("value");
+    else empty(copies[i]);
+  });
   const html = outer(clean);
-  // What's shown of an element with fields in it, without theirs.
-  const read = (n) => {
-    if (n.nodeType === 3) return n.data;
-    if (!(n instanceof Element)) return "";
-    if (is(n, FIELDS + ", select, script, style, template, noscript, br")) return " ";
+  // An element's text without its fields'. For the text: what's shown of it. For
+  // its name (\`named\`): all the page may have made one from, hidden or not.
+  const drawn = (n, pseudo) => [...getComputedStyle(n, pseudo).content.matchAll(/"((?:[^"\\\\]|\\\\.)*)"/g)].map((m) => m[1]).join(" ");
+  const read = (n, named) => {
+    if (typeOf(n) === 3) return content(n);
+    if (typeOf(n) !== 1) return "";
+    const labels = named ? ["aria-label", "title", "alt", "placeholder", "label"].map((a) => " " + (attr(n, a) || "") + " ").join("") : " ";
+    if (typed(n) || is(n, "select, script, style, template, noscript, br")) return labels;
+    if (!named && !visible(n)) return "";
     const css = getComputedStyle(n);
-    if (css.display === "none") return "";
-    const text = [...childNodes(n)].map((c) => (c.nodeType === 3 && css.visibility !== "visible" ? "" : read(c))).join("");
+    const shadow = named && shadowOf(n);
+    const slotted = named && tagOf(n) === "slot" ? own(HTMLSlotElement.prototype, "assignedNodes")(n, { flatten: true }) : [];
+    const inner = [...(slotted.length ? slotted : childNodes(shadow || n))];
+    const text = inner.map((c) => (typeOf(c) === 3 && !named && css.visibility !== "visible" ? "" : read(c, named))).join("");
+    if (named) return labels + drawn(n, "::before") + text + drawn(n, "::after") + " ";
     return css.display === "inline" || css.display === "contents" ? text : " " + text + " ";
   };
   let text = "";
   if (inEditable || ["input", "textarea", "select"].includes(tagOf(el))) text = "";
-  else if (all(el, FIELDS).length) text = read(el);
+  else if (fields.some(Boolean)) text = read(el, false);
   else text = shown(el) ?? content(el) ?? "";
   text = String(text).replace(/\\s+/g, " ").trim();
-  // Its accessible name may be made of field contents (its own, as inside an
-  // editable, or of what it's labelled by, itself included): then it's left out.
-  // (In open shadow roots too; for closed ones, see fieldInside.)
-  const inside = (list) => [...list].some((f) => (f !== el && is(f, FIELDS)) || (shadowOf(f) && inside(shadowOf(f).querySelectorAll("*"))));
-  const hasField = (n) => !!editableIn(n) || is(n, FIELDS) || inside(all(n, "*")) || (!!shadowOf(n) && inside(shadowOf(n).querySelectorAll("*")));
-  const by = (attr(el, "aria-labelledby") || "").split(/\\s+/).filter(Boolean).map((id) => (root.getElementById ? root.getElementById(id) : doc.getElementById(id)));
-  // (A form has no labels, though a field of it may be called that.)
-  const labels = tagOf(el) === "form" ? [] : [...(el.labels || [])];
-  const nameSafe = !inEditable && (is(el, FIELDS) || !hasField(el)) && ![...by, ...labels].some((n) => n && hasField(n));
+  // An accessible name can take in field contents by many ways (labels, slots,
+  // aria-owns...): it's kept only if every word of it is the page's own, from
+  // the element or what names it.
+  const words = (s) => s.toLowerCase().match(/[\\p{L}\\p{N}\\p{M}_]+|[^\\s\\p{L}\\p{N}\\p{M}_]/gu) || [];
+  const named = () => {
+    if (above) return false;
+    if (tagOf(el) === "input" && /^(button|submit|reset|image)$/i.test(attr(el, "type") || "")) return true;
+    const ids = ["aria-labelledby", "aria-owns"].flatMap((a) => (attr(el, a) || "").split(/\\s+/)).filter(Boolean);
+    const sources = [el, ...ids.map((id) => find(root, "#" + esc(id))[0]), closest(el, "label"), ...(idOf(el) ? find(root, "label[for=" + str(idOf(el)) + "]") : [])];
+    const page = new Map();
+    for (const w of sources.filter(Boolean).flatMap((n) => words(read(n, true)))) page.set(w, (page.get(w) || 0) + 1);
+    // (As often as the page has it: typed once more, it's the person's.)
+    return words(name).every((w) => { const left = page.get(w) || 0; page.set(w, left - 1); return left > 0; });
+  };
+  const view = D("defaultView")(doc);
   return {
-    nameSafe,
+    name: name && named() ? name : "",
     tag: tagOf(el),
     selector: parts.join(" > "),
-    frame: doc.defaultView && doc.defaultView !== doc.defaultView.top ? String(doc.location.href) : undefined,
+    frame: view && view !== view.top ? String(view.location.href) : undefined,
     shadow: root !== doc || undefined,
     text: clip(text, 300),
     html: clip(html.replace(/\\s+/g, " ").trim(), 500),
   };
 }`;
 
+/** The element a hit node stands for: itself, a text node's parent, or what ::before or ::after is on. */
+export const ELEMENT = `function () {
+  const own = (name) => Object.getOwnPropertyDescriptor(Node.prototype, name).get.call(this);
+  let type = 0;
+  try { type = own("nodeType"); } catch {}
+  return type === 1 ? this : type ? own("parentElement") : this.element ?? null;
+}`;
+
 /** Text of a page on its way to a terminal or the clipboard: control characters (an end-of-paste mark, say) become spaces. */
 export const plain = (s: unknown): string => String(s ?? "").replace(/[\x00-\x1f\x7f-\x9f]+/g, " ").replace(/\s+/g, " ").trim();
-
-/** Whether there's a field in the node, whose content its name may repeat (from DOM.describeNode, closed shadow roots included). */
-export function fieldInside(node: any): boolean {
-  const attrs: string[] = node?.attributes ?? [];
-  const editable = attrs.some((a, i) => i % 2 === 0 && a === "contenteditable" && attrs[i + 1] !== "false");
-  if (node?.nodeName === "INPUT" || node?.nodeName === "TEXTAREA" || editable) return true;
-  return (node?.children ?? []).some(fieldInside) || (node?.shadowRoots ?? []).some((r: any) => r.shadowRootType !== "user-agent" && fieldInside(r));
-}
 
 /**
  * Outlines what's under the pointer, and reads the element under a click.
@@ -232,30 +256,28 @@ export class Picker {
     const group = "termium-pick";
     try {
       const { object } = await this.cdp.send("DOM.resolveNode", { backendNodeId: hit, objectGroup: group }, sid);
-      // (A text node stands for its element, and what ::before or ::after draws for the one it's on.)
-      const el = await this.cdp.send(
-        "Runtime.callFunctionOn",
-        { objectId: object.objectId, functionDeclaration: "function () { return this instanceof Element ? this : this instanceof Node ? this.parentElement : this.element ?? null; }", objectGroup: group },
-        sid,
-      );
+      const el = await this.cdp.send("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: ELEMENT, objectGroup: group }, sid);
       const elId = el?.result?.objectId;
       if (!elId) return null;
       const { node } = await this.cdp.send("DOM.describeNode", { objectId: elId }, sid);
-      const r = await this.cdp.send("Runtime.callFunctionOn", { objectId: elId, functionDeclaration: DESCRIBE, returnByValue: true, objectGroup: group }, sid);
-      const info = r?.result?.value;
-      if (!info || !node?.backendNodeId) return null;
+      if (!node?.backendNodeId) return null;
       const ax = await this.cdp
         .send("Accessibility.getPartialAXTree", { backendNodeId: node.backendNodeId, fetchRelatives: false }, sid)
         .catch(() => null);
       const a = ax?.nodes?.find((n: any) => n.backendDOMNodeId === node.backendNodeId) ?? ax?.nodes?.[0];
-      const role = a && !a.ignored ? String(a.role?.value ?? "") : "";
-      let name = a && !a.ignored && info.nameSafe ? plain(a.name?.value) : "";
-      if (name && !["input", "textarea"].includes(info.tag)) {
-        const all = await this.cdp.send("DOM.describeNode", { objectId: elId, depth: -1, pierce: true }, sid).catch(() => null);
-        if (!all || fieldInside(all.node)) name = "";
-      }
-      for (const k of ["tag", "text", "html", "frame"]) if (info[k] !== undefined) info[k] = plain(info[k]);
-      return { node: node.backendNodeId, role: role === "generic" || role === "none" ? "" : role, name, info };
+      // (Chromium's own roles, LabelText and the like, say less than the tag.)
+      const role = a && !a.ignored && !/^([A-Z]|generic$|none$|paragraph$)/.test(String(a.role?.value ?? "")) ? String(a.role?.value ?? "") : "";
+      const name = a && !a.ignored ? plain(a.name?.value) : "";
+      const r = await this.cdp.send(
+        "Runtime.callFunctionOn",
+        { objectId: elId, functionDeclaration: DESCRIBE, arguments: [{ value: name }], returnByValue: true, objectGroup: group },
+        sid,
+      );
+      // (Should a page manage to break that, its id is still good.)
+      const info = r?.exceptionDetails ? { tag: node.localName } : r?.result?.value;
+      if (!info) return null;
+      for (const k of ["name", "tag", "text", "html", "frame"]) if (info[k] !== undefined) info[k] = plain(info[k]);
+      return { node: node.backendNodeId, role, name: info.name ?? "", info };
     } finally {
       this.cdp.send("Runtime.releaseObjectGroup", { objectGroup: group }, sid).catch(() => {});
     }
@@ -291,9 +313,9 @@ export function pickedText(p: Picked, session?: string): string {
     `Picked in termium: ${pickedLine(p)}`,
     `page: ${p.url}`,
     p.frame ? `frame: ${p.frame}` : "",
-    `selector: ${p.selector}${p.shadow ? " (in a shadow root)" : ""}`,
+    p.selector ? `selector: ${p.selector}${p.shadow ? " (in a shadow root)" : ""}` : "",
     p.text ? `text: ${clip(p.text, 200)}` : "",
-    `html: ${clip(p.html, 200)}`,
+    p.html ? `html: ${clip(p.html, 200)}` : "",
     `act on it: ${ctl} click ${p.ref} (or type ${p.ref} TEXT)`,
   ]
     .filter(Boolean)

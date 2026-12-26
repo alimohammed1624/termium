@@ -5946,6 +5946,8 @@ export class App {
   }
   /** The button of the click that picked (or cancelled): its release is swallowed, as its press was. */
   private pickRelease: number | null = null;
+  /** Outlines anew what's under the pointer, a moment after the wheel turned. */
+  private pickScrolled: ReturnType<typeof setTimeout> | null = null;
   /** A pick being read from the page (further clicks wait for it). */
   private pickBusy = false;
   /** Bumped whenever pick mode starts or ends: a pick still being read from an earlier one is dropped. */
@@ -6001,6 +6003,14 @@ export class App {
   private pickMouse(ev: MouseEvent, col: number, row: number, px: number, py: number): void {
     const bar = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
     const g = [...this.geom.values()].find((p) => this.onPage(p, col, row));
+    // Once it has scrolled, something else is under the pointer.
+    if (ev.action === "wheel" && g) {
+      if (this.pickScrolled) clearTimeout(this.pickScrolled);
+      this.pickScrolled = setTimeout(() => this.mode === "pick" && this.pickMouse({ ...ev, action: "move", button: 3 }, col, row, px, py), 250);
+    } else if (this.pickScrolled) {
+      clearTimeout(this.pickScrolled);
+      this.pickScrolled = null;
+    }
     // The wheel and the scrollbar still scroll the page (to bring an element into view).
     if (bar && ev.action !== "move") return this.barMouse(bar, ev, py);
     if (ev.action === "wheel") {
@@ -6025,6 +6035,7 @@ export class App {
   private async pickAt(page: Page, x: number, y: number): Promise<void> {
     // (It can't be read meanwhile, in a pane whose question isn't the one showing.)
     if (page.dialog) return this.showToast("That page is waiting for an answer: pick another, or Esc", 4000);
+    if (page.crashed) return this.showToast("That page crashed: pick another, or Esc", 4000);
     this.pickBusy = true;
     const run = this.pickRun;
     const gen = page.docGen ?? 0;
