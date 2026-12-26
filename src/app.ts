@@ -457,7 +457,7 @@ export class App {
     private cdp: CDP,
     private opts: AppOptions,
   ) {
-    this.favicons = new Favicons(cdp, () => this.queueChrome());
+    this.favicons = new Favicons(cdp, () => [this.cellW * 2, this.cellH], () => this.queueChrome());
   }
 
   // ---------------------------------------------------------- startup
@@ -1214,7 +1214,7 @@ export class App {
     if (loading) page.crashed = false;
     else {
       void this.refreshInfo(page);
-      void this.favicons.refresh(page, this.cellW * 2, this.cellH);
+      void this.favicons.refresh(page);
     }
     this.queueChrome();
   }
@@ -1230,7 +1230,7 @@ export class App {
         const page = this.byTarget.get(info.targetId);
         if (!page || (page.title === info.title && page.url === info.url)) continue;
         // A script that changes the title may have changed the icon too (an unread count).
-        if (page.title !== info.title && !page.loading) void this.favicons.recheck(page, this.cellW * 2, this.cellH);
+        if (page.title !== info.title && !page.loading) void this.favicons.recheck(page);
         page.title = info.title;
         page.url = info.url;
         this.remember(page);
@@ -2535,7 +2535,7 @@ export class App {
   private withIcon(text: string, row: number, col: number, style: string, on: string, icon?: { page: Page; at: number }): string {
     // (Cut short there, it has other things in those cells.)
     if (!icon || text.slice(icon.at, icon.at + 2) !== "  " || width(text) < icon.at + 3) return text;
-    const png = this.placeholders ? null : this.favicons.icon(icon.page, icon.page.url, this.cellW * 2, this.cellH);
+    const png = this.placeholders ? null : this.favicons.icon(icon.page, icon.page.url);
     const cells = png
       ? this.icons.cell(row, col + icon.at, 2, `${png.key} ${style}`, png.png)
       : fg(siteColour(icon.page.url, isLight(on))) + "●" + style + " ";

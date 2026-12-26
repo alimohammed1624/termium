@@ -48,7 +48,8 @@ const FIND = `(() => {
   }
   const hrefs = found.sort((a, b) => b.score - a.score || b.i - a.i).map((f) => f.href);
   const fallback = /^https?:$/.test(location.protocol) ? location.origin + "/favicon.ico" : null;
-  return { href: location.href, hrefs: [...new Set(hrefs)], fallback };
+  // (When it began names the document: the same after pushState, not after a navigation.)
+  return { href: location.href, hrefs: [...new Set(hrefs)], fallback, doc: performance.timeOrigin };
 })()`;
 
 /**
@@ -175,6 +176,8 @@ interface PageIcons {
   busy: boolean;
   /** The page may have changed its icon links during that lookup: look again after it. */
   again?: boolean;
+  /** The document the last lookup was in. */
+  doc?: number;
   /** The candidates the last lookup found (a change means the page swapped its icon). */
   candidates?: string;
   icon: Icon | null;
@@ -197,6 +200,8 @@ export class Favicons {
 
   constructor(
     private cdp: CDP,
+    /** The pixel size of an icon's cells now. */
+    private size: () => [w: number, h: number],
     private changed: () => void,
   ) {}
 
@@ -207,11 +212,12 @@ export class Favicons {
   }
 
   /**
-   * Looks up the page's icon again (its document finished loading). With
-   * `same`, a script changed the links of the document shown: its old icon
-   * stays until the new one is ready, so nothing flickers.
+   * Looks up the page's icon again (it finished loading, or its links
+   * changed). In the document it was in before (a script swapped the icon,
+   * or used pushState), the old icon stays until the new one is ready, so
+   * nothing flickers.
    */
-  async refresh(page: IconPage, w: number, h: number, same = false): Promise<void> {
+  async refresh(page: IconPage): Promise<void> {
     const st = this.state(page);
     const g = ++st.gen;
     st.resizing = undefined;
@@ -222,6 +228,8 @@ export class Favicons {
       const found = await this.find(page);
       if (found && st.gen === g) {
         st.candidates = found.key;
+        const same = st.doc === found.doc;
+        st.doc = found.doc;
         // The page no longer links the icon shown: a dot until its own is ready.
         if (!same && st.icon && !found.hrefs.includes(st.icon.url) && found.fallback !== st.icon.url) {
           st.icon = null;
@@ -242,6 +250,7 @@ export class Favicons {
           const source = this.source(page, url).catch(() => null);
           const drawn = async (): Promise<Icon | null> => {
             const src = await source;
+            const [w, h] = this.size();
             const png = src && st.gen === g ? await this.draw(page, src, url, w, h).catch(() => null) : null;
             return src && png ? { site: siteOf(found.href), url, src, png, w, h, serial: ++this.serial } : null;
           };
@@ -277,26 +286,26 @@ export class Favicons {
         this.changed();
       });
     }
-    void this.watch(page, w, h);
+    void this.watch(page);
     if (st.again) {
       st.again = false;
-      void this.recheck(page, w, h);
+      void this.recheck(page);
     }
   }
 
   /** From here on, notices the page's icon links changing. */
-  private async watch(page: IconPage, w: number, h: number): Promise<void> {
+  private async watch(page: IconPage): Promise<void> {
     const st = this.state(page);
     const mine = (st.watch = {});
     const fired = this.evaluate(page, WATCH).catch(() => false); // (gone, or another document)
     // Anything changed since the last look, too.
     await Bun.sleep(WATCH_MS);
-    if (st.watch === mine) await this.recheck(page, w, h);
-    if ((await fired) && st.watch === mine) void this.watch(page, w, h);
+    if (st.watch === mine) await this.recheck(page);
+    if ((await fired) && st.watch === mine) void this.watch(page);
   }
 
   /** Looks up the page's icon again if it links other ones now (a script changed them). */
-  async recheck(page: IconPage, w: number, h: number): Promise<void> {
+  async recheck(page: IconPage): Promise<void> {
     const st = this.state(page);
     if (st.busy) {
       st.again = true;
@@ -306,15 +315,16 @@ export class Favicons {
     const found = await this.find(page).catch(() => null);
     if (!found) return;
     if (st.busy) st.again = true;
-    else if (found.key !== st.candidates) await this.refresh(page, w, h, true);
+    else if (found.key !== st.candidates) await this.refresh(page);
   }
 
   /**
-   * The icon of the page, now at `pageUrl`, as a w x h PNG (base64) and a
+   * The icon of the page, now at `pageUrl`, as a PNG (base64) and a
    * key naming it; null when it has none (or not yet for this site), or
    * while it's being rendered at this size.
    */
-  icon(page: IconPage, pageUrl: string, w: number, h: number): { key: string; png: string } | null {
+  icon(page: IconPage, pageUrl: string): { key: string; png: string } | null {
+    const [w, h] = this.size();
     const st = this.pages.get(page);
     const icon = st?.icon;
     if (!st || !icon || icon.site !== siteOf(pageUrl)) return null;
@@ -334,12 +344,12 @@ export class Favicons {
     return null;
   }
 
-  private async find(page: IconPage): Promise<{ href: string; hrefs: string[]; fallback: string | null; key: string } | null> {
+  private async find(page: IconPage): Promise<{ href: string; hrefs: string[]; fallback: string | null; doc: number; key: string } | null> {
     const v = await this.evaluate(page, FIND);
     if (!v || typeof v.href !== "string" || !Array.isArray(v.hrefs)) return null;
     const hrefs = v.hrefs.filter((h: unknown): h is string => typeof h === "string");
     const fallback = typeof v.fallback === "string" ? v.fallback : null;
-    return { href: v.href, hrefs, fallback, key: [...hrefs, fallback].join("\n") };
+    return { href: v.href, hrefs, fallback, doc: Number(v.doc), key: [...hrefs, fallback].join("\n") };
   }
 
   /** What an expression gives in the page's isolated world. */
