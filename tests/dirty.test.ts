@@ -47,8 +47,20 @@ describe("changed tiles", () => {
   test("frames that don't match the grid or each other can't be compared", () => {
     expect(changedTiles(raster(200, 140), raster(201, 140), cols, rows, cw, ch)).toBeNull();
     expect(changedTiles(raster(200, 140), raster(200, 140, 4), cols, rows, cw, ch)).toBeNull();
-    // Stretched (another DevTools client holds the page at its own size).
+    // Smaller than the pane.
     expect(changedTiles(raster(180, 140), raster(180, 140), cols, rows, cw, ch)).toBeNull();
+  });
+
+  test("pixels past the grid (a fractional scale factor) don't count", () => {
+    const a = raster(201, 142);
+    const b = raster(201, 142);
+    set(b, 200, 70, 255);
+    set(b, 65, 141, 255);
+    expect(changedTiles(a, b, cols, rows, cw, ch)).toEqual([]);
+    set(b, 199, 139, 255);
+    expect(changedTiles(a, b, cols, rows, cw, ch)).toEqual([
+      { index: 11, x: 180, y: 120, w: 20, h: 20, col: 18, row: 6, cols: 2, rows: 1 },
+    ]);
   });
 
   test("a PNG's size from its header", () => {

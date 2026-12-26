@@ -27,11 +27,11 @@ export interface Tile {
 /**
  * The tiles of a cols x rows cell grid (cellW x cellH px each) whose pixels
  * differ between `a` and `b`, or null if the two can't be compared (another
- * size or format, or not exactly the grid's size in pixels).
+ * size or format, or smaller than the grid; pixels past the grid don't count).
  */
 export function changedTiles(a: Raster, b: Raster, cols: number, rows: number, cellW: number, cellH: number): Tile[] | null {
   if (a.width !== b.width || a.height !== b.height || a.channels !== b.channels) return null;
-  if (a.width !== cols * cellW || a.height !== rows * cellH) return null;
+  if (a.width < cols * cellW || a.height < rows * cellH) return null;
   const t = tileCells(cellW, cellH);
   const nx = Math.ceil(cols / t.cols);
   const ny = Math.ceil(rows / t.rows);

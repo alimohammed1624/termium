@@ -198,6 +198,9 @@ def chromeless(run):
 SIZES = {
     "bars": (bars, dict(cols=120, rows=36, cell_w=10, cell_h=20)),
     "chromeless": (chromeless, dict(cols=100, rows=30, cell_w=10, cell_h=20)),
+    # Fractional scale factors (1.25, 1.75): frames are a pixel or two bigger than the pane.
+    "scale125": (bars, dict(cols=120, rows=36, cell_w=11, cell_h=24)),
+    "scale175": (chromeless, dict(cols=101, rows=31, cell_w=15, cell_h=33)),
     # Cells so tall that a patch is one row: under the address line nothing of it is left.
     "tall": (chromeless, dict(cols=60, rows=14, cell_w=38, cell_h=76)),
 }

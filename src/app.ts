@@ -125,8 +125,9 @@ export interface Page {
   shown?: { raster: Raster; base: number; patches: Map<number, number> };
   /** Its changes last cost about a full frame (a video playing, scrolling): frames painted since. */
   costly?: { frames: number };
-  /** The height in pixels of the picture placed. */
+  /** The height in pixels of the picture placed, and the part of it shown when that's not all of it (see paint). */
   placedHeight: number;
+  placedPart?: { w: number; h: number };
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -2029,8 +2030,9 @@ export class App {
     const devW = g.content.cols * this.cellW;
     const devH = g.content.rows * this.cellH;
     const dsf = this.dsf;
-    const w = Math.max(1, Math.round(devW / dsf));
-    const h = Math.max(1, Math.round(devH / dsf));
+    // (Rounded up: its pictures are never smaller than the pane, and what's over is cut off. See paint.)
+    const w = Math.max(1, Math.ceil(devW / dsf));
+    const h = Math.max(1, Math.ceil(devH / dsf));
     page.css = { w, h, dsf };
     page.casting = { w: devW, h: devH };
     const key = `${w}x${h}@${dsf}/${devW}x${devH}`;
@@ -2498,13 +2500,21 @@ export class App {
     let pieces = [whole];
     for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
     const cut = pieces.length !== 1 || pieces[0] !== whole;
-    // Patches need a frame that fits the cell grid exactly, and a pane nothing lies over. It's decoded now
-    // only to compare with what the pane shows; a frame that goes whole is decoded once the terminal has
-    // taken it (and the browser has its ack), to compare the next with. While changes cost about a full
-    // frame (a video, scrolling), only one frame in eight is kept for that (patches are tried again on the
-    // next): decoding every one slows the frame rate.
+    // At a fractional scale factor a frame can be a pixel or two more than the pane (see showPage): it's
+    // shown pixel for pixel without them, not squeezed.
     const size = pngSize(frame);
-    const fits = !cut && size?.w === r.cols * this.cellW && size?.h === r.rows * this.cellH;
+    const grid = { w: r.cols * this.cellW, h: r.rows * this.cellH };
+    const over = size ? [size.w - grid.w, size.h - grid.h] : [];
+    const covers = size !== null && over.every((n) => n >= 0 && n < this.dsf + 1);
+    const part = covers && over.some((n) => n > 0) ? grid : undefined;
+    const shownSize = part ?? size;
+    const height = part?.h ?? pngHeight(frame);
+    // Patches need such a frame, and a pane nothing lies over. It's decoded now only to compare with what
+    // the pane shows; a frame that goes whole is decoded once the terminal has taken it (and the browser
+    // has its ack), to compare the next with. While changes cost about a full frame (a video, scrolling),
+    // only one frame in eight is kept for that (patches are tried again on the next): decoding every one
+    // slows the frame rate.
+    const fits = !cut && covers;
     const probe = !page.costly || page.costly.frames++ % 8 === 0;
     const raster = fits && this.patchable(page, r) ? decodePng(Buffer.from(frame, "base64")) : null;
     const patches = raster && this.paintChanges(page, r, raster, skip);
@@ -2518,15 +2528,15 @@ export class App {
     // New picture placed first, old one (and the patches over it) deleted after, in one synchronized update.
     const replaces = page.imageIds[0] ?? null;
     this.staleImages.push(...page.imageIds.slice(1));
-    const draw = cut && size
+    const draw = cut && shownSize
       ? drawImagePieces(frame, id, replaces, pieces.map((p) => {
-          const x = Math.round(((p.col - r.col) * size.w) / r.cols);
-          const y = Math.round(((p.row - r.row) * size.h) / r.rows);
-          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * size.w) / r.cols) - x);
-          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * size.h) / r.rows) - y);
+          const x = Math.round(((p.col - r.col) * shownSize.w) / r.cols);
+          const y = Math.round(((p.row - r.row) * shownSize.h) / r.rows);
+          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * shownSize.w) / r.cols) - x);
+          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * shownSize.h) / r.rows) - y);
           return { ...p, x, y, w, h };
         }))
-      : drawImage(frame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(pngHeight(frame) / r.rows) : 0);
+      : drawImage(frame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(height / r.rows) : 0, 0, part);
     page.shown = raster && probe ? { raster, base: id, patches: new Map() } : undefined;
     const keep = fits && probe && !raster;
     out(this.sync(draw + this.takeStale() + this.cursorSeq()), () => {
@@ -2542,7 +2552,8 @@ export class App {
     });
     page.imageIds = [id];
     page.placed = { ...r };
-    page.placedHeight = pngHeight(frame);
+    page.placedHeight = height;
+    page.placedPart = part;
     return true;
   }
 
@@ -2629,7 +2640,7 @@ export class App {
         this.paint(page);
       } else if (!this.placeholders) {
         const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
-        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY);
+        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skipY, 0, page.placedPart);
         if (page.shown?.base === id) s += this.replacePatches(page.shown.patches, r, skip);
       } else if (!skip) {
         // (The line was written over the top row's cells: those again, each tile's as it was cut.)
