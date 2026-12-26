@@ -432,7 +432,7 @@ try:
         if not m:
             return None
         data, pos = bytearray(_b64.b64decode(m.group(1))), m.end()
-        if b"m=1" in m.group(0)[:60]:
+        if b"m=1" in m.group(0).split(b";")[0]:
             for c in _re.finditer(rb"\x1b_Gm=(\d);([^\x1b]*)\x1b\\", raw[pos:]):
                 data += _b64.b64decode(c.group(2))
                 if c.group(1) == b"0":

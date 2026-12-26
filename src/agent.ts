@@ -324,7 +324,7 @@ class Agent {
     return t;
   }
 
-  /** Shows what the agent did in termium's status line, for whoever is watching. */
+  /** Shows what the agent did in a toast, for whoever is watching. */
   private note(what: string): void {
     this.app.showToast(`agent: ${clip(what, 70)}`, 2500);
   }
