@@ -27,8 +27,9 @@ tmp = tempfile.mkdtemp(prefix="tshow-")
 rt = os.path.join(tmp, "run"); os.makedirs(rt)
 work = os.path.join(tmp, "work"); os.makedirs(work)
 TMPD = os.path.join(tmp, "t"); os.makedirs(TMPD)
+DL = os.path.join(tmp, "downloads"); os.makedirs(DL)
 ENV = {"XDG_RUNTIME_DIR": rt, "TMPDIR": TMPD, "TERMIUM_NO_UPDATE_CHECK": "1",
-       "XDG_DATA_HOME": os.path.join(tmp, "data"), "XDG_STATE_HOME": os.path.join(tmp, "state")}
+       "TERMIUM_DOWNLOAD_DIR": DL, "XDG_DATA_HOME": os.path.join(tmp, "data"), "XDG_STATE_HOME": os.path.join(tmp, "state")}
 
 def ctl(*args, stdin=None):
     return subprocess.run(["bun", main, "ctl", "-s", SESSION, *args], cwd=work, env=dict(os.environ, **ENV),
@@ -150,8 +151,11 @@ try:
     r = ctl_json("show", "-", "--name", "piped2", stdin="<p>piped, then left</p>")
     away_file = r.get("url", "")[len("file://"):]
     ctl("open", "file://" + other, "--tab", str(r.get("id")))
-    check("a piped pane navigated elsewhere drops its file", wait_until(lambda: not os.path.exists(away_file), 5), away_file)
+    time.sleep(3)
+    ctl("eval", "history.back(); 1", str(r.get("id")))
+    check("a piped pane navigated elsewhere: Back goes to it still", wait_until(lambda: page_text(r.get("id")) == "piped, then left", 8), page_text(r.get("id")))
     ctl("close", str(r.get("id")))
+    check("...and its file goes with the pane", wait_until(lambda: not os.path.exists(away_file), 5), away_file)
 
     # Showing again right after its pane went elsewhere: a new pane, not over the page it went to.
     r = ctl_json("show", "-", "--name", "piped3", stdin="<p>piped three</p>")
@@ -199,6 +203,38 @@ try:
     check("and follows the file from then on", wait_until(lambda: page_text(opened) == "Lone, rewritten", 10))
     r = ctl_json("show", lone, "--new-tab", "--name", "elsewhere")
     check("--new-tab never adopts: a tab of its own", r.get("id") not in (None, opened) and r.get("reused") is False, r)
+
+    # --- a page that stops on a dialog as it loads: said at once
+    al = os.path.join(work, "alert.html")
+    with open(al, "w") as f: f.write("<title>Al</title><script>alert('hello there')</script>")
+    t0 = time.time(); r = ctl("show", al, "--new-tab"); took = time.time() - t0
+    check("a page showing a dialog: said at once", r.returncode == 0 and "alert dialog: hello there" in r.stdout and took < 10, (round(took, 1), r.stdout, r.stderr))
+    al_tab = next((x["id"] for x in ctl_json("tabs") if x["url"].endswith("alert.html")), None)
+    ctl("dialog", "accept", "--tab", str(al_tab)); ctl("close", str(al_tab))
+
+    # --- piped HTML that hangs: another under its name replaces it
+    r = ctl_json("show", "-", "--name", "hang", stdin="<p>hangs</p><script>setTimeout(() => { for (;;); }, 700)</script>")
+    time.sleep(2)
+    r = ctl_json("show", "-", "--name", "hang", "--timeout", "40", stdin="<p>fixed</p>")
+    check("a hung piped page is replaced by the next show", r.get("reused") is True and page_text(r.get("id")) == "fixed", r)
+    # --- its encoding, however late the first other character comes
+    r = ctl_json("show", "-", "--name", "hang", stdin="<style>/*" + "x" * 400_000 + "*/</style><p>café → ✓</p>")
+    check("piped HTML is UTF-8 without saying so", page_text(r.get("id")) == "café → ✓", page_text(r.get("id")))
+    r = ctl("show", "-", "--name", "hang", stdin="")
+    check("nothing on stdin: exit 1, and the pane keeps what it had", r.returncode == 1 and "nothing on stdin" in r.stderr, (r.returncode, r.stderr))
+    # --- a file the browser would download
+    blob = os.path.join(work, "data.bin")
+    with open(blob, "wb") as f: f.write(bytes(range(256)) * 16)
+    n = len(ctl_json("tabs")); t0 = time.time(); r = ctl("show", blob); took = time.time() - t0
+    check("a file the browser would download: exit 1 at once, no pane left, nothing saved", r.returncode == 1 and "can't show" in r.stderr and took < 10
+          and wait_until(lambda: len(ctl_json("tabs")) == n, 5) and not os.listdir(DL), (r.returncode, r.stderr, round(took, 1), os.listdir(DL)))
+    # --- one report after another, each its own name: no slivers, the rest in tabs behind
+    ctl("select", str(person))
+    many = [ctl_json("show", "-", "--name", f"many{i}", stdin=f"<title>m{i}</title><p>{i}") for i in range(7)]
+    shown = [x for x in ctl_json("tabs") if x["visible"]]
+    heights = [ctl_json("eval", "innerHeight", str(x["id"])).get("value") for x in shown]
+    check("many shown panes: none is a sliver, the rest open in tabs behind", min(heights) >= 100 and any(m.get("noRoom") for m in many) and all(m.get("title") for m in many),
+          (heights, [m.get("noRoom") for m in many]))
 
     # --- errors
     locked = os.path.join(work, "locked.html")

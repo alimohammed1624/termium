@@ -5,6 +5,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, renameSync, r
 import { homedir } from "node:os";
 import { randomInt } from "node:crypto";
 import { basename, dirname, extname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CDP } from "./cdp";
 import type { InputEvent, KeyEvent, MouseEvent, Mods } from "./input";
 import {
@@ -631,11 +632,18 @@ export class App {
       this.queueChrome();
     });
     cdp.on("Browser.downloadWillBegin", (p) => {
+      // A file `ctl show` opened that the browser won't show: not copied into the person's downloads.
+      if (this.agentShows && filePath(p.url) === this.agentShows.path) {
+        this.agentShows.declined();
+        cdp.send("Browser.cancelDownload", { guid: p.guid }).catch(() => {});
+        return;
+      }
       this.downloads.set(p.guid, p.suggestedFilename || "download");
       this.showToast(`Downloading ${p.suggestedFilename}…`);
     });
     cdp.on("Browser.downloadProgress", (p) => {
-      if (p.state === "completed") this.finishDownload(p.guid);
+      if (p.state !== "inProgress" && !this.downloads.has(p.guid)) rmSync(join(this.opts.downloadStaging, p.guid), { force: true });
+      else if (p.state === "completed") this.finishDownload(p.guid);
       else if (p.state === "canceled") {
         this.downloads.delete(p.guid);
         rmSync(join(this.opts.downloadStaging, p.guid), { force: true });
@@ -1404,6 +1412,9 @@ export class App {
       .catch((e) => this.showToast(String(e)));
     this.queueChrome();
   }
+
+  /** The file `ctl show` is opening, and what to do should the browser download it instead. */
+  agentShows: { path: string; declined: () => void } | null = null;
 
   /** Moves a finished download into the download dir under a name that is free. */
   private finishDownload(guid: string): void {
@@ -5971,6 +5982,11 @@ export class App {
     return this.placePage({ kind: "split", tab, next, dir, editUrl: false, url, keepFocus: true });
   }
 
+  /** How many rows a page's pane has on screen (its header too); undefined if it isn't there. */
+  agentPaneRows(page: Page): number | undefined {
+    return this.geom.get(page)?.rect.rows;
+  }
+
   /** Reloads a page as F5 does, resolving to the page that loads it (see agentNavigate). */
   agentReload(page: Page): Promise<Page | null> {
     if (this.wedged(page)) return this.recover(page, page.url);
@@ -6201,6 +6217,15 @@ export function historyRows(entries: HistoryEntry[], current: number, dir: -1 | 
     rows.push({ id: e.id, url: e.url, title, host: blank(e.url) ? "" : hostOf(e.url) });
   }
   return rows;
+}
+
+/** The path of a file:// address, else "". */
+function filePath(url: string): string {
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return "";
+  }
 }
 
 /** One page whatever part of it is shown: its address without the #fragment (kept if it looks like a route: "#/inbox", "#inbox/1", "#!inbox"). */

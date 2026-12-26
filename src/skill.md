@@ -93,10 +93,13 @@ generate-report | termium ctl show - --name report   # HTML from stdin
 - A shown file is reloaded whenever it changes: rewrite it and the pane
   updates (not while the person is typing in it or it shows a dialog; a
   reload loses whatever they typed into the page). It stops following the
-  file if the pane goes elsewhere: `show` it again. Relative links, images and stylesheets load next to the file;
+  file if the pane goes elsewhere: `show` it again. A file the browser
+  would download (a zip, say) isn't shown: exit 1. Relative links, images and stylesheets load next to the file;
   piped HTML has no directory of its own, so inline them.
-- A second shown pane goes below the first, so the person's pane keeps
-  its width. `--down` puts the first one below instead of beside;
+- Later panes go below the first, so the person's pane keeps its width;
+  once they'd get too short, in a tab behind (the reply says so). Reuse a
+  name rather than piling them up. A zoomed pane is unzoomed to show the
+  new one beside it. `--down` puts the first one below instead of beside;
   `--new-tab` opens it in a tab behind the person's (`select TAB` shows it).
 - The reply is the pane's tab (`--json`: plus `name` and `reused`); act on
   it with `--tab N` like any other. Close it with `close TAB`.

@@ -446,7 +446,7 @@ class Agent {
     if (!fromStdin) {
       if (!isAbsolute(path)) throw new CtlError("show needs a file (an absolute path) or HTML", EXIT.usage);
       if (!fileStamp(path).startsWith("f")) throw new CtlError(`no such file: ${path}`);
-    }
+    } else if (!req.html!.trim()) throw new CtlError("nothing on stdin: not shown"); // (what should have written it failed, say)
     const name = req.name || (fromStdin ? "stdin" : path);
     const shown = shownPanes(this.app);
     let entry = shown.get(name);
@@ -468,30 +468,36 @@ class Agent {
     let url = pathToFileURL(path).href;
     const label = fromStdin ? "piped HTML" : basename(path);
     let page: Page;
-    // Piped HTML whose pane has gone elsewhere since (asked of the page itself: what termium
-    // knows of its address can be ahead of it) is done with: the name gets a new pane.
+    // Piped HTML whose pane has gone elsewhere since: the name gets a new pane. (Asked of the
+    // browser: what termium knows of the address can be ahead of it, and the page may be hung.)
     if (entry?.temp) {
-      const href = await this.evalValue(this.page(entry.page.num), "location.href").catch(() => null);
+      const h = await this.cdp.send("Page.getNavigationHistory", {}, this.page(entry.page.num).sessionId).catch(() => null);
+      const href = h?.entries?.[h.currentIndex]?.url;
       if (typeof href === "string" && withoutHash(href) !== entry.url) {
-        stopShowing(shown, name);
+        shown.delete(name); // (its file stays while its pane is open: Back goes to it)
         entry = undefined;
         path = join(showDir(this.ctx.tmpDir), `${randomBytes(8).toString("hex")}.html`);
         url = pathToFileURL(path).href;
       }
     }
     const reused = !!entry;
+    const before = entry && { ...entry };
+    let noRoom = false;
+    // (With a byte order mark, so no other encoding is guessed for it.)
+    const write = () => writeFileSync(path, `\uFEFF${req.html}`, { mode: 0o600 });
+    // A browser downloads what it can't show: called off, and said.
+    const declined = new Promise<"declined">((done) => (this.app.agentShows = { path, declined: () => done("declined") }));
     if (entry) {
       page = this.page(entry.page.num);
       await this.personFree(page, timeoutMs, "not shown");
       page = this.app.currentPage(page);
       if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
       this.step("not shown");
-      if (fromStdin) writeFileSync(path, req.html!, { mode: 0o600 });
+      if (fromStdin) write();
       // The same file is reloaded (keeping its scroll position); another one replaces it.
       const going = await (withoutHash(page.url) === url ? this.app.agentReload(page) : this.app.agentNavigate(page, url));
       if (!going) throw new CtlError(`tab ${page.num} crashed, and couldn't be replaced`);
       page = entry.page = going;
-      if (entry.temp && entry.temp !== path) rmSync(entry.temp, { force: true });
       entry.temp = fromStdin ? path : undefined;
       entry.url = url;
       entry.path = path;
@@ -499,13 +505,17 @@ class Agent {
       this.note(`updated ${label} in tab ${page.num}`);
     } else {
       this.step("nothing shown");
-      if (fromStdin) writeFileSync(path, req.html!, { mode: 0o600 });
-      // Beside the person's pane; a second one goes below the first (their pane keeps its width).
+      if (fromStdin) write();
+      // Beside the person's pane; later ones go below the tallest shown so far (their pane keeps
+      // its width), or in a tab behind once that leaves too little of either.
       const tabs = this.app.agentTabs();
       const mine = tabs.find((t) => t.active);
       const sameTab = (p: Page) => tabs.some((t) => t.id === p.num && !t.active && t.space === mine?.space && t.tab === mine?.tab);
-      const near = [...shown.values()].map((e) => e.page).find(sameTab);
-      const created = req.newTab
+      const others = [...new Set([...shown.values()].map((e) => e.page))].filter(sameTab);
+      const rows = (p: Page) => this.app.agentPaneRows(p) ?? 40 / others.length; // (no terminal: as in one of 40 rows)
+      const near = others.sort((a, b) => rows(b) - rows(a))[0];
+      noRoom = !req.newTab && !!near && rows(near) < 2 * MIN_SHOWN_ROWS;
+      const created = req.newTab || noRoom
         ? await this.app.agentNewTab(url, true)
         : await this.app.agentSplit(url, req.down || near ? "v" : "h", near);
       if (!created) throw new CtlError(req.newTab ? "couldn't open a tab" : "couldn't open a pane");
@@ -516,16 +526,36 @@ class Agent {
     }
     clearInterval(entry.timer);
     entry.timer = undefined;
+    let kept = true;
     try {
-      page = entry.page = await this.waitLoad(page, this.deadline, true);
+      const loaded = this.waitLoad(page, this.deadline, true);
+      loaded.catch(() => {}); // (left behind if it's declined)
+      const how = await Promise.race([loaded, declined]);
+      if (how === "declined") {
+        // A pane opened for it goes; one that had something keeps it.
+        if (before) {
+          kept = false;
+          Object.assign(entry, { url: before.url, path: before.path, stamp: before.stamp, temp: before.temp });
+        } else {
+          shown.delete(name);
+          await this.app.agentClose(page, true).catch(() => {});
+        }
+        throw new CtlError(`the browser can't show ${label} (it would download it)`);
+      }
+      page = entry.page = how;
     } finally {
+      this.app.agentShows = null;
+      if (kept && before?.temp && before.temp !== entry.temp) rmSync(before.temp, { force: true });
       // (Once it's on the file: till then the pane's address is still the one it had.)
       if (shown.get(name) === entry) watchShown(this.app, shown, name, entry, this.ctx.log);
     }
+    // The page stopped on a dialog (its own, or "Leave this page?" before the update): said at once, as `open` does.
+    const reply = { ...this.describe(page), name, reused, ...(noRoom ? { noRoom } : {}) };
+    if (page.dialog) return { ...reply, dialog: { type: page.dialog.type, message: page.dialog.message } };
     if (/^chrome-error:/.test(await this.evalValue(page, "location.href").catch(() => ""))) {
       throw new CtlError(`tab ${page.num}: couldn't load ${label} (${this.describe(page).title || "error page"})`);
     }
-    return { ...this.describe(page), name, reused };
+    return reply;
   }
 
   private async dialog(req: CtlRequest): Promise<unknown> {
@@ -1352,8 +1382,6 @@ interface Shown {
   /** Piped HTML's own file, removed with the pane. */
   temp?: string;
   timer?: ReturnType<typeof setInterval>;
-  /** When its pane was first seen showing something else (piped HTML: dropped after a moment). */
-  leftAt?: number;
 }
 
 /** Panes `show` opened, by name, for each session. */
@@ -1391,6 +1419,9 @@ function stopShowing(shown: Map<string, Shown>, name: string): void {
   shown.delete(name);
 }
 
+/** A shown pane isn't split into ones shorter than this. */
+const MIN_SHOWN_ROWS = 8;
+
 /** How often a shown file is checked for changes. */
 const WATCH_MS = 400;
 
@@ -1398,37 +1429,34 @@ const WATCH_MS = 400;
  * Reloads a shown file's pane when the file changes (an agent rewriting
  * its plan). Polled: editors and agents often replace a file rather than
  * write to it, which a file watcher loses track of. Ends with the pane
- * (removing piped HTML's file), or once the pane has gone elsewhere (the
- * person or an agent navigated it). Waits while the person is busy on it.
+ * (removing piped HTML's file, kept till then: Back can go to it), or once
+ * the pane has gone elsewhere (the person or an agent navigated it). Waits
+ * while the person is busy on it.
  */
 function watchShown(app: App, shown: Map<string, Shown>, name: string, e: Shown, log: (msg: string) => void): void {
   clearInterval(e.timer);
   e.timer = undefined;
   e.timer = setInterval(() => {
-    if (shown.get(name) !== e) return clearInterval(e.timer);
     e.page = app.currentPage(e.page);
-    if (!app.isOpen(e.page)) return stopShowing(shown, name);
+    if (!app.isOpen(e.page)) {
+      clearInterval(e.timer);
+      if (e.temp) rmSync(e.temp, { force: true });
+      if (shown.get(name) === e) shown.delete(name);
+      return;
+    }
+    if (e.temp) return; // (piped HTML only changes by another show)
+    if (shown.get(name) !== e) return clearInterval(e.timer);
     // A dialog on it (a "Leave this page?" too: the navigation may yet be called off) or a
     // load under way: nothing to decide yet (a reload would answer the dialog for the person).
     if (e.page.dialog || e.page.loading || e.page.navStarted) return;
     if (withoutHash(e.page.url) !== e.url) {
-      // Gone elsewhere (the person followed a link, say): not reloaded any more, until shown
-      // again. Piped HTML has nothing to go back to: its file goes, and the name with it, once
-      // it has stayed away a moment (termium's idea of the address is corrected within a second
-      // when a navigation it started is called off).
+      // Gone elsewhere (the person followed a link, say): not reloaded any more, until shown again.
       if (e.page.url && !app.isPlaceholder(e.page.url)) {
-        if (e.temp) {
-          e.leftAt ||= Date.now();
-          if (Date.now() - e.leftAt >= 1500) stopShowing(shown, name);
-          return;
-        }
         clearInterval(e.timer);
         e.timer = undefined;
       }
       return;
     }
-    e.leftAt = 0;
-    if (e.temp) return; // (piped HTML only changes by another show)
     // The person is typing in it (or editing its address): not now, it would wipe what they typed.
     if (app.humanBusy() && app.activePage() === e.page) return;
     const now = fileStamp(e.path);

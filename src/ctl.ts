@@ -466,7 +466,9 @@ function human(req: CtlRequest, r: any): string {
     case "wait":
       return `${r.waited}${r.value !== undefined ? ` ${JSON.stringify(r.value)}` : ""}${r.gone ? " gone" : ""} after ${(r.ms / 1000).toFixed(1)}s`;
     case "show":
-      return `${r.reused ? "updated" : "showing"} tab ${r.id}${r.pane > 1 ? ` (pane ${r.pane})` : ""}: ${r.title || "(untitled)"}  ${r.url}`;
+      return `${r.reused ? "updated" : "showing"} tab ${r.id}${r.pane > 1 ? ` (pane ${r.pane})` : ""}: ${r.title || "(untitled)"}  ${r.url}` +
+        (r.noRoom ? "\n(in a tab behind: no room for another pane)" : "") +
+        (r.dialog ? `\nthe page shows a ${r.dialog.type} dialog${r.dialog.type === "beforeunload" ? " (not updated unless that's accepted)" : ""}: ${r.dialog.message}` : "");
     case "dialog":
       return `${r.accepted ? "accepted" : "dismissed"} the ${r.type} dialog: ${r.message}`;
     case "chromeless":
