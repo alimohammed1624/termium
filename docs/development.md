@@ -29,6 +29,7 @@ python3 tests/split.py                   # split arrows, divider drags, equalize
 python3 tests/history.py                 # the ← / → history menu
 python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks, drags, dialogs
 python3 tests/find.py                    # find in page and its marks on the scrollbar
+python3 tests/footer.py                  # the hint footer: every context, clicks, the three modes
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 ```

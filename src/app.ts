@@ -52,6 +52,7 @@ import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } fro
 import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
 import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
+import { FOOTER_MODES, SEPARATOR, chipText, footerActions, footerToast, keyOf, layoutFooter, loadFooterMode, saveFooterMode, type FooterContext, type FooterMode } from "./footer";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
 import type { SavedLayout, SavedNode } from "./session";
@@ -260,6 +261,8 @@ export interface AppOptions {
   /** The version this session runs. */
   version: string;
   update?: UpdateHooks;
+  /** Where the hint footer's on/auto/off choice is kept (not kept without one). */
+  footerFile?: string;
 }
 
 // ---------------------------------------------------------------- style
@@ -393,6 +396,7 @@ const helpTable = (leader: string): [string, string][] => [
   [leader, `send ${leader} to the page`],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
+  ["i", `hint footer: on / with ${leader} / off`],
   ["q", "quit"],
   ["?", "this help"],
 ];
@@ -477,6 +481,9 @@ export class App {
   private tabRange = { first: 0, last: -1 };
   /** A tab or space being dragged to a new place (pressed on it, button still down). */
   private reorder: { kind: "tab"; tab: Tab } | { kind: "space"; space: Space } | null = null;
+  /** The hint footer (see footer.ts), and where its actions are on screen. */
+  private footerMode: FooterMode = "on";
+  private hints: { row: number; start: number; end: number; combo: string; ctx: FooterContext }[] = [];
 
   private nextImage = 100;
   private nextTabId = 1;
@@ -515,6 +522,8 @@ export class App {
    * 50/50. `undo`: the sizes before that click, on `=`, made the row equal (only the divider is reset).
    */
   private sepPress: SepPress = NO_SEP_PRESS;
+  /** Mouse buttons that went down on termium's bars and haven't come up yet. */
+  private chromeHeld = new Set<number>();
   /** The divider under the pointer: it shows a grip and an equalize button. */
   private sepHover: Split<Page> | null = null;
   /** The pane whose header shows the four split arrows (the pointer went to its ⊞), and the arrow pointed at. */
@@ -542,7 +551,9 @@ export class App {
   constructor(
     private cdp: CDP,
     private opts: AppOptions,
-  ) {}
+  ) {
+    this.footerMode = opts.footerFile ? loadFooterMode(opts.footerFile) : "on";
+  }
 
   // ---------------------------------------------------------- startup
 
@@ -1859,10 +1870,90 @@ export class App {
     return ((this.sidebar && !this.chromeless) || this.mode === "spaces") && this.cols >= SIDEBAR_W + 30 ? SIDEBAR_W + 1 : 1;
   }
 
-  private paneArea(): Rect {
+  private paneArea(footer = this.footerRows()): Rect {
     const col = this.mainCol();
     const top = this.chromeless ? 0 : TOP_ROWS;
-    return { col, row: top + 1, cols: Math.max(1, this.cols - col + 1), rows: Math.max(1, this.rows - top) };
+    return { col, row: top + 1, cols: Math.max(1, this.cols - col + 1), rows: Math.max(1, this.rows - top - footer) };
+  }
+
+  /** The hint footer's own row under the panes (with the footer on; never at the cost of a pane, nor chromeless). */
+  private footerRows(): number {
+    if (this.footerMode !== "on" || this.chromeless || this.rows < TOP_ROWS + 4) return 0;
+    const tab = this.tab;
+    if (!tab || tab.zoomed || leaves(tab.root).length < 2) return 1;
+    const shown = (footer: number) =>
+      computeLayout(tab.root, this.paneArea(footer), true, true).panes.filter((p) => p.content.cols > 0 && p.content.rows > 0).length;
+    return shown(1) < shown(0) ? 0 : 1;
+  }
+
+  /**
+   * The footer has no row of its own (shown only with the leader, chromeless,
+   * a short terminal): its hints take the address line while termium waits for a key.
+   */
+  private hintsInUrlBar(): boolean {
+    return this.footerMode !== "off" && (this.mode === "prefix" || this.mode === "resize" || this.mode === "spaces") && !this.footerRows();
+  }
+
+  /** What the person is doing, for the hint footer (null: no hints, as in the update box, whose choices are buttons). */
+  private footerContext(): FooterContext | null {
+    if (this.menu) return "menu";
+    if (this.mode === "update") return null;
+    if (this.mode !== "normal") return this.mode;
+    const p = this.prompt;
+    if (!p) return "normal";
+    if (p.kind !== "dialog") return p.kind;
+    const type = p.page.dialog?.type;
+    return type === "beforeunload" ? "leave" : type === "alert" ? "alert" : "dialog";
+  }
+
+  /** The hint footer's actions in row `row` from `col`, `w` wide (and where a click finds them). */
+  private drawFooter(row: number, col: number, w: number, on = C.panel): string {
+    const ctx = this.footerContext();
+    let s = at(row, col) + bg(on) + " ".repeat(Math.max(0, w)) + at(row, col);
+    if (!ctx) return s + RESET;
+    const tab = this.tab;
+    const split = (dir: Dir) => !!(tab && this.focused && enclosingSplit(tab.root, this.focused, dir));
+    const state = {
+      panes: !!tab && leaves(tab.root).length > 1,
+      tabs: (this.space?.tabs.length ?? 0) > 1,
+      spaces: this.spaces.length > 1,
+      sideBySide: split("h"),
+      stacked: split("v"),
+      bars: !this.chromeless,
+      chromeless: this.chromeless,
+      update: !!this.updateBox && this.updatesShown,
+    };
+    layoutFooter(footerActions(this.leader)[ctx], w, state).forEach(({ action, start, end }, i) => {
+      if (i) s += fg(C.line) + SEPARATOR;
+      s += fg(C.muted) + ` ${action.label} ` + fg(C.accent) + BOLD + action.key + "\x1b[22m ";
+      this.hints.push({ row, start: col + start, end: col + end, combo: action.combo, ctx });
+    });
+    return s + RESET;
+  }
+
+  /** The leader then i: the hint footer goes on → only with the leader → off → on, remembered for later sessions. */
+  private cycleFooter(): void {
+    this.footerMode = FOOTER_MODES[(FOOTER_MODES.indexOf(this.footerMode) + 1) % FOOTER_MODES.length]!;
+    const saved = !this.opts.footerFile || saveFooterMode(this.opts.footerFile, this.footerMode);
+    const hidden = this.footerMode !== "on" || this.footerRows() ? "" : this.chromeless ? "bars" : "room";
+    this.showToast(footerToast(this.footerMode, this.leader, hidden) + (saved ? "" : " (this session only: couldn't save it)"), 4000);
+    this.relayoutAndRedraw();
+  }
+
+  /** A press on a hint presses its keys, so it does just what they do. */
+  private hintClick(col: number, row: number): boolean {
+    const hit = this.hints.find((h) => h.row === row && col >= h.start && col < h.end);
+    // (Drawn for another moment, e.g. a dialog the page has since closed: its keys would mean something else now.)
+    if (!hit || hit.ctx !== this.footerContext()) return false;
+    for (const combo of hit.combo.split(" ")) {
+      const key = combo === this.leader ? leaderKey(combo) : keyOf(combo);
+      this.onKey(key);
+      this.onKey({ ...key, event: "release" });
+    }
+    // A double-click's second press isn't for the hint now there (nor for the pane or box still on its way).
+    if (this.footerContext() !== hit.ctx) this.rowClick = { time: Date.now(), col, row };
+    if (this.holds.size) this.arrowPress = { col, row, time: Date.now() };
+    return true;
   }
 
   /** The address line's row (chromeless: over the top row, while it shows). */
@@ -1925,7 +2016,7 @@ export class App {
   private stripWanted(): boolean {
     const p = this.prompt;
     // (Spaces mode shows the sidebar, unless the terminal is too narrow for it.)
-    const spaces = this.mode === "spaces" && this.mainCol() === 1;
+    const spaces = this.mode === "spaces" && (this.mainCol() === 1 || this.hintsInUrlBar());
     // (A crashed page's picture looks alive: the line, with its ✖, stays.)
     return this.toastShows() || (!!p && p.kind !== "url") || this.mode === "prefix" || this.mode === "resize" || spaces || !!this.focused?.crashed;
   }
@@ -2666,6 +2757,7 @@ export class App {
     this.syncFind();
     let s = "\x1b[?25l";
     this.clicks.clear();
+    this.hints = [];
     this.padHits = [];
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
@@ -2696,6 +2788,8 @@ export class App {
       return this.stripIsToast() ? this.toastLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     };
     if (strip) s += stripLine();
+    // (Drawn over anything that runs into its row, a long dialog message in a short pane: what shows there is what a click there does.)
+    const footer = () => (this.footerRows() ? this.drawFooter(this.rows, mainCol, mainW) : "");
     const palette = this.palette();
     if (!palette) this.paletteHits = null;
     if (this.paletteShown && !palette) {
@@ -2703,11 +2797,11 @@ export class App {
       if (!this.redrawing) return this.fullRedraw();
     }
     if (this.mode === "help") {
-      out(this.sync(s + RESET + this.helpOverlay() + this.cursorSeq()));
+      out(this.sync(s + RESET + this.helpOverlay() + footer() + this.cursorSeq()));
       return;
     }
     if (this.mode === "update") {
-      out(this.sync(s + RESET + this.updateOverlay() + this.cursorSeq()));
+      out(this.sync(s + RESET + this.updateOverlay() + footer() + this.cursorSeq()));
       return;
     }
     if (palette) {
@@ -2716,11 +2810,12 @@ export class App {
       const box = this.paletteOverlay(palette);
       // (Over the box's surroundings, not the box, should it reach the top.)
       const over = this.paletteHits && this.paletteHits.box.row > 1 && strip ? line : "";
-      out(this.sync(s + RESET + box + over + this.cursorSeq()));
+      out(this.sync(s + RESET + box + over + footer() + this.cursorSeq()));
       return;
     }
     s += this.drawPaneChrome();
     s += this.dialogPanel();
+    s += footer();
     if (strip) s += stripLine();
     s += this.drawOverlays();
     out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
@@ -2903,6 +2998,19 @@ export class App {
     const right = (toast || notice.text) + zoom;
     const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 18 - modeW)));
 
+    // Every action, with its keys: at the line's end.
+    const menuW = 3;
+    const menuButton = () => {
+      this.clicks.add(row, col + w - menuW, menuW, (b) => b === 0 && this.openMainMenu(col + w - 1));
+      return RESET + at(row, col + w - menuW) + barBg + fg(C.text) + BOLD + " ≡ " + RESET;
+    };
+    if (this.hintsInUrlBar()) {
+      this.promptCursor = null;
+      this.navHits = null;
+      this.noticeHit = null;
+      const hintW = Math.max(0, w - modeW - menuW);
+      return this.drawFooter(row, col, hintW, C.background) + at(row, col + hintW) + bg(C.accent) + fg(C.onAccent) + BOLD + mode + menuButton();
+    }
     const prompt = this.prompt;
     // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
     const [yes, no] = [() => this.answerPrompt(true), () => this.answerPrompt(false)];
@@ -2986,7 +3094,6 @@ export class App {
     const btnStyle = barBg + fg(C.muted);
     s += btnStyle + back + fwd + reload + " ";
     const urlStart = col + width(back + fwd + reload) + 1;
-    const menuW = 3; // the ≡ button at the end
     const fieldW = Math.max(4, w - (urlStart - col) - rightW - modeW - 1 - menuW);
     this.navHits = {
       back: [col, col + 3],
@@ -3035,10 +3142,7 @@ export class App {
     if (modeW) s += bg(C.accent) + fg(C.onAccent) + BOLD + mode;
     const used = (urlStart - col) + fieldW + 1 + rightW + modeW;
     if (used < w - menuW) s += RESET + barBg + " ".repeat(w - menuW - used);
-    // Every action, with its keys.
-    s += RESET + at(row, col + w - menuW) + barBg + fg(C.text) + BOLD + " ≡ ";
-    this.clicks.add(row, col + w - menuW, menuW, (b) => b === 0 && this.openMainMenu(col + w - 1));
-    return s + RESET;
+    return s + menuButton();
   }
 
   private promptCursor: { row: number; col: number } | null = null;
@@ -3539,6 +3643,7 @@ export class App {
       { label: "Rename space", keys: `${L} W`, keywords: "workspace", run: b("shift+w") },
       { label: "Close space", keys: `${L} D`, keywords: "workspace", run: b("shift+d") },
       { label: "Toggle sidebar", keys: `${L} b`, keywords: "spaces hide show", run: b("b") },
+      { label: "Hint footer", keys: `${L} i`, keywords: "toggle hints status bar show hide", run: b("i") },
       { label: "Toggle chromeless", keys: `${L} F`, keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
       { label: `Send ${L} to the page`, keys: `${L} ${L}`, run: b(this.leader, leaderKey(this.leader)) },
       { label: "Detach", keys: `${L} d`, keywords: "attach background", run: b("d") },
@@ -4263,6 +4368,7 @@ export class App {
       case "q": void this.requestQuit(); return;
       case "d": this.opts.detach(); return;
       case "shift+u": this.openUpdate(); return;
+      case "i": this.cycleFooter(); return;
       case "?":
         this.mode = "help";
         this.fullRedraw();
@@ -4962,9 +5068,19 @@ export class App {
       }
     }
 
+    // The hint footer's actions, whatever else has the mouse (a menu, the popup address bar).
+    // (A button pressed again means its earlier release was lost: a tab or space isn't being dragged any more.)
+    if (ev.action === "press" && ev.button === 0 && !this.drag && !this.menu?.contains(col, row) && this.hintClick(col, row)) {
+      this.reorder = null;
+      this.sepPress = NO_SEP_PRESS;
+      this.chromeHeld.add(ev.button);
+      return;
+    }
+
     if (this.mode === "help") {
       if (ev.action === "press") {
         this.mode = "normal";
+        this.chromeHeld.add(ev.button); // (its release isn't the page's)
         this.fullRedraw();
       }
       return;
@@ -4972,6 +5088,7 @@ export class App {
     if (this.mode === "update") {
       // A click on a choice answers it; anywhere else puts the box away (unanswered; the notice stays).
       const inBox = inRect(this.paneArea(), col, row); // (the chrome around it isn't clickable meanwhile)
+      if (ev.action === "press") this.chromeHeld.add(ev.button);
       if (ev.action === "press" && !(inBox && this.clicks.click(col, row, ev.button))) this.closeUpdate(this.updateBox?.state === "failed");
       return;
     }
@@ -5027,6 +5144,13 @@ export class App {
       this.leaveHover();
     }
 
+    // A press termium's own bars took: its moves and release are theirs too
+    // (even if the click put a page under the pointer, as hiding the footer does).
+    if ((ev.action === "release" || ev.action === "move") && this.chromeHeld.has(ev.button)) {
+      if (ev.action === "release") this.chromeHeld.delete(ev.button);
+      return;
+    }
+
     // Pointer captured by a page while a button is held.
     const captured = this.mouseCapture;
     if (captured && (ev.action === "move" || ev.action === "release")) {
@@ -5054,6 +5178,7 @@ export class App {
       return this.scrollTabs(ev.wheel === "up" || ev.wheel === "left" ? -1 : 1);
     }
     if (ev.action === "press") {
+      this.chromeHeld.delete(ev.button); // (its earlier release was lost, e.g. in help)
       // Any other press in between: the next divider press isn't a double-click.
       const { split, undo, ...first } = this.sepPress;
       this.sepPress = NO_SEP_PRESS;
@@ -5067,7 +5192,10 @@ export class App {
           return;
         }
       }
-      if (this.chromeClick(ev, col, row)) return;
+      if (this.chromeClick(ev, col, row)) {
+        if (!this.drag && !this.reorder) this.chromeHeld.add(ev.button);
+        return;
+      }
     }
 
     const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
@@ -5116,6 +5244,8 @@ export class App {
       return true;
     }
     const mainCol = this.mainCol();
+    // The footer between its actions. (Mouse Back and Forward still navigate from there.)
+    if (row === this.rows && col >= mainCol && ev.button < 7 && this.footerRows()) return true;
     if (col < mainCol) {
       const hit = this.spaceHits.find((h) => h.row === row);
       if (hit && ev.button === 2) this.spaceMenu(hit.index, col, row);
@@ -5508,7 +5638,7 @@ export class App {
     entries.push("-");
     group(false, "Zoom in", "Zoom out", "Reset zoom");
     entries.push("-");
-    group(false, "Switch space", "New space", "Rename space", "Close space", "Toggle sidebar", "Toggle chromeless");
+    group(false, "Switch space", "New space", "Rename space", "Close space", "Toggle sidebar", "Hint footer", "Toggle chromeless");
     entries.push("-");
     group(!page, `Send ${this.leaderLabel()} to the page`);
     group(false, ...left.keys()); // (the rest, any added later included)

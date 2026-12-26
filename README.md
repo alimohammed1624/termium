@@ -418,6 +418,7 @@ Browser keys work directly; layout keys follow the leader, `Ctrl+B`
 | the leader again | send it to the page |
 | `d` | detach (the session keeps running; `termium attach` resumes) |
 | `U` | update termium, or restart the session into an installed update |
+| `i` | hint footer: on, only while the leader waits for a key, or off |
 | `q` / `?` | quit / show keys |
 
 Ctrl+L opens a box over the page with the address selected: type an
@@ -459,6 +460,17 @@ or click above or below the thumb to scroll by a page. It replaces the
 browser's own scrollbar of the page (scroll boxes inside the page keep
 theirs), the sideways one included: Shift+wheel and the arrow keys still
 scroll a wide page. `TERMIUM_NATIVE_SCROLLBAR=1` keeps the browser's as well.
+
+The hint footer, the bottom row, lists what you can do right now with its
+key: browsing, after the leader, in resize mode, in the space picker, in
+help, in the address box and find, in a menu, and when a page asks
+something (OK / Cancel). Click an action to do it. `Ctrl+B i` (or "Hint
+footer" in the palette and the `≡` menu) goes through three choices: on;
+only while the leader, resize mode or the space picker waits for a key, in
+the address line, which gives the bottom row to the page; and off. Without
+a row of its own (chromeless, or a terminal too short for it) an "on"
+footer does as the second one. The choice is kept for later sessions;
+`TERMIUM_FOOTER=on|auto|off` overrides it.
 
 ### Updates
 

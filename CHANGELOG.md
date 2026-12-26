@@ -16,6 +16,12 @@ All notable changes to termium are documented here. The format follows
   on|off|toggle`. The session keeps it across restarts.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
+- A hint footer: one clickable row under the panes listing the actions
+  that fit what you're doing (browsing, `Ctrl+B`, resize mode, the space
+  picker, help, the address box, find, a menu, a page's dialog), each with
+  its key. `Ctrl+B i` switches it between on, only while `Ctrl+B` waits
+  for a key (the row goes back to the page), and off; the choice is kept
+  (`TERMIUM_FOOTER` overrides it).
 
 ### Changed
 - Inside tmux or herdr, when their prefix is Ctrl+B, the leader is
