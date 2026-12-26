@@ -169,7 +169,7 @@ try:
 
     # Stacked panes: the lower title is the divider too. It flashes when clicked, not when dragged.
     move(t, 70, 20)
-    t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); t.wait_idle(0.8)
+    t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); time.sleep(0.5); t.wait_idle(0.8)
     lower = next((y for y in range(5, t.rows) if "New Tab" in t.line(y)), None)
     check("lower pane title found", lower is not None)
     if lower:
@@ -202,7 +202,7 @@ try:
     check("the click on + new space flashes where it was", t.wait_for(lambda: bg(t, 5, row) == ACCENT, 1, 0.01), bg(t, 5, row))
     time.sleep(0.4)
     check("...and the button's new place never keeps a flash", bg(t, 5, row + 1) != ACCENT, bg(t, 5, row + 1))
-    t.key("escape"); t.key("ctrl+w"); time.sleep(1)
+    t.key("escape"); time.sleep(0.5); t.key("ctrl+w"); time.sleep(1)
 
     # A second tab; closing the tab that is flashing doesn't pass the flash on.
     move(t, 70, 20)
@@ -214,6 +214,38 @@ try:
     t.key("ctrl+w")
     time.sleep(0.06)
     check("the tab taking the closed one's place doesn't flash", bg(t, tab + 3, 1) != ACCENT, bg(t, tab + 3, 1))
+
+    # The popup address bar's rows (and the bars around it, which still take clicks).
+    move(t, 70, 20)
+    t.key("ctrl+l"); t.wait_text("run a command", 5); t.wait_idle(0.5)
+    row = next(y for y in range(5, t.rows) if "Close" in t.line(y))
+    col = t.line(row).index("Close") + 1
+    move(t, col, row)
+    check("a popup row lights", bg(t, col, row) == HOVER, bg(t, col, row))
+    plus = find(t, 1, " + ")
+    move(t, plus + 1, 1)
+    check("...and goes back; the bars still light", bg(t, col, row) == BACKGROUND and bg(t, plus + 1, 1) == HOVER, (bg(t, col, row), bg(t, plus + 1, 1)))
+    move(t, col, row)
+    t.key("escape"); time.sleep(0.8)
+    w = move(t, col + 1, row)
+    check("closing the popup leaves nothing lit", HOVER_SGR not in w and b"\x1b]22;pointer" not in w, w[:80])
+
+    # Chromeless: pane titles on the top row light, but not while the address line covers them.
+    t.key("ctrl+b"); t.key("v"); time.sleep(1.5); t.key("escape")
+    t.key("ctrl+b"); t.key("shift+f"); time.sleep(3.5); t.wait_idle(0.8)  # (its hint covers the row for 2.5 s)
+    move(t, 100, 1)
+    lit = bg(t, 100, 1)
+    move(t, 100, 20)
+    check("chromeless: a pane title on the top row lights", lit != bg(t, 100, 1), (lit, bg(t, 100, 1)))
+    t.key("ctrl+b"); time.sleep(0.5)  # the address line, for the key prefix
+    line, mode = t.line(1), t.line(1).rstrip()
+    move(t, len(mode), 1)  # its mode label, which isn't clickable: a title is under it
+    check("...but not the one under the address line", "→" in line and t.line(1) == line, (line, t.line(1)))
+    move(t, find(t, 1, "→"), 1)
+    check("...whose buttons light", bg(t, find(t, 1, "→"), 1) == HOVER, bg(t, find(t, 1, "→"), 1))
+    move(t, 100, 20)
+    t.key("escape"); time.sleep(0.5)
+    t.key("ctrl+b"); t.key("shift+f"); time.sleep(1)
 
     # A burst of motion over the page and chrome stays cheap.
     with t.lock:

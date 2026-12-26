@@ -116,6 +116,11 @@ export class Hover {
     if (w > 0) this.zones.push({ ...zone, width: w });
   }
 
+  /** Something drawn over row `row` hides the spans recorded there. */
+  forgetRow(row: number): void {
+    this.zones = this.zones.filter((z) => z.row !== row);
+  }
+
   /**
    * A chrome redraw ends (having drawn every span as normal): returns what
    * draws the hovered and pressed spans over it. `live` false: nothing is
