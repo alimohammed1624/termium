@@ -186,6 +186,25 @@ export function drawImage(
   return parts.join("");
 }
 
+/** A cell rectangle, and the part of a picture (in pixels) shown there. */
+export interface ImagePiece {
+  row: number;
+  col: number;
+  cols: number;
+  rows: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Places pieces of image `id`, which the terminal already has (in place of its placements 1, 2…). */
+export function placePieces(id: number, pieces: ImagePiece[]): string {
+  return pieces
+    .map((p, k) => `${ESC}[${p.row};${p.col}H${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`)
+    .join("");
+}
+
 /**
  * Like drawImage, but shows only some pieces of the picture: each piece is
  * a cell rectangle and the part of the picture (in pixels) drawn there.
@@ -196,7 +215,7 @@ export function drawImagePieces(
   base64Png: string,
   id: number,
   replaces: number | null,
-  pieces: { row: number; col: number; cols: number; rows: number; x: number; y: number; w: number; h: number }[],
+  pieces: ImagePiece[],
 ): string {
   const parts: string[] = [];
   for (let i = 0; i < base64Png.length; i += CHUNK) {
@@ -204,10 +223,7 @@ export function drawImagePieces(
     const more = i + CHUNK < base64Png.length ? 1 : 0;
     parts.push(`${ESC}_G${i === 0 ? `a=t,f=100,i=${id},q=2,m=${more}` : `m=${more}`};${chunk}${ST}`);
   }
-  pieces.forEach((p, k) => {
-    parts.push(`${ESC}[${p.row};${p.col}H`);
-    parts.push(`${ESC}_Ga=p,i=${id},p=${k + 1},q=2,C=1,c=${p.cols},r=${p.rows},x=${p.x},y=${p.y},w=${p.w},h=${p.h}${ST}`);
-  });
+  parts.push(placePieces(id, pieces));
   if (replaces !== null) parts.push(`${ESC}_Ga=d,d=I,i=${replaces},q=2${ST}`);
   return parts.join("");
 }

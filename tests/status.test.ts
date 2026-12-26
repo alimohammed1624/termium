@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { helpKey, hintText, linkText, splitLink } from "../src/status";
+import { helpKey, hintText, linkText, linkWidth, splitLink } from "../src/status";
 
 const strip = (s: string) => s.replace(/<[a-z]>/g, "");
 
@@ -28,6 +28,11 @@ describe("linkText", () => {
     expect(s.length).toBe(30);
     expect(s.startsWith("example.com/")).toBe(true);
     expect(s.endsWith("…")).toBe(true);
+  });
+  test("linkWidth is what the whole of it takes", () => {
+    for (const url of ["https://example.com/path", "http://e.com/", "mailto:a@b.c"]) {
+      expect(strip(linkText(url, linkWidth(url), "<b>", "<d>"))).toBe(url.replace("https://", ""));
+    }
   });
   test("control characters never reach the terminal", () => {
     expect(linkText("https://e.com/\x1b[31m", 20, "", "")).not.toContain("\x1b");
@@ -62,6 +67,8 @@ describe("helpKey", () => {
   test("the first key, Ctrl+ as ^", () => expect(helpKey(help, "reload")).toBe("^R"));
   test("another alternative", () => expect(helpKey(help, "back / forward", 1)).toBe("Alt+→"));
   test("under a prefix", () => expect(helpKey(help, "next / previous / go to tab", 2)).toBe("^B 1-9"));
+  test("another leader", () =>
+    expect(helpKey([["Ctrl+Space then…", ""], ["c", "new tab"]], "new tab")).toBe("^Space c"));
   test("missing", () => expect(helpKey(help, "nope")).toBe(""));
   test("the real table has every key the hints use", async () => {
     // (helpTable isn't exported; the hints' descriptions must stay in it.)

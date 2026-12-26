@@ -42,11 +42,13 @@ import {
   placeholderImageId,
   placeholderSpan,
   placeImage,
+  placePieces,
+  type ImagePiece,
   setClipboard,
   transmitVirtual,
 } from "./terminal";
 import { Hover, type Zone } from "./hover";
-import { HINT_DELAY_MS, HINT_WARM_MS, helpKey, hintText, linkAt, linkText } from "./status";
+import { HINT_DELAY_MS, HINT_WARM_MS, helpKey, hintText, linkAt, linkText, linkWidth } from "./status";
 import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
@@ -119,6 +121,9 @@ export interface Page {
   placed: Rect | null;
   /** The height in pixels of the picture placed. */
   placedHeight: number;
+  /** Its width, and how many pieces that picture was placed in (around text drawn over it). */
+  placedWidth: number;
+  placedParts: number;
   /** Restart the screencast even if its size is unchanged (a terminal attached). */
   restartCast?: boolean;
   /** When its viewport or screencast last changed: frames of another size just after are stale. */
@@ -553,8 +558,14 @@ export class App {
   /** The address row as a status line: the link under the pointer, or (after a pause) a control's hint. */
   private linkHover: { page: Page; url: string } | null = null;
   private chromeHint: string | null = null;
+  /** The hint of what's under the pointer now (it may still wait to show). */
+  private hintFor: string | null = null;
   private hintTimer: ReturnType<typeof setTimeout> | null = null;
   private hintWarmUntil = 0;
+  /** Chromeless: the status line as drawn (see bubbleNow). */
+  private bubble: (Rect & { text: string }) | null = null;
+  /** The cell the pointer was last at. */
+  private pointerAt: { col: number; row: number } | null = null;
   /** The point to look for a link at once the lookup in flight is done (latest wins). */
   private linkQuery: { page: Page; x: number; y: number } | null = null;
   private linkBusy = false;
@@ -604,7 +615,7 @@ export class App {
       this.queueChrome();
     });
     cdp.on("Page.screencastFrame", (p, sid) => this.onFrame(p, sid));
-    this.hover.onChange((zone) => this.onHoverZone(zone));
+    this.hover.onChange(() => this.updateHint());
     // Whoever resized it: termium, or another DevTools client (see sizeChanged).
     cdp.on("Page.frameResized", (_p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
@@ -1114,6 +1125,8 @@ export class App {
       phIds: [],
       placed: null,
       placedHeight: 0,
+      placedWidth: 0,
+      placedParts: 0,
     };
 
     const markerIdx = targetInfo.url.indexOf(MARKER);
@@ -1843,6 +1856,7 @@ export class App {
     this.hoverPage = null;
     this.linkHover = null;
     this.pointerOnPage = null;
+    this.pointerAt = null;
     this.pageKeysDown.clear();
     this.syntheticDown.clear();
   }
@@ -2524,25 +2538,37 @@ export class App {
       out(this.sync(this.takeStale() + this.cursorSeq()));
       return false;
     }
-    // An open menu or a split preview over the pane: the picture goes around it (it would hide the text).
-    const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
-    let pieces = [whole];
-    for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
-    const size = pieces.length === 1 && pieces[0] === whole ? null : pngSize(page.lastFrame);
-    const draw = size
-      ? drawImagePieces(page.lastFrame, id, replaces, pieces.map((p) => {
-          const x = Math.round(((p.col - r.col) * size.w) / r.cols);
-          const y = Math.round(((p.row - r.row) * size.h) / r.rows);
-          const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * size.w) / r.cols) - x);
-          const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * size.h) / r.rows) - y);
-          return { ...p, x, y, w, h };
-        }))
-      : drawImage(page.lastFrame, id, replaces, whole.row, r.col, r.cols, whole.rows, skip ? Math.round(pngHeight(page.lastFrame) / r.rows) : 0);
+    const size = pngSize(page.lastFrame);
+    const parts = size && this.pictureParts(r, skip, size);
+    const draw = parts
+      ? drawImagePieces(page.lastFrame, id, replaces, parts)
+      : drawImage(page.lastFrame, id, replaces, r.row + skip, r.col, r.cols, r.rows - skip, skip ? Math.round(pngHeight(page.lastFrame) / r.rows) : 0);
     out(this.sync(draw + this.takeStale() + this.cursorSeq()), done);
     page.imageIds = [id];
     page.placed = { ...r };
     page.placedHeight = pngHeight(page.lastFrame);
+    page.placedWidth = size?.w ?? 0;
+    page.placedParts = parts?.length ?? 1;
     return true;
+  }
+
+  /**
+   * The pieces a picture filling `r` (its top `skip` rows left out) is shown
+   * in, around text drawn over it, which it would hide (an open menu, a split
+   * preview, the status bubble); null when it's shown whole.
+   */
+  private pictureParts(r: Rect, skip: number, size: { w: number; h: number }): ImagePiece[] | null {
+    const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
+    let pieces = [whole];
+    for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
+    if (pieces.length === 1 && pieces[0] === whole) return null;
+    return pieces.map((p) => {
+      const x = Math.round(((p.col - r.col) * size.w) / r.cols);
+      const y = Math.round(((p.row - r.row) * size.h) / r.rows);
+      const w = Math.max(1, Math.round(((p.col - r.col + p.cols) * size.w) / r.cols) - x);
+      const h = Math.max(1, Math.round(((p.row - r.row + p.rows) * size.h) / r.rows) - y);
+      return { ...p, x, y, w, h };
+    });
   }
 
   /**
@@ -2571,6 +2597,67 @@ export class App {
           const c1 = Math.floor(((x + 1) * r.cols) / nx);
           s += placeholderCells(this.phHigh, this.phColour(page.phIds[x]!), this.phRgb, 1, r.col + c0, c1 - c0, 1);
         }
+      }
+    }
+    return s;
+  }
+
+  /**
+   * Chromeless, the status line has no address row: it's a bubble over the
+   * last row of the panes, there only while it has something to say, on the
+   * left unless the pointer is there. (Of the panes, not of the terminal: a
+   * row under them, such as a footer, isn't covered.) None while the address
+   * line shows over the top row: that says it.
+   */
+  private bubbleNow(): (Rect & { text: string }) | null {
+    const link = this.linkShown();
+    const hint = this.chromeHint;
+    if (!this.chromeless || !(hint || link) || this.covered() || this.menu || (this.strip && !this.stripIsToast())) return null;
+    const area = this.paneArea();
+    const half = Math.floor(area.cols / 2);
+    if (area.rows < 3 || half < 12) return null;
+    const cols = Math.min(half, (hint ? width(hint) : 2 + linkWidth(link!)) + 2);
+    const row = area.row + area.rows - 1;
+    const p = this.pointerAt;
+    const col = p && p.row === row && p.col < area.col + half ? area.col + area.cols - cols : area.col;
+    const text = hint ? hintText(hint, cols - 2, fg(C.text), fg(C.accent)) : this.linkLine(link!, cols - 2, C.surface);
+    return { row, col, cols, rows: 1, text: `${bg(C.surface)} ${text} ${RESET}` };
+  }
+
+  /**
+   * The bubble came, went or changed: the pictures under it are placed again
+   * around it, from the copies the terminal has. Text for this update.
+   */
+  private replaceUnderBubble(was: Rect | null): string {
+    const now = this.bubble;
+    if (was?.row === now?.row && was?.col === now?.col && was?.cols === now?.cols) return "";
+    let s = was && !this.placeholders ? `${RESET}${at(was.row, was.col)}${" ".repeat(was.cols)}` : "";
+    const under = (r: Rect, b: Rect | null) => !!b && b.row >= r.row && b.row < r.row + r.rows && b.col < r.col + r.cols && r.col < b.col + b.cols;
+    for (const [page, { content: r }] of this.geom) {
+      if (page === this.panelPage || !(under(r, was) || under(r, now))) continue;
+      if (this.placeholders) {
+        // (Its cells again where the old one was; drawOverlays sees to those beside the new one.)
+        for (const t of this.phTiles.get(page) ?? []) {
+          if (!under(t, was)) continue;
+          const col = Math.max(was!.col, t.col);
+          s += placeholderSpan(this.phHigh, this.phColour(t.index), this.phRgb, was!.row, col, was!.row - t.row, col - t.col, t.col + t.cols - col);
+        }
+        continue;
+      }
+      const skip = this.underStrip(r) ? 1 : 0;
+      const id = page.imageIds[0];
+      const p = page.placed;
+      const parts = this.pictureParts(r, skip, { w: page.placedWidth, h: page.placedHeight });
+      // (A piece that isn't there any more would stay over the bubble: a new copy then.)
+      const same = p && p.row === r.row && p.col === r.col && p.cols === r.cols && p.rows === r.rows && page.placedWidth > 0;
+      if (!same || id === undefined || r.rows - skip < 1 || (parts && parts.length < page.placedParts)) {
+        this.paint(page);
+      } else if (parts) {
+        s += placePieces(id, parts);
+        page.placedParts = parts.length;
+      } else {
+        // (Whole again; its other pieces show the same picture in the same place until the next frame.)
+        s += placeImage(id, r.row + skip, r.col, r.cols, r.rows - skip, skip ? Math.round(page.placedHeight / r.rows) : 0);
       }
     }
     return s;
@@ -2709,6 +2796,7 @@ export class App {
       if (!this.redrawing) return this.fullRedraw();
     }
     this.syncFind();
+    this.updateHint();
     let s = "\x1b[?25l";
     this.hover.begin();
     this.clicks.clear();
@@ -2767,6 +2855,10 @@ export class App {
       out(this.sync(s + RESET + box + over + this.hover.end() + this.cursorSeq()));
       return;
     }
+    const bubbled = this.bubble;
+    this.bubble = this.bubbleNow();
+    // (A full redraw paints the pages after this, around it.)
+    if (!this.redrawing) s += this.replaceUnderBubble(bubbled);
     s += this.drawPaneChrome();
     s += this.dialogPanel();
     if (strip) s += stripLine();
@@ -2780,7 +2872,7 @@ export class App {
    * `hovered`: its text then, if a fade in it depends on the background;
    * `over`: its colors then, if not the usual.
    */
-  private zone(id: string, row: number, col: number, text: string, style: string, normalBg: string, o: { width?: number; hovered?: string; over?: string } = {}): void {
+  private zone(id: string, row: number, col: number, text: string, style: string, normalBg: string, o: { width?: number; hovered?: string; over?: string; top?: boolean } = {}): void {
     this.hover.add({ id, row, col, text, style, over: bg(this.hoverBg(normalBg)) + fg(C.text), ...o, hint: this.zoneHint(id) });
   }
 
@@ -2826,16 +2918,21 @@ export class App {
       case "paneclose": return hint("Close pane", key("close pane"));
       case "splits": return hint("Split pane", key("split right / down"));
       case "split": return hint(`Split ${arg}`, arg === "right" ? key("split right / down") : arg === "down" ? key("split right / down", 1) : "");
+      case "grip": return hint("Drag to resize · double-click for 50/50", key("resize mode (h j k l, Esc)"));
       case "equal": return "Make the panes equal";
     }
     return undefined;
   }
 
-  /** The chrome span under the pointer changed: its hint shows after a pause (at once if one just showed). */
-  private onHoverZone(zone: Zone | null): void {
+  /** What's under the pointer may have changed: its hint shows after a pause (at once if one just showed). */
+  private updateHint(): void {
+    const zone = this.hover.current;
+    // (A divider between panes side by side isn't a span of its own.)
+    const hint = zone ? zone.hint ?? null : this.sepHover && !this.drag && !this.menu && !this.covered() ? this.zoneHint("grip")! : null;
+    if (hint === this.hintFor) return;
+    this.hintFor = hint;
     if (this.hintTimer) clearTimeout(this.hintTimer);
     this.hintTimer = null;
-    const hint = zone?.hint ?? null;
     if (!hint) {
       if (this.chromeHint) this.hintWarmUntil = Date.now() + HINT_WARM_MS;
       this.setHint(null);
@@ -2844,7 +2941,7 @@ export class App {
     } else {
       this.hintTimer = setTimeout(() => {
         this.hintTimer = null;
-        this.setHint(this.hover.current?.hint ?? null);
+        this.setHint(this.hintFor);
       }, HINT_DELAY_MS);
     }
   }
@@ -2889,7 +2986,7 @@ export class App {
     this.linkRecheck = setTimeout(() => {
       this.linkRecheck = null;
       const p = this.pointerOnPage;
-      if (!p || p.page !== this.hoverPage || this.mouseButtons || this.covered()) return;
+      if (!p || p.page !== this.hoverPage || this.mouseButtons || this.covered() || this.menu) return;
       const at = this.pagePoint(p.page, p.px, p.py);
       if (at) this.lookForLink(p.page, at.x, at.y);
       else {
@@ -2904,7 +3001,7 @@ export class App {
   private pointerOnto(px: number, py: number): void {
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
-    const g = [...this.geom.values()].find((p) => inRect(p.content, col, row));
+    const g = [...this.geom.values()].find((p) => this.onPage(p, col, row));
     const mods = { shift: false, alt: false, ctrl: false, meta: false };
     if (g) this.pageMouse(g.item, { type: "mouse", action: "move", button: 3, x: px + 1, y: py + 1, mods }, px, py);
   }
@@ -2913,7 +3010,7 @@ export class App {
   private pagePoint(page: Page, px: number, py: number, clamp = false): { x: number; y: number } | null {
     const g = this.geom.get(page);
     if (!g || !page.css) return null;
-    if (!clamp && !inRect(g.content, Math.floor(px / this.cellW) + 1, Math.floor(py / this.cellH) + 1)) return null;
+    if (!clamp && !this.onPage(g, Math.floor(px / this.cellW) + 1, Math.floor(py / this.cellH) + 1)) return null;
     const devW = g.content.cols * this.cellW;
     const devH = g.content.rows * this.cellH;
     // The page's real size: another DevTools client may hold it at its own (see onFrame).
@@ -2971,6 +3068,17 @@ export class App {
     }
   }
 
+  /** The link the status line shows: none under an overlay or a menu. */
+  private linkShown(): string | null {
+    const l = this.linkHover;
+    return l && !this.covered() && !this.menu && this.geom.has(l.page) ? l.url : null;
+  }
+
+  /** A link as the status line shows it, in `w` columns on `on`. */
+  private linkLine(url: string, w: number, on: string): string {
+    return fg(C.dim) + "→ " + linkText(url, w - 2, fg(C.text), fg(C.dim), (s, n, dim) => clip(s, n, dim ? C.dim : C.text, on));
+  }
+
   /** The link under the pointer ("" for none). */
   private setLink(page: Page | undefined, url: string): void {
     if (!page) return;
@@ -3006,6 +3114,7 @@ export class App {
     line(1, " termium", bg(C.panel) + fg(C.accent) + BOLD);
     // Hides the sidebar (Ctrl+B b); in the spaces picker it shows because of the picker: leaves it.
     s += at(1, w - 2) + bg(C.panel) + fg(C.dim) + " « " + RESET;
+    this.zone("sidebar", 1, w - 2, " « ", bg(C.panel) + fg(C.dim), C.panel);
     this.clicks.add(1, w - 2, 3, (b) => {
       if (b !== 0) return;
       // Shown only for the spaces picker: putting the picker away hides it again.
@@ -3049,7 +3158,10 @@ export class App {
     for (; row < this.rows; row++) line(row, "", base);
     const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
     line(this.rows, hint, base + fg(C.dim));
-    if (this.mode !== "spaces") this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
+    if (this.mode !== "spaces") {
+      this.zone("keys", this.rows, 1, `${hint} `, base + fg(C.dim), C.panel);
+      this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
+    }
     return s;
   }
 
@@ -3092,6 +3204,7 @@ export class App {
     if (first > 0) {
       // Tabs scrolled off to the left.
       s += fg(C.orange) + "‹";
+      this.zone("tabsleft", 1, col, "‹", bg(C.backdrop) + fg(C.orange), C.backdrop);
       this.clicks.add(1, col, 1, (b) => b === 0 && this.scrollTabs(-1));
       used += 1;
     }
@@ -3135,6 +3248,7 @@ export class App {
     if (last < items.length - 1) {
       // Tabs that don't fit on the right.
       s += bg(C.backdrop) + fg(C.orange) + "›";
+      this.zone("tabsright", 1, col + used, "›", bg(C.backdrop) + fg(C.orange), C.backdrop);
       this.clicks.add(1, col + used, 1, (b) => b === 0 && this.scrollTabs(1));
       used += 1;
     }
@@ -3323,14 +3437,14 @@ export class App {
       const shown = url.replace(/^https:\/\//, "");
       const icon = page?.crashed ? fg(C.red) + "✖ " : secure ? fg(C.green) + "🔒" : fg(C.dim) + "  ";
       // The status line, when there's one: a control's hint, or where the hovered link goes.
-      const link = this.linkHover && !this.covered() && this.geom.has(this.linkHover.page) ? this.linkHover.url : null;
+      const link = this.linkShown();
       const textW = fieldW - 1 - 2;
       // A hint goes on the right, the address keeping at least 20 columns of what it had.
       const hintW = page && !prompt && this.chromeHint
         ? Math.min(width(this.chromeHint) + 2, Math.max(0, textW - Math.min(width(shown), 20)))
         : 0;
       const field = (on: string) => {
-        if (page && !prompt && link && !hintW) return " " + fg(C.dim) + "→ " + linkText(link, textW, fg(C.text), fg(C.dim), (s, n, dim) => clip(s, n, dim ? C.dim : C.text, on));
+        if (page && !prompt && link && !hintW) return " " + this.linkLine(link, textW + 2, on);
         const hinted = hintW > 4 ? fg(C.text) + "  " + hintText(this.chromeHint!, hintW - 2, fg(C.text), fg(C.accent)) : " ".repeat(hintW);
         return " " + icon + fg(C.text) + clip(shown, textW - hintW, C.text, on, true) + hinted;
       };
@@ -3351,6 +3465,7 @@ export class App {
     if (used < w - menuW) s += RESET + barBg + " ".repeat(w - menuW - used);
     // Every action, with its keys.
     s += RESET + at(row, col + w - menuW) + barBg + fg(C.text) + BOLD + " ≡ ";
+    this.zone("menu", row, col + w - menuW, " ≡ ", barBg + fg(C.text) + BOLD, C.background);
     this.clicks.add(row, col + w - menuW, menuW, (b) => b === 0 && this.openMainMenu(col + w - 1));
     return s + RESET;
   }
@@ -3430,7 +3545,10 @@ export class App {
         for (let r = 0; r < rows; r++) {
           const button = hover && rows >= 3 && row + r === mid;
           s += at(row + r, col) + (button ? bg(C.accent) + fg(C.onAccent) + BOLD + "=" + RESET : hover ? bg(C.backdrop) + fg(C.accent) + "┃" : bg(C.backdrop) + fg(C.line) + "│");
-          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+          if (button) {
+            this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+            this.zone("equal", mid, col, "=", bg(C.accent) + fg(C.onAccent) + BOLD, C.accent, { over: "" });
+          }
         }
       } else if (hover) {
         // Stacked panes: the lower pane's header is the divider; a grip in the
@@ -3442,8 +3560,13 @@ export class App {
         const grip = free.cols >= 13 ? "━━━" : "";
         if (free.cols < 5) continue;
         const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
-        s += at(row, c) + fg(free.mark) + bg(free.on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + RESET + fg(free.mark) + bg(free.on) + grip;
+        // (On the title's color under the pointer, which is there or on the grip.)
+        const [side, button] = [bg(this.hoverBg(free.on)) + fg(free.mark), bg(C.accent) + fg(C.onAccent) + BOLD];
+        const text = `${grip}${button} = ${RESET}${side}${grip}`;
+        s += at(row, c) + side + text;
+        this.zone("grip", row, c, text, side, free.on, { over: "", top: true });
         this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
+        this.zone("equal", row, c + grip.length, " = ", button, C.accent, { over: "" });
       }
     }
     return s + RESET;
@@ -3535,12 +3658,13 @@ export class App {
     return s + RESET;
   }
 
-  /** Cells the pages' pictures leave uncovered: an open menu, a split preview. */
+  /** Cells the pages' pictures leave uncovered: an open menu, a split preview, the status bubble. */
   private holes(): Rect[] {
     const holes: Rect[] = [];
     if (this.menu) holes.push(this.menu.rect);
     const p = this.previewRect();
     if (p) holes.push(p);
+    if (this.bubble) holes.push(this.bubble);
     return holes;
   }
 
@@ -5242,6 +5366,9 @@ export class App {
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
     if (ev.action === "press") this.clickedAt = { col, row };
+    this.pointerAt = { col, row };
+    // (The status bubble moves out of the pointer's way.)
+    if (this.bubble && inRect(this.bubble, col, row)) this.queueChrome();
 
     // A move with no button held: what was being dragged was let go elsewhere (outside the terminal, in another tmux pane).
     if (ev.action === "move" && ev.button === 3) {
@@ -5254,10 +5381,10 @@ export class App {
 
     // Chrome under the pointer lights up, except while a button drags a page, a divider or a scrollbar.
     if (ev.action === "move") {
-      if (this.drag || this.barDrag || this.mouseCapture || (this.paletteHeld.size && ev.button !== 3)) this.hover.leave();
+      if (this.drag || this.barDrag || this.mouseCapture || (this.reorder && ev.button !== 3) || (this.paletteHeld.size && ev.button !== 3)) this.hover.leave();
       else this.hover.move(col, row);
-      // Under an overlay the pointer isn't over a page (its link is no longer under it).
-      if (this.covered() && this.hoverPage && !this.mouseCapture) this.leaveHover();
+      // Under an overlay or a menu the pointer isn't over a page (its link is no longer under it).
+      if ((this.covered() || this.menu) && this.hoverPage && !this.mouseCapture) this.leaveHover();
     }
 
     // A button let go under an overlay still ends its drag, or the page's hold on the pointer.
@@ -5337,6 +5464,7 @@ export class App {
       // (Motion with no button down: the release went elsewhere, outside the window or tmux pane.)
       if (ev.action === "move" && ev.button !== 3) return this.reorderTo(col, row);
       this.reorder = null;
+      this.hover.move(col, row);
       this.queueChrome();
       if (ev.action === "release") return;
     }
@@ -5386,7 +5514,7 @@ export class App {
         this.hover.move(col, row);
         // Let go off the page: it's no longer under the pointer.
         const g = this.hoverPage ? this.geom.get(this.hoverPage) : undefined;
-        if (this.hoverPage && !(g && inRect(g.content, col, row))) {
+        if (this.hoverPage && !(g && this.onPage(g, col, row))) {
           this.leaveHover();
           this.pointerOnto(px, py);
         }
@@ -5603,6 +5731,7 @@ export class App {
     if (pad?.page === this.splitPad?.page && pad?.side === this.splitPad?.side && sep === this.sepHover) return;
     this.splitPad = pad;
     this.sepHover = sep;
+    this.updateHint();
     this.queueChrome();
     this.updatePreview();
   }
@@ -5715,13 +5844,14 @@ export class App {
   private phTiles = new Map<Page, (Rect & { index: number })[]>();
 
   /**
-   * Text over the pages' pictures: a split preview, then the open menu.
+   * Text over the pages' pictures: a split preview, the status bubble, then the open menu.
    * With placeholders, a placeholder cell carries on from the one to its
    * left, which the text replaced: the picture cells right of each piece of
    * text (up to the next piece) are written again, each from an explicit column.
    */
   private drawOverlays(): string {
     let s = this.drawPreview();
+    if (this.bubble) s += at(this.bubble.row, this.bubble.col) + this.bubble.text;
     if (this.menu) s += this.menu.draw(menuStyle());
     const holes = this.placeholders ? this.holes() : [];
     if (!holes.length) return s;

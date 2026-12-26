@@ -66,6 +66,12 @@ export function splitLink(url: string): { lead: string; host: string; rest: stri
   return { lead, host: u.host, rest: u.pathname + u.search + u.hash };
 }
 
+/** The columns linkText needs for all of a URL. */
+export function linkWidth(url: string): number {
+  const { lead, host, rest } = splitLink(url.replace(/[\x00-\x1f\x7f]/g, ""));
+  return width(lead) + width(host) + width(rest);
+}
+
 /**
  * A link's URL in `w` columns: host bright, the rest dim. A long path is
  * cut at its end, so the host stays in view. `cut` shortens a part (`dim`:

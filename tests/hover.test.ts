@@ -57,6 +57,34 @@ describe("Hover", () => {
     expect(writes[1]).toBe("\x1b[1;1H<tab> 1 one \x1b[0m\x1b[1;9H<tab><H> 2 \x1b[1mtwo \x1b[0m");
   });
 
+  test("a span on another (a tab's ×): the newest is the one hovered, and is drawn over the other", () => {
+    const writes: string[] = [];
+    const h = new Hover((s) => (writes.push(s), true), styles, 10_000);
+    h.begin();
+    h.add({ id: "tab", row: 1, col: 1, text: " one × ", style: "<tab>" });
+    h.add({ id: "x", row: 1, col: 6, text: "×", style: "<x>" });
+    h.end();
+    h.move(2, 1);
+    h.move(6, 1);
+    expect(h.current?.id).toBe("x");
+    expect(writes[1]).toBe("\x1b[1;1H<tab> one × \x1b[0m\x1b[1;6H<x><H>×\x1b[0m");
+    // The tab flashes with the pointer on its ×: that goes back on top.
+    h.press({ id: "tab", row: 1, col: 1, width: 7, text: " one × ", style: "<tab>" });
+    expect(writes[2]).toBe("\x1b[1;1H<tab><P> one × \x1b[0m\x1b[1;6H<x><H>×\x1b[0m");
+    h.reset();
+  });
+
+  test("a `top` span stays over the one it's on, whatever is lit", () => {
+    const writes: string[] = [];
+    const h = new Hover((s) => (writes.push(s), true), styles);
+    h.begin();
+    h.add({ id: "title", row: 1, col: 1, text: " a title ", style: "<t>" });
+    h.add({ id: "grip", row: 1, col: 4, text: "=", style: "<g>", over: "", top: true });
+    h.end();
+    h.move(2, 1);
+    expect(writes[0]).toBe("\x1b[1;1H<t><H> a title \x1b[0m\x1b[1;4H<g>=\x1b[0m" + POINTER_HAND);
+  });
+
   test("a span with its own hover color uses that", () => {
     const { h, writes, draw } = setup();
     draw();

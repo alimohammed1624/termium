@@ -30,6 +30,8 @@ export interface Zone {
   style: string;
   /** The SGR it is hovered with, if not the usual (its normal background is the hover color already, say). */
   over?: string;
+  /** Drawn over the span it's on, whatever that one's state (a divider's grip on a pane title). */
+  top?: boolean;
   /** What a click does, for a status line. */
   hint?: string;
 }
@@ -64,6 +66,8 @@ export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles)
   if (state === "hover") return go + z.style + (z.over ?? styles.hover) + (z.hovered ?? z.text) + RESET;
   return go + z.style + z.text + RESET;
 }
+
+const overlap = (a: Zone, b: Zone) => a.row === b.row && a.col < b.col + b.width && b.col < a.col + a.width;
 
 export class Hover {
   private zones: Zone[] = [];
@@ -101,8 +105,9 @@ export class Hover {
     return this.pointer ? this.at(this.pointer.col, this.pointer.row) ?? null : null;
   }
 
+  /** The zone at a cell: the newest there (a tab's × is a zone on the tab's). */
   at(col: number, row: number): Zone | undefined {
-    return this.zones.find((z) => z.row === row && col >= z.col && col < z.col + z.width);
+    return this.zones.findLast((z) => z.row === row && col >= z.col && col < z.col + z.width);
   }
 
   /** A chrome redraw starts: its zones are recorded afresh as it draws. */
@@ -191,16 +196,23 @@ export class Hover {
     if (pressed) want.set(pressed.id, { zone: pressed, state: "press" });
     const styles = this.styles();
     let s = "";
-    // Spans going back to normal first: spans never overlap, so the order is free otherwise.
+    const painted: Zone[] = [];
+    const paint = (z: Zone, state: ZoneState | null) => {
+      s += paintZone(z, state, styles);
+      painted.push(z);
+      for (const t of this.zones) if (t.top && t.id !== z.id && !want.has(t.id) && overlap(t, z)) s += paintZone(t, null, styles);
+    };
+    // Spans going back to normal first.
     for (const [id, was] of this.shown) {
       if (want.get(id)?.state !== was.state || want.get(id)?.zone !== was.zone) {
-        if (!want.has(id)) s += paintZone(was.zone, null, styles);
+        if (!want.has(id)) paint(was.zone, null);
         this.shown.delete(id);
       }
     }
-    for (const [id, now] of want) {
-      if (this.shown.has(id)) continue;
-      s += paintZone(now.zone, now.state, styles);
+    // The widest first: a span on another (a tab's ×) goes over it, again if the other was just drawn.
+    for (const [id, now] of [...want].sort(([, a], [, b]) => b.zone.width - a.zone.width)) {
+      if (this.shown.has(id) && !painted.some((z) => overlap(z, now.zone))) continue;
+      paint(now.zone, now.state);
       this.shown.set(id, now);
     }
     if (!!hovered !== this.hand) {
