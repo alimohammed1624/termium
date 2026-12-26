@@ -88,7 +88,7 @@ def server_pid(session="default"):
         return None
 
 def at_address_bar(t, timeout=25):
-    return t.wait_for(lambda: "SPACES" in t.text() and not t.screen.cursor.hidden and t.screen.cursor.y == 1, timeout)
+    return t.wait_for(lambda: "SPACES" in t.text() and not t.screen.cursor.hidden and "› " in t.screen.display[t.screen.cursor.y], timeout)
 
 def newest_image(t):
     with t.lock:
@@ -261,7 +261,11 @@ try:
     errs = [output(x)[-300:] for x in racers if "termium:" in output(x)]
     check("racing starts: no client failed", not errs, errs)
     live = [x for x in racers if exit_code(x, 0.5) is None]
-    check("racing starts: one client is attached and draws, the others were taken over", len(live) == 1 and live[0].frames > 0,
+    # (The address box covers the new tab until it closes.)
+    boxed = len(live) == 1 and at_address_bar(live[0], 5)
+    if boxed:
+        live[0].key("escape")
+    check("racing starts: one client is attached and draws, the others were taken over", boxed and live[0].wait_for(lambda: live[0].frames > 0, 10),
           [(exit_code(x, 0.1), x.frames) for x in racers])
     check("kill race", cli("kill", RACE).returncode == 0 and server_pid(RACE) is None)
     time.sleep(1)
