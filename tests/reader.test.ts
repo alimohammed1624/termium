@@ -47,6 +47,23 @@ describe("parseArticle", () => {
   });
 });
 
+test("nothing a page writes can act on the terminal", () => {
+  const bad = "\x1b]0;x\x07\x9b31m\u202e\u2028\u061c\ufeff\u{10eeee}\ud800ok\tthere";
+  const links = ["file:///etc/passwd", "javascript:1", "https://a/\x1b", "https://a/\u202e", "https://a/b c", "https://a/ok"];
+  const v = { title: bad, byline: bad, site: bad, blocks: [
+    { k: "p", c: [{ t: bad }, ...links.map((h) => ({ t: "l", h }))], ind: 0, q: 0 },
+    { k: "pre", text: bad, ind: 0, q: 0 },
+  ] };
+  const a = parseArticle(v)!;
+  expect(a.title).toBe("]0;x31mok there");
+  expect(a.blocks[0]).toMatchObject({ c: [{ t: "]0;x31mok there" }, {}, {}, {}, {}, {}, { h: "https://a/ok" }] });
+  expect(a.blocks[1]).toMatchObject({ text: "]0;x31mok\tthere" });
+  const hrefs = (x: Article) => x.blocks.flatMap((b) => (b.k === "p" ? b.c.flatMap((r) => r.h ?? []) : []));
+  expect(hrefs(a)).toEqual(["https://a/ok"]);
+  // A local file's own page may link to others.
+  expect(hrefs(parseArticle(v, true)!)).toEqual(["file:///etc/passwd", "https://a/ok"]);
+});
+
 describe("layout", () => {
   test("lines never pass the column, and the title isn't shown twice", () => {
     for (const w of [8, 20, 40, 80]) {
@@ -248,6 +265,73 @@ describe("ReaderView", () => {
     expect(v.linkAt(rect, left + width("para 15 "), statusRow - 1)).toBeNull(); // para 14
     v.scroll(1);
     expect(v.linkAt(rect, left + width("para 15 "), statusRow - 1)).toBe("https://e.x/15");
+  });
+
+  test("find: matches over line ends and cut words, not over gutters or blocks", () => {
+    const a: Article = {
+      title: "Alpha title",
+      byline: "alpha",
+      site: "",
+      blocks: [
+        { k: "p", c: [{ t: "one two " }, { t: "three", s: BOLD }, { t: " four five" }], ind: 1, q: 1, mk: "*" },
+        { k: "p", c: [{ t: "abcdefghijklmnopqrstuvwxyz" }], ind: 0, q: 0 },
+        { k: "pre", text: "let x\n  = 1", lang: "js", ind: 0, q: 0 },
+        { k: "p", c: [{ t: "a 👩‍👧 b" }], ind: 0, q: 0 },
+      ],
+    };
+    const v = new ReaderView();
+    v.setArticle(a, "u");
+    const r = { col: 1, row: 1, cols: 16, rows: 30 };
+    const n = (q: string) => v.find(r, q, "near", 0)!.total;
+    expect(v.layoutFor(16)!.lines.some((l) => l.joins)).toBe(true);
+    expect(n("TWO three")).toBe(1);
+    expect(n("two three four")).toBe(1);
+    expect(n("jklmnopqrstuvwxy")).toBe(1);
+    expect(n("let x = 1")).toBe(1);
+    expect(n("alpha")).toBe(2);
+    expect(n("title alpha")).toBe(0);
+    expect(n("five abc")).toBe(0);
+    for (const q of ["•", "│", "▏", "js", "━", "a.c", ""]) expect(n(q)).toBe(0);
+    // A match inside an emoji lights the whole of it.
+    expect(n("👩")).toBe(1);
+    const inks = { code: "", link: "", match: "<m>", current: "<c>" };
+    expect(v.draw(r, "h", false, inks)).toContain("<c>👩‍👧\x1b[0m");
+    expect(v.clearFind()).toBe(true);
+    expect(v.draw(r, "h", false, inks)).not.toContain("<c>");
+  });
+
+  test("find steps, scrolls its match into view and lines up with the scrollbar", () => {
+    const v = new ReaderView();
+    v.setArticle(long, "u");
+    expect(v.find(rect, "link", "near", 0)).toMatchObject({ total: 6, index: 0 });
+    expect(v.top).toBe(0);
+    expect(v.find(rect, "link", "goto", 5)).toMatchObject({ index: 5 });
+    const line = v.layoutFor(rect.cols)!.links[5]!.line;
+    expect(line).toBeGreaterThanOrEqual(v.top);
+    expect(line).toBeLessThan(v.top + rect.rows - 1);
+    expect(v.find(rect, "link", "goto", 6)).toMatchObject({ index: 0 });
+    v.find(rect, "link", "goto", 3);
+    const m = v.metrics(rect)!;
+    expect(m.y / m.total).toBeCloseTo(v.top / v.layoutFor(rect.cols)!.lines.length);
+    // Laid out anew (narrower), the marks are the new lines'.
+    const narrow = { ...rect, cols: 14 };
+    const k = v.metrics(narrow)!;
+    const marks = v.marks();
+    expect(marks.ys.length).toBe(6);
+    expect(marks.current).toBe(marks.ys[3]!);
+    expect(marks.current! / k.total).toBeCloseTo(v.layoutFor(14)!.links[3]!.line / v.layoutFor(14)!.lines.length);
+    // Typing looks from the top of the pane on.
+    v.scrollTo(100);
+    expect(v.find(rect, "link", "near", 0)!.ys[v.find(rect, "link", "near", 0)!.index]! / 8).toBeGreaterThanOrEqual(v.top);
+  });
+
+  test("a part of the pane can be drawn alone", () => {
+    const v = new ReaderView();
+    v.setArticle(long, "u");
+    const rows = (s: string) => [...s.matchAll(/\x1b\[(\d+);\d+H/g)].map((m) => Number(m[1]));
+    expect(rows(v.draw(rect, "h", false))).toHaveLength(rect.rows);
+    expect(rows(v.draw(rect, "h", false, undefined, 0, 1))).toEqual([3]);
+    expect(rows(v.draw(rect, "h", false, undefined, 1))).toEqual(Array.from({ length: rect.rows - 1 }, (_, i) => i + 4));
   });
 
   test("a view waiting for a new article has no links, and stays inside a narrow pane", () => {

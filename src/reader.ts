@@ -9,8 +9,10 @@
 // copy and search them like any other output.
 
 import type { CDP } from "./cdp";
+import { FIND_LIMIT, findPattern, type FindMode, type FindResult } from "./find";
 import type { MouseEvent } from "./input";
 import type { Rect } from "./layout";
+import type { ScrollMetrics } from "./scrollbar";
 import { width } from "./text";
 import READABILITY from "@mozilla/readability/Readability.js" with { type: "text" };
 import READERABLE from "@mozilla/readability/Readability-readerable.js" with { type: "text" };
@@ -193,16 +195,24 @@ export const READERABLE_JS = String.raw`(() => {
 
 // ---------------------------------------------------------------- checking
 
-/** What terminals must never get from a page: controls, bidi overrides, soft hyphens. */
-const UNSAFE = /[\x00-\x09\x0b-\x1f\x7f-\x9f\u00ad\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+/**
+ * What terminals must never get from a page: controls (tabs and line ends
+ * are laid out here), marks that reorder text, soft hyphens, half
+ * characters, and U+10EEEE, which stands for a picture's cells.
+ */
+const UNSAFE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u200e\u200f\u2028-\u202e\u2066-\u206f\ufeff\ufff9-\ufffb\p{Cs}\u{10eeee}]/gu;
 const clean = (s: unknown, max = 100_000): string => String(s ?? "").slice(0, max).replace(UNSAFE, "");
-const okHref = (h: unknown): string | undefined => {
+const okHref = (h: unknown, files: boolean): string | undefined => {
   const s = String(h ?? "");
-  return s.length < 4096 && /^(https?|file):/i.test(s) && !/[\x00-\x20\x7f-\x9f]/.test(s) ? s : undefined;
+  return s.length < 4096 && (files ? /^(https?|file):/i : /^https?:/i).test(s) && /^[\x21-\x7e]+$/.test(s) ? s : undefined;
 };
 
-/** The page's answer, checked: anything malformed is dropped, strings made safe to print. */
-export function parseArticle(v: unknown): Article | null {
+/**
+ * The page's answer, checked: anything malformed is dropped, strings made
+ * safe to print. `files`: links to local files are kept (as in a browser,
+ * only a local file's own page may have them).
+ */
+export function parseArticle(v: unknown, files = false): Article | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   if (!Array.isArray(o.blocks)) return null;
@@ -212,7 +222,7 @@ export function parseArticle(v: unknown): Article | null {
       const t = clean(r?.t).replace(/\t/g, " ");
       if (!t) return [];
       const run: Run = { t, s: Number(r?.s) & (BOLD | ITALIC | CODE | DIM) };
-      const h = okHref(r?.h);
+      const h = okHref(r?.h, files);
       if (h) run.h = h;
       return [run];
     });
@@ -227,7 +237,7 @@ export function parseArticle(v: unknown): Article | null {
       blocks.push({ k: b.k, c, ...base, ...(b.k === "h" ? { lv: Math.max(1, Math.min(6, Number(b.lv) || 2)) } : {}), ...(mk ? { mk } : {}) });
     } else if (b?.k === "pre") {
       // Tabs are kept (expanded when laid out); other controls go.
-      const text = String(b.text ?? "").slice(0, 200_000).replace(/\r/g, "").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "");
+      const text = clean(b.text, 200_000);
       if (!text.trim()) continue;
       const lang = typeof b.lang === "string" && /^[\w+#.-]{1,30}$/.test(b.lang) ? b.lang : undefined;
       blocks.push({ k: "pre", text, ...base, ...(lang ? { lang } : {}), ...(mk ? { mk } : {}) });
@@ -247,10 +257,14 @@ export interface Cell {
   t: string;
   sgr: string;
   link?: number;
+  /** Not the article's own text (a gutter, a bullet, a rule): find skips it. */
+  lead?: true;
 }
 
 export interface Line {
   cells: Cell[];
+  /** It goes on in the middle of a word cut at the end of the line before. */
+  joins?: true;
   /** The block it belongs to (-1: the title and byline): keeps the place across reflows. */
   block: number;
 }
@@ -297,12 +311,14 @@ export function layout(a: Article, w: number): Layout {
     let cur: Cell[] = [];
     let used = 0;
     let n = 0;
+    let joins = false;
     let lastHref = "";
     let linkId = -1;
-    const emit = () => {
-      lines.push({ cells: [...prefix(n++), ...cur], block });
+    const emit = (midWord = false) => {
+      lines.push({ cells: [...prefix(n++), ...cur], block, ...(joins ? { joins } : {}) });
       cur = [];
       used = 0;
+      joins = midWord;
     };
     const add = (c: Cell) => {
       const last = cur[cur.length - 1];
@@ -330,7 +346,7 @@ export function layout(a: Article, w: number): Layout {
         // Longer than a line: cut between characters.
         for (const { segment } of segmenter.segment(c.t)) {
           const sw = width(segment);
-          if (used + sw > avail && cur.length) emit();
+          if (used + sw > avail && cur.length) emit(true);
           add({ ...c, t: segment });
           used += sw;
         }
@@ -371,7 +387,7 @@ export function layout(a: Article, w: number): Layout {
 
   // Gutters for quotes, indents for lists.
   const lead = (b: Block): { first: Cell[]; rest: Cell[]; w: number } => {
-    const quote: Cell[] = b.q ? [{ t: "│ ".repeat(b.q), sgr: "2" }] : [];
+    const quote: Cell[] = b.q ? [{ t: "│ ".repeat(b.q), sgr: "2", lead: true }] : [];
     let first = "";
     let rest = "";
     if (b.ind > 0) {
@@ -382,8 +398,8 @@ export function layout(a: Article, w: number): Layout {
     }
     const qw = b.q * 2;
     return {
-      first: [...quote, ...(first ? [{ t: first, sgr: "1" }] : [])],
-      rest: [...quote, ...(rest ? [{ t: rest, sgr: "" }] : [])],
+      first: [...quote, ...(first ? [{ t: first, sgr: "1", lead: true as const }] : [])],
+      rest: [...quote, ...(rest ? [{ t: rest, sgr: "", lead: true as const }] : [])],
       w: qw + width(first),
     };
   };
@@ -394,7 +410,7 @@ export function layout(a: Article, w: number): Layout {
     wrap(runs.map((r) => ({ ...r, s: (r.s ?? 0) & ~DIM })), avail, prefix, extra);
     if (lv <= 2) {
       const longest = Math.max(...lines.slice(start).map((l) => l.cells.reduce((a, c) => a + width(c.t), 0)));
-      lines.push({ cells: [{ t: (lv === 1 ? "━" : "─").repeat(Math.max(1, Math.min(w, longest))), sgr: lv === 1 ? "35" : "34" }], block });
+      lines.push({ cells: [{ t: (lv === 1 ? "━" : "─").repeat(Math.max(1, Math.min(w, longest))), sgr: lv === 1 ? "35" : "34", lead: true }], block });
     }
   };
 
@@ -461,12 +477,12 @@ export function layout(a: Article, w: number): Layout {
         wrap(b.c, avail, prefix, []);
         break;
       case "hr":
-        lines.push({ cells: [...l.rest, { t: "─".repeat(Math.min(avail, 40)), sgr: "2" }], block });
+        lines.push({ cells: [...l.rest, { t: "─".repeat(Math.min(avail, 40)), sgr: "2", lead: true }], block });
         break;
       case "pre": {
         let n = 0;
-        const gutter = (i: number): Cell[] => [...(i === 0 ? l.first : l.rest), { t: "▏ ", sgr: "2" }];
-        if (b.lang) lines.push({ cells: [...gutter(n++), { t: b.lang, sgr: "2;3" }], block });
+        const gutter = (i: number): Cell[] => [...(i === 0 ? l.first : l.rest), { t: "▏ ", sgr: "2", lead: true }];
+        if (b.lang) lines.push({ cells: [...gutter(n++), { t: b.lang, sgr: "2;3", lead: true }], block });
         const room = Math.max(1, avail - 2);
         for (const raw of b.text.split("\n")) {
           // Tabs to the next multiple of 4.
@@ -474,17 +490,19 @@ export function layout(a: Article, w: number): Layout {
           for (const ch of raw) line += ch === "\t" ? " ".repeat(4 - (width(line) % 4)) : ch;
           let piece = "";
           let pw = 0;
+          let joins: { joins?: true } = {};
           for (const { segment } of segmenter.segment(line)) {
             const sw = width(segment);
             if (pw + sw > room && piece) {
-              lines.push({ cells: [...gutter(n++), { t: piece, sgr: "33" }], block });
+              lines.push({ cells: [...gutter(n++), { t: piece, sgr: "33" }], block, ...joins });
+              joins = { joins: true };
               piece = "";
               pw = 0;
             }
             piece += segment;
             pw += sw;
           }
-          lines.push({ cells: [...gutter(n++), ...(piece ? [{ t: piece, sgr: "33" }] : [])], block });
+          lines.push({ cells: [...gutter(n++), ...(piece ? [{ t: piece, sgr: "33" }] : [])], block, ...joins });
         }
         break;
       }
@@ -582,6 +600,26 @@ const CSI = "\x1b[";
 const at = (row: number, col: number) => `${CSI}${row};${col}H`;
 const osc8 = (href: string) => `\x1b]8;;${href}\x1b\\`;
 
+/** Colours for what the terminal's 16 don't do well (escape sequences; "" leaves the terminal's own). */
+export interface Inks {
+  /** Code, and links: the terminal's yellow and blue, made readable on its background. */
+  code: string;
+  link: string;
+  /** Find's matches, and the current one. */
+  match: string;
+  current: string;
+}
+const PLAIN_INKS: Inks = { code: "", link: "", match: CSI + "30;43m", current: CSI + "30;45m" };
+
+/** A match of find in the laid out text: its pieces, by line (offsets in the line's own text). */
+interface Hit {
+  line: number;
+  parts: { line: number; a: number; b: number }[];
+}
+
+/** Scrollbar units per line (it works in finer steps than lines). */
+const UNITS = 8;
+
 /** What a reader pane shows: the laid out article and where it's scrolled to. */
 export class ReaderView {
   article: Article | null = null;
@@ -594,6 +632,10 @@ export class ReaderView {
   private rows = 1;
   /** Where the top is (block, and how far into it), kept across reflows and between visits. */
   private anchor: Position | null = null;
+  /** Find in page: what's looked for, and which match is the current one. */
+  private query = "";
+  private current = -1;
+  private hitsOf: { lay: Layout; query: string; hits: Hit[]; byLine: Map<number, { a: number; b: number; i: number }[]> } | null = null;
 
   constructor(public status: "loading" | "ready" = "loading") {}
 
@@ -603,6 +645,7 @@ export class ReaderView {
     this.article = null;
     this.lay = null;
     this.focus = -1;
+    this.clearFind();
   }
 
   setArticle(a: Article, url: string, at: Position | null = null): void {
@@ -694,6 +737,103 @@ export class ReaderView {
     return this.scroll(top - this.top);
   }
 
+  /** Lays the article out for a pane, as draw would: what's asked about it holds for that pane. */
+  fitPane(r: Rect): Layout | null {
+    this.rows = textRows(r);
+    const lay = this.layoutFor(r.cols);
+    if (lay) this.top = Math.min(this.top, this.maxTop());
+    return lay;
+  }
+
+  /** How far it's scrolled, for the pane's scrollbar. */
+  metrics(r: Rect): ScrollMetrics | null {
+    const lay = this.fitPane(r);
+    return lay && { y: this.top * UNITS, view: this.rows * UNITS, total: lay.lines.length * UNITS };
+  }
+
+  /** Where find's matches are, in the scrollbar's units. */
+  marks(): { ys: number[]; current?: number } {
+    const ys = this.hits().map((h) => h.line * UNITS);
+    return { ys, current: ys[this.current] };
+  }
+
+  /** The matches of the text looked for, in the current layout. */
+  private hits(): Hit[] {
+    const { lay, query } = this;
+    if (!lay || !query) return [];
+    if (this.hitsOf?.lay === lay && this.hitsOf.query === query) return this.hitsOf.hits;
+    const re = new RegExp(findPattern(query), "gi");
+    const hits: Hit[] = [];
+    // A block's lines are one text (a match may run over a line's end).
+    let text = "";
+    let starts: { line: number; at: number; len: number }[] = [];
+    const search = () => {
+      re.lastIndex = 0;
+      let k = 0;
+      for (let m; hits.length < FIND_LIMIT && (m = re.exec(text)); ) {
+        const end = m.index + m[0].length;
+        while (k + 1 < starts.length && starts[k + 1]!.at <= m.index) k++;
+        const parts: Hit["parts"] = [];
+        for (let j = k; j < starts.length && starts[j]!.at < end; j++) {
+          const l = starts[j]!;
+          const a = Math.max(0, m.index - l.at);
+          const b = Math.min(l.len, end - l.at);
+          if (b > a) parts.push({ line: l.line, a, b });
+        }
+        if (parts.length) hits.push({ line: parts[0]!.line, parts });
+      }
+      text = "";
+      starts = [];
+    };
+    lay.lines.forEach((l, i) => {
+      if (i && l.block !== lay.lines[i - 1]!.block) search();
+      const own = l.cells.filter((c) => !c.lead).map((c) => c.t).join("");
+      if (!own && l.cells.length) return search(); // (a rule, as under the title)
+      if (text && !l.joins) text += " ";
+      starts.push({ line: i, at: text.length, len: own.length });
+      text += own;
+    });
+    search();
+    const byLine = new Map<number, { a: number; b: number; i: number }[]>();
+    hits.forEach((h, i) => {
+      for (const { line, a, b } of h.parts) {
+        const on = byLine.get(line);
+        if (on) on.push({ a, b, i });
+        else byLine.set(line, [{ a, b, i }]);
+      }
+    });
+    this.hitsOf = { lay, query, hits, byLine };
+    return hits;
+  }
+
+  /** Finds `query` in the article (see findScript for `mode` and `index`); null until there's an article. */
+  find(r: Rect, query: string, mode: FindMode, index: number): FindResult | null {
+    if (!this.fitPane(r)) return null;
+    this.query = query;
+    const hits = this.hits();
+    const n = hits.length;
+    if (!n) {
+      this.current = -1;
+      return { total: 0, index: -1, ys: [] };
+    }
+    const below = hits.findIndex((h) => h.line >= this.top);
+    this.current = mode === "near" ? Math.max(0, below) : ((index % n) + n) % n;
+    if (mode !== "keep") {
+      const line = hits[this.current]!.line;
+      if (line < this.top || line >= this.top + this.rows) this.scrollTo(line - Math.floor(this.rows / 2));
+    }
+    return { total: n, index: this.current, ys: this.marks().ys };
+  }
+
+  /** Forgets what find looked for; false if it had nothing. */
+  clearFind(): boolean {
+    const had = !!this.query;
+    this.query = "";
+    this.current = -1;
+    this.hitsOf = null;
+    return had;
+  }
+
   /** Moves the Tab focus to the next (or previous) link, scrolling it into view. */
   moveFocus(dir: 1 | -1): boolean {
     const links = this.lay?.links ?? [];
@@ -734,23 +874,34 @@ export class ReaderView {
     return null;
   }
 
-  /** Draws the pane: the text column centred, and a status line at the bottom. */
-  draw(r: Rect, hint: string, selecting: boolean): string {
+  /**
+   * Draws the pane: the text column centred, and a status line at the
+   * bottom. `from` and `to`: only these of its rows (0-based, `to` not included).
+   */
+  draw(r: Rect, hint: string, selecting: boolean, inks: Inks = PLAIN_INKS, from = 0, to = r.rows): string {
     const statusRows = r.rows - textRows(r);
-    this.rows = textRows(r);
-    const lay = this.layoutFor(r.cols);
-    if (lay) this.top = Math.min(this.top, this.maxTop());
+    const lay = this.fitPane(r);
+    this.hits();
     const left = lay ? Math.floor((r.cols - lay.width) / 2) : 2;
     let s = "";
-    for (let i = 0; i < this.rows; i++) {
+    for (let i = from; i < Math.min(to, this.rows); i++) {
       s += at(r.row + i, r.col) + CSI + "0m";
       let body = "";
       let used = 0;
       if (lay) {
+        const found = this.hitsOf?.byLine.get(this.top + i);
+        let off = 0;
         for (const c of lay.lines[this.top + i]?.cells ?? []) {
           const sgr = c.link !== undefined && c.link === this.focus ? (c.sgr ? c.sgr + ";7" : "7") : c.sgr;
+          const params = c.sgr.split(";");
+          const ink = params.includes("34") ? inks.link : params.includes("33") ? inks.code : "";
           const href = c.link !== undefined ? lay.links[c.link]?.href : undefined;
-          body += CSI + "0" + (sgr ? ";" + sgr : "") + "m" + (href ? osc8(href) + c.t + osc8("") : c.t);
+          let t = c.t;
+          if (found && !c.lead) {
+            t = this.highlight(c.t, off, found, inks, CSI + "0" + (sgr ? ";" + sgr : "") + "m" + ink);
+            off += c.t.length;
+          }
+          body += CSI + "0" + (sgr ? ";" + sgr : "") + "m" + ink + (href ? osc8(href) + t + osc8("") : t);
           used += width(c.t);
         }
       } else if (i === 1) {
@@ -761,7 +912,7 @@ export class ReaderView {
       const pad = Math.max(0, Math.min(left, r.cols - used));
       s += " ".repeat(pad) + body + CSI + "0m" + " ".repeat(Math.max(0, r.cols - pad - used));
     }
-    if (statusRows) {
+    if (statusRows && from < r.rows && to >= r.rows) {
       const total = lay?.lines.length ?? 0;
       const pct = total <= this.rows ? 100 : Math.round(((this.top + this.rows) / total) * 100);
       const text = selecting
@@ -771,6 +922,22 @@ export class ReaderView {
       s += at(r.row + r.rows - 1, r.col) + CSI + (selecting ? "0;7m" : "0;2m") + shown + CSI + "0m";
     }
     return s;
+  }
+
+  /** A cell's text (`off`: where it starts in its line's) with find's matches in their colours; `back` returns to its own. */
+  private highlight(t: string, off: number, found: { a: number; b: number; i: number }[], inks: Inks, back: string): string {
+    let s = "";
+    let on: "" | "match" | "current" = "";
+    for (const { segment, index } of segmenter.segment(t)) {
+      const a = off + index;
+      // (Whole characters: a match can start or end inside one.)
+      const hits = found.filter((h) => h.a < a + segment.length && h.b > a);
+      const next = !hits.length ? "" : hits.some((h) => h.i === this.current) ? "current" : "match";
+      if (next !== on) s += back + (next ? inks[next] : "");
+      on = next;
+      s += segment;
+    }
+    return on ? s + back : s;
   }
 }
 
@@ -813,6 +980,10 @@ export interface ReaderHost<P extends ReaderPage> {
   isOpen(page: P): boolean;
   /** A navigation of the page has started and not yet committed (its old document still answers). */
   navigating(page: P): boolean;
+  /** The page's article came and is shown (an open find bar looks in it). */
+  arrived(page: P): void;
+  /** A right-click at a cell of the pane, on a link or not. */
+  menu(page: P, href: string | null, col: number, row: number): void;
   /** Reader mode went on (the picture must go) or off (the picture comes back). */
   shown(page: P, on: boolean): void;
   /** The pane's text changed (scrolled, article arrived). */
@@ -1050,7 +1221,8 @@ export class ReaderMode<P extends ReaderPage> {
       const left = until - Date.now();
       if (left <= 0) return null;
       try {
-        article = parseArticle(await this.evaluate(page, EXTRACT_JS, Math.min(15_000, left)));
+        const found = await this.evaluate(page, EXTRACT_JS, Math.min(15_000, left));
+        article = parseArticle(found, /^file:/i.test(s.doc || page.url));
       } catch (e) {
         if (until - Date.now() <= 0) return null;
         this.host.log(`reader: ${e}`);
@@ -1075,6 +1247,7 @@ export class ReaderMode<P extends ReaderPage> {
     if (s.jump !== null) view.scrollToId(s.jump);
     s.jump = null;
     this.host.redraw(page);
+    this.host.arrived(page);
     return true;
   }
 
@@ -1181,7 +1354,7 @@ export class ReaderMode<P extends ReaderPage> {
     switch (combo) {
       case "j": case "arrowdown": moved = v.scroll(1); break;
       case "k": case "arrowup": moved = v.scroll(-1); break;
-      case "space": case "pagedown": case "ctrl+d": case "ctrl+f": moved = v.scroll(Math.max(1, rows - 2)); break;
+      case "space": case "pagedown": case "ctrl+d": moved = v.scroll(Math.max(1, rows - 2)); break;
       case "shift+space": case "pageup": case "ctrl+u": case "b": moved = v.scroll(-Math.max(1, rows - 2)); break;
       case "g": case "home": moved = v.scrollTo(0); break;
       case "shift+g": case "end": moved = v.scrollTo(Number.MAX_SAFE_INTEGER); break;
@@ -1197,15 +1370,8 @@ export class ReaderMode<P extends ReaderPage> {
         if (href) this.host.openInBackground(href);
         break;
       }
-      case "s":
-        if (v.article) this.select(page);
-        break;
-      case "y":
-        if (v.article) {
-          this.host.copy(toMarkdown(v.article));
-          this.host.toast("Copied the article as Markdown");
-        }
-        break;
+      case "s": this.selectText(page); break;
+      case "y": this.copy(page); break;
       case "escape":
         if (v.focus >= 0) {
           v.focus = -1;
@@ -1217,29 +1383,73 @@ export class ReaderMode<P extends ReaderPage> {
     return true;
   }
 
+  /** Lets go of the mouse, so the terminal can select the article's text. */
+  selectText(page: P): void {
+    if (this.state.get(page)?.view?.article) this.select(page);
+  }
+
+  /** Copies the whole article as Markdown. */
+  copy(page: P): void {
+    const a = this.state.get(page)?.view?.article;
+    if (!a) return;
+    this.host.copy(toMarkdown(a));
+    this.host.toast("Copied the article as Markdown");
+  }
+
+  /** What the pane's scrollbar shows: how far the article is scrolled, and find's matches in it. */
+  bar(page: P, rect: Rect): { m: ScrollMetrics | null; marks?: number[]; current?: number } {
+    const v = this.state.get(page)?.view;
+    const m = v?.metrics(rect) ?? null;
+    if (!v || !m) return { m };
+    const { ys, current } = v.marks();
+    return { m, marks: ys, current };
+  }
+
+  /** Scrolls by lines, or by panes of text. */
+  scroll(page: P, by: number, unit: "lines" | "pages", rect: Rect): void {
+    const v = this.state.get(page)?.view;
+    if (v?.scroll(unit === "pages" ? by * Math.max(1, textRows(rect) - 2) : by)) this.host.redraw(page);
+  }
+
+  /** Scrolls to a place on the scrollbar (in the units of bar's metrics). */
+  scrollTo(page: P, y: number): void {
+    if (this.state.get(page)?.view?.scrollTo(Math.round(y / UNITS))) this.host.redraw(page);
+  }
+
+  /** Finds text in the article instead of the page (see ReaderView.find). */
+  find(page: P, rect: Rect, query: string, mode: FindMode, index: number): FindResult | null {
+    return this.state.get(page)?.view?.find(rect, query, mode, index) ?? null;
+  }
+
+  /** The find bar closed: no more highlights. */
+  clearFind(page: P): void {
+    if (this.state.get(page)?.view?.clearFind()) this.host.redraw(page);
+  }
+
   /** A mouse event over a reader pane. */
   mouse(page: P, ev: MouseEvent, col: number, row: number, rect: Rect): void {
     const v = this.state.get(page)?.view;
     if (!v) return;
     if (ev.action === "wheel") {
-      if ((ev.wheel === "up" || ev.wheel === "down") && v.scroll(ev.wheel === "up" ? -3 : 3)) this.host.redraw(page);
+      if (ev.wheel === "up" || ev.wheel === "down") this.scroll(page, ev.wheel === "up" ? -3 : 3, "lines", rect);
       return;
     }
     if (ev.action !== "press") return;
     const href = v.linkAt(rect, col, row);
+    if (ev.button === 2) return this.host.menu(page, href, col, row);
     if (!href) return;
     if (ev.button === 1 || (ev.button === 0 && ev.mods.ctrl)) this.host.openInBackground(href);
     else if (ev.button === 0) this.host.navigate(page, href);
   }
 
   /** The pane's text. */
-  draw(page: P, rect: Rect, hint: string): string {
+  draw(page: P, rect: Rect, hint: string, inks: Inks, from = 0, to = rect.rows): string {
     const v = this.state.get(page)?.view;
-    return v ? v.draw(rect, hint, this.selecting === page) : "";
+    return v ? v.draw(rect, hint, this.selecting === page, inks, from, to) : "";
   }
 }
 
 /** The keys a reader pane lists in its status line (`toggle`: how to get back to the page). */
 export function readerHint(toggle: string): string {
-  return `j/k Space scroll · Tab/Enter links · s select · y copy · Esc or ${toggle}: page`;
+  return `Esc or ${toggle}: page · j/k Space scroll · Tab/Enter links · Ctrl+F find · s select · y copy`;
 }
