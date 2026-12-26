@@ -419,8 +419,8 @@ export class App {
   private mode: Mode = "normal";
   private prompt: Prompt | null = null;
   private spaceCursor = 0;
-  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. */
-  private toast: { text: string; until: number; nav?: boolean; tab?: Page } | null = null;
+  /** `nav`: only says a page is loading or loaded, or gives a hint (any other toast outranks it). `tab`: says that page's tab shows. `hint`: says how to get the bars, since then. */
+  private toast: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -1789,7 +1789,7 @@ export class App {
       // (The bars showed any update news so far.)
       if (redraw) this.newsSaid = this.newsKey();
       // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
-      if (next) this.hinted = this.navToast(this.chromelessHint(), 2500) || this.hinted;
+      if (next) this.navToast(this.chromelessHint(), 2500, true);
       else if (this.toast?.text === this.chromelessHint()) this.toast = null;
       if (redraw) this.relayoutAndRedraw();
     }
@@ -1800,6 +1800,11 @@ export class App {
     return `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
   }
 
+  /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
+  private noteHint(): void {
+    if (this.toast?.hint && Date.now() - this.toast.hint > 800) this.hinted = true;
+  }
+
   /** The hint was shown since this session started (termium --chromeless: with the first page's title, or its first address box). */
   private hinted = false;
 
@@ -1808,9 +1813,10 @@ export class App {
     if (!displayUrl(page)) return;
     if (this.toast?.tab === page && this.toastShows()) return this.sayTab();
     const title = pageTitle(page);
+    this.noteHint();
     if (this.hinted) return void this.navToast(title, 1500);
     const hint = ` · ${this.leaderLabel()} F shows the bars`;
-    this.hinted = this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
+    this.navToast(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
 
   /** Chromeless: something needs the address line for now (a toast, a question, a key prefix). */
@@ -3051,7 +3057,10 @@ export class App {
       }
       const style = index === p.sel ? bg(C.hover) + fg(C.text) + BOLD : panel;
       // (An address keeps its end, where pages of one site differ.)
-      const hint = item.kind === "history" ? truncateStart(item.hint ?? "", Math.floor(boxW / 2)) : truncate(item.hint ?? "", Math.floor(boxW / 2));
+      let keys = item.hint ?? "";
+      // Short of room, "^Space v" rather than cutting what the action is.
+      if (item.kind === "action" && width(item.text) + width(keys) + 6 > boxW) keys = keys.replaceAll(this.leaderLabel(), this.leaderLabel(true));
+      const hint = (item.kind === "history" ? truncateStart : truncate)(keys, Math.floor(boxW / 2));
       const textW = Math.max(1, boxW - 4 - (hint ? width(hint) + 2 : 0));
       s += at(row, left) + style + fg(index === p.sel ? C.accent : C.dim) + ` ${icons[item.kind]} ` +
         fg(C.text) + fit(item.text, textW) + RESET + style + "\x1b[22m" + dim + (hint ? `  ${hint}` : "") + " " + RESET;
@@ -3639,13 +3648,13 @@ export class App {
     return s + RESET;
   }
 
-  /** A loading / loaded toast (or a hint): never in place of another toast still showing (then false). */
-  private navToast(text: string, ms: number): boolean {
+  /** A loading / loaded toast (or a hint): never in place of another toast still showing. */
+  private navToast(text: string, ms: number, hint = false): void {
     const t = this.toast;
-    if (t && !t.nav && t.until > Date.now()) return false;
+    if (t && !t.nav && t.until > Date.now()) return;
     this.showToast(text, ms);
     this.toast!.nav = true;
-    return true;
+    if (hint) this.toast!.hint = Date.now();
   }
 
   /** Chromeless, there's no tab bar to say which tab shows: a toast does. (Call before the redraw: one redraw shows it.) */
@@ -3661,6 +3670,7 @@ export class App {
   }
 
   showToast(text: string, ms = 3000): void {
+    this.noteHint();
     this.toast = { text, until: Date.now() + ms };
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastTimer = setTimeout(() => this.queueChrome(), ms + 20);
@@ -4064,7 +4074,8 @@ export class App {
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
-    if (this.chromeless && !this.hinted) this.hinted = this.navToast(this.chromelessHint(), 4000);
+    this.noteHint();
+    if (this.chromeless && !this.hinted) this.navToast(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 
@@ -4695,6 +4706,7 @@ export class App {
     }
     if (row === 1 && this.strip && this.stripIsToast()) {
       // It may have come up just under the pointer: a click only puts it away.
+      this.noteHint();
       this.toast = null;
       this.queueChrome();
       return true;
