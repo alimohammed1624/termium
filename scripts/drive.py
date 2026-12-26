@@ -67,8 +67,18 @@ def mods_value(mods: set[str]) -> int:
     return v + 1
 
 
+def _crop(kv: dict) -> tuple[int, int, int, int]:
+    """The part of a picture a graphics command shows (x, y, w, h)."""
+    return tuple(int(kv.get(k, "0")) for k in "xywh")
+
+
+def _cut(im: Image.Image, part) -> Image.Image:
+    x, y, w, h = part
+    return im.crop((x, y, min(im.width, x + w) if w else im.width, min(im.height, y + h) if h else im.height)) if any(part) else im
+
+
 class Term:
-    def __init__(self, argv, cols=160, rows=45, cell_w=10, cell_h=20, cwd=None, env=None, passthrough=False):
+    def __init__(self, argv, cols=160, rows=45, cell_w=10, cell_h=20, cwd=None, env=None, passthrough=False, colors=None):
         """With passthrough, run inside a real terminal: the child's output goes
         to our stdout and the terminal's replies come back from our stdin, so the
         real terminal renders and answers; scripted input is mixed in.
@@ -80,6 +90,9 @@ class Term:
         XDG_STATE_HOME default to private ones as well (profiles, logs), all
         under one temp dir removed on close or when Python exits."""
         self.passthrough = passthrough
+        # The terminal's colors, answered to OSC 10/11/4 queries: {"fg": "rrggbb",
+        # "bg": ..., "ansi": {12: ...}}. None: the queries go unanswered.
+        self.colors = colors
         env = dict(env or {})
         # No update check (GitHub, and an update box taking keys) unless a
         # test asks for one (tests/update.py, with a fake GitHub).
@@ -105,6 +118,10 @@ class Term:
         # z-index of each placement: termium places a page's full frame at 0
         # and patches (changed regions, issue #5) over it at z > 0.
         self.zindex: dict[int, int] = {}
+        # Every placement of each image, by placement id: (row, col, cols, rows) and the part of
+        # the picture shown there in pixels (x, y, w, h; 0 for w or h: up to the edge).
+        # `placements` has only an image's last one.
+        self.pieces: dict[int, dict[int, tuple[tuple[int, int, int, int], tuple[int, int, int, int]]]] = {}
         # Virtual placements (U=1, shown through unicode placeholder cells): id -> (cols, rows)
         self.virtual: dict[int, tuple[int, int]] = {}
         # Graphics commands that arrived in the middle of a chunked transfer
@@ -209,12 +226,10 @@ class Term:
         hold = b""
         if start >= 0 and buf.find(b"\x1b\\", start) < 0:
             buf, hold = buf[:start], buf[start:]
-        elif buf.endswith(b"\x1b"):
-            # Could be the start of an APC split across reads.
-            buf, hold = buf[:-1], b"\x1b"
-        elif m := re.search(rb"\x1b\[[?0-9;]*$", buf):
-            # A cursor move split across reads: whole, or a picture after it lands at the old cursor.
-            buf, hold = buf[:m.start()], buf[m.start():]
+        elif cut := re.search(rb"\x1b(\[[0-9:;<=>?]*)?$", buf):
+            # The start of an APC, or of a CSI (a colour, rewritten below; a cursor move, which
+            # a picture after it needs whole), split across reads.
+            buf, hold = buf[:cut.start()], cut.group(0)
         self._answer_queries(buf)
         text = bytearray()
         pos = 0
@@ -281,6 +296,14 @@ class Term:
             replies += f"\x1b[6;{self.cell_h};{self.cell_w}t".encode()
         if b"\x1b[14t" in data:
             replies += f"\x1b[4;{self.rows * self.cell_h};{self.cols * self.cell_w}t".encode()
+        if self.colors:
+            for m in re.finditer(rb"\x1b\](10|11|4;(\d+));\?(?:\x1b\\|\x07)", data):
+                which = m.group(1)
+                c = (self.colors.get("fg") if which == b"10" else self.colors.get("bg") if which == b"11"
+                     else self.colors.get("ansi", {}).get(int(m.group(2))))
+                if c:
+                    spec = "rgb:" + "/".join(c[i:i + 2] * 2 for i in (0, 2, 4))
+                    replies += b"\x1b]" + which + b";" + spec.encode() + b"\x1b\\"
         if re.search(rb"\x1b\[0?c", data):
             replies += b"\x1b[?62;22c"
         if replies:
@@ -296,12 +319,15 @@ class Term:
                     self.images.clear()
                     self.placements.clear()
                     self.zindex.clear()
+                    self.pieces.clear()
                     self.virtual.clear()
                 elif d in ("I", "i"):
                     i = int(kv.get("i", "0"))
-                    self.images.pop(i, None)
+                    if d == "I":  # ("i": the terminal keeps the picture, to be placed again)
+                        self.images.pop(i, None)
                     self.placements.pop(i, None)
                     self.zindex.pop(i, None)
+                    self.pieces.pop(i, None)
                     self.virtual.pop(i, None)
             return
         if self._loading and not (a is None and set(kv) <= {"m", "q"}):
@@ -316,8 +342,11 @@ class Term:
             with self.lock:
                 if i in self.images:
                     self.placements[i] = (*self._cursor, int(kv.get("c", "0")), int(kv.get("r", "0")))
+                    self.pieces.setdefault(i, {})[int(kv.get("p", "0"))] = (self.placements[i], _crop(kv))
+                    self.zindex[i] = int(kv.get("z", "0"))
                     self.virtual.pop(i, None)
-                    self.frames += 1
+                    if self.zindex[i] == 0:
+                        self.frames += 1
             return
         key = "cur"
         if a in ("T", "t"):
@@ -333,6 +362,7 @@ class Term:
             self._pending_apc[key] = payload
             self._pending_meta = (int(kv["i"]), self._cursor, int(kv.get("c", "0")), int(kv.get("r", "0")))
             self._pending_z = int(kv.get("z", "0"))
+            self._pending_piece = (int(kv.get("p", "0")), _crop(kv))
             self._pending_kind = "virtual" if kv.get("U") == "1" else "place" if a == "T" else "store"
             self._pending_format = (kv.get("f", "32"), int(kv.get("s", "0")), int(kv.get("v", "0")))
         else:
@@ -349,6 +379,7 @@ class Term:
             i, (row, col), c, r = self._pending_meta
             with self.lock:
                 self.images[i] = data
+                self.pieces.pop(i, None)
                 if self._pending_kind == "virtual":
                     self.virtual[i] = (c, r)
                     self.placements.pop(i, None)
@@ -356,6 +387,7 @@ class Term:
                 elif self._pending_kind == "place":
                     self.placements[i] = (row, col, c, r)
                     self.zindex[i] = self._pending_z
+                    self.pieces[i] = {self._pending_piece[0]: (self.placements[i], self._pending_piece[1])}
                     self.virtual.pop(i, None)
                     if self._pending_z == 0 or not self._patch_counted:
                         self.frames += 1
@@ -481,17 +513,23 @@ class Term:
             if not items:
                 return None
             i, (row, col, cols, rows) = max(items)
-            im = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
+            im = self._picture(i)
             sx, sy = im.width / (cols * self.cell_w), im.height / (rows * self.cell_h)
             for j in sorted(self.placements):
                 pr, pc, pcols, prows = self.placements[j]
                 if self.zindex.get(j, 0) > 0 and row <= pr and col <= pc and pr + prows <= row + rows and pc + pcols <= col + cols:
-                    patch = Image.open(io.BytesIO(self.images[j])).convert("RGBA")
+                    patch = self._picture(j)
                     w, h = round(pcols * self.cell_w * sx), round(prows * self.cell_h * sy)
                     patch = patch.resize((w, h)) if patch.size != (w, h) else patch
                     # Over the frame as a terminal blends it: what the patch leaves transparent shows the frame.
                     im.alpha_composite(patch, (round((pc - col) * self.cell_w * sx), round((pr - row) * self.cell_h * sy)))
             return im.convert("RGB")
+
+    def _picture(self, i: int) -> Image.Image:
+        """Image `i` as placed: the part shown, if it's in one piece (whole otherwise). Call with the lock held."""
+        im = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
+        parts = list(self.pieces.get(i, {}).values())
+        return _cut(im, parts[0][1]) if len(parts) == 1 else im
 
     def shot(self, path: str):
         """Composite text (with colors) and images into a PNG like the terminal would show."""
@@ -517,10 +555,10 @@ class Term:
                     if cell.data.strip():
                         draw.text((x * cw, y * ch + ch * 0.12), cell.data, font=font, fill=fgc)
             for i in sorted(self.placements, key=lambda i: (self.zindex.get(i, 0), i)):
-                row, col, c, r = self.placements[i]
-                im = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
-                im = im.resize((c * cw, r * ch))
-                img.paste(im, ((col - 1) * cw, (row - 1) * ch), im)  # transparent pixels show what's below
+                whole = Image.open(io.BytesIO(self.images[i])).convert("RGBA")
+                for (row, col, c, r), part in self.pieces[i].values():
+                    im = _cut(whole, part).resize((c * cw, r * ch))
+                    img.paste(im, ((col - 1) * cw, (row - 1) * ch), im)  # transparent pixels show what's below
             scaled = {}
             for y, x, i, pr, pc in self._placeholder_cells():
                 if i not in scaled:
@@ -650,7 +688,13 @@ class Term:
 
     def _cleanup(self):
         if self.own_runtime:
-            self.stop_server()
+            # Every session in it, whatever its name: one detached, or left asking "Quit anyway?", still runs.
+            try:
+                names = [f[:-4] for f in os.listdir(os.path.join(self.runtime_dir, "termium")) if f.endswith(".pid")]
+            except OSError:
+                names = []
+            for name in names:
+                self.stop_server(name)
         if self.own_root:
             shutil.rmtree(self.own_root, ignore_errors=True)
             self.own_root = None
