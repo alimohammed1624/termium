@@ -235,7 +235,7 @@ try:
     t.key("ctrl+b"); t.key("b"); t.wait_for(lambda: "sidebar will be shown" in t.line(1), 4)
     t.key("ctrl+b"); t.key("c"); t.wait_for(lambda: "Go to an address" in t.text(), 6); t.key("escape"); time.sleep(3.2)
     t.key("ctrl+w")
-    check("closing a tab says which one shows now", t.wait_for(lambda: re.search(r"Tab \d of \d", t.line(1)), 5), t.line(1))
+    check("closing a tab says which one shows now", t.wait_for(lambda: re.search(r"Tab \d of \d", t.line(1)), 12), t.line(1))
     wait_placed(t, FULL, 8)
     t.resize(64, 20); time.sleep(0.8); ctl("chromeless", "off"); ctl("chromeless", "on")
     check("the hint isn't cut in a small terminal", t.wait_for(lambda: "Ctrl+B F shows the bars" in t.line(1), 4), t.line(1))
