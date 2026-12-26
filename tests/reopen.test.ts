@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REPLAY_BACK, REPLAY_FORWARD, countLeaves, mapLeaves, replayPlan } from "../src/reopen";
+import { REPLAY_BACK, REPLAY_FORWARD, countLeaves, isBlank, mapLeaves, moveTo, posAt, replayPlan } from "../src/reopen";
 
 const blank = (u: string) => u.startsWith("about:blank");
 const h = (urls: string[], currentIndex: number) => ({ currentIndex, entries: urls.map((url) => ({ url })) });
@@ -36,4 +36,16 @@ describe("leaves", () => {
       dir: "h", ratio: 0.5, a: { url: "0a" }, b: { dir: "v", ratio: 0.3, a: { url: "1b" }, b: { url: "2c" } },
     });
   });
+});
+
+test("order keys: new ones go between, and moving keeps the places", () => {
+  const list = [{ n: "a", pos: 0 }, { n: "b", pos: 1 }, { n: "c", pos: 2.5 }];
+  expect([posAt(list, 0), posAt(list, 1), posAt(list, 3), posAt([], 0)]).toEqual([-1, 0.5, 3.5, 0]);
+  moveTo(list, 2, 0);
+  expect(list).toEqual([{ n: "c", pos: 0 }, { n: "a", pos: 1 }, { n: "b", pos: 2.5 }]);
+});
+
+test("blank tabs", () => {
+  expect(isBlank({ url: "" })).toBe(true);
+  expect(isBlank({ dir: "h", ratio: 0.5, a: { url: "" }, b: { url: "x" } })).toBe(false);
 });

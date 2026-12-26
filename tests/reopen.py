@@ -303,6 +303,47 @@ try:
         t.key("ctrl+w"); wait(lambda: all(x[2] != r for x in tabs()))
     t.write("\x1b[116;6u\x1b[116;6u\x1b[116;6u")
     check("three at once come back in their order", wait(lambda: tabs() == order, 30), (tabs(), order))
+
+    # 11. Tabs put in another order by dragging: a closed one goes back to where it was then.
+    t.key("ctrl+b"); t.key("shift+n"); time.sleep(0.6); t.type(f"{BASE}?m=1"); t.key("enter"); wait(lambda: active()[2] == "m=1")
+    for r in ("m=2", "m=3"):
+        new_tab(f"{BASE}?{r}")
+    mspace = active()[0]
+    mine = lambda: [x[2] for x in tabs() if x[0] == mspace]
+    def tab_x(i):
+        """Pixel x in the middle of the i-th tab on the tab bar."""
+        l = t.line(1); at = 22
+        for _ in range(i - 1): at = l.index("│", at) + 1
+        return (at + l.index("│", at)) * t.cell_w // 2
+    x3, x1 = tab_x(3), tab_x(1)
+    t.mouse(x3, 8, 0, "press")
+    for x in range(x3, x1 - 60, -10): t.mouse(x, 8, 0, "drag"); time.sleep(0.02)
+    t.mouse(x1 - 60, 8, 0, "release")
+    check("dragged the last tab to the front", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 5), mine())
+    t.key("ctrl+b"); t.key("2"); wait(lambda: active()[2] == "m=1")
+    t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=2"])
+    t.key("ctrl+shift+t")
+    check("...a tab closed then goes back between the same two", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 15), mine())
+
+    # 12. "Close other tabs": one Undo brings them all back, in order.
+    t.wait_for(lambda: "Undo" not in t.text(), 10); time.sleep(1)
+    t.click(tab_x(2), 8, button=2)
+    t.wait_text("Close other tabs", 5)
+    col, row = toast_cell("Close other tabs")
+    t.click_cell(col + 3, row)
+    check("the others close, as one thing to undo", wait(lambda: mine() == ["m=1"]) and t.wait_text("Closed 2 tabs", 5) and t.text().count("Undo") == 1, (mine(), t.notes()))
+    col, row = toast_cell("Undo")
+    t.click(col * t.cell_w + 3, (row - 1) * t.cell_h + 8)
+    check("...and all come back in their places", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 20) and active()[2] == "m=1", (mine(), active()))
+
+    # 13. A blank tab isn't worth keeping; the palette has the command too.
+    t.key("ctrl+w"); wait(lambda: mine() == ["m=3", "m=2"])
+    t.wait_for(lambda: "Undo" not in t.text(), 10)
+    t.key("ctrl+t"); wait(lambda: len(mine()) == 3); t.key("escape"); time.sleep(0.3)
+    t.key("ctrl+w"); wait(lambda: len(mine()) == 2); time.sleep(0.5)
+    check("closing a blank tab offers nothing", "Undo" not in t.text(), t.notes())
+    t.key("ctrl+l"); t.wait_text("Go to an address", 5); t.type("reopen"); time.sleep(0.5); t.key("down"); t.key("enter")
+    check("the palette's 'Reopen closed tab or space' brings back the one before it", wait(lambda: mine() == ["m=3", "m=1", "m=2"], 15), (mine(), t.text()[:900]))
 finally:
     t.close()
     srv.shutdown()

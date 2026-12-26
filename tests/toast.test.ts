@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { TOAST_MAX_COLS, layoutToasts, pause, remaining, resume, timerBar, wrap, type Toast } from "../src/toast";
+import { TOAST_MAX_COLS, layoutToasts, pause, remaining, resume, timerBar, wrap, type Toast, dropToast } from "../src/toast";
 import { width } from "../src/text";
 
 const toast = (id: number, text: string, ms = 3000, label?: string): Toast => ({
@@ -96,4 +96,28 @@ describe("layoutToasts", () => {
     expect(1 + width(w!.lines[0]!) + width(w!.action) + width(w!.close)).toBeLessThanOrEqual(w!.cols);
     expect(w!.actionHit![1]).toBeLessThanOrEqual(w!.col + w!.cols - width(w!.close));
   });
+});
+
+test("too many toasts: the oldest plain one goes, not one hovered or with an action", () => {
+  const t = (id: number, action = false): Toast => ({ id, text: `${id}`, ms: 1, left: 1, since: 0, action: action ? { label: "Undo", run() {} } : undefined });
+  const [a, b, c] = [t(1, true), t(2), t(3)];
+  expect(dropToast([a, b, c, t(4)], null)).toBe(b);
+  expect(dropToast([a, b, c, t(4)], b)).toBe(c);
+  expect(dropToast([a, t(4)], null)).toBe(a);
+  const d = t(5, true);
+  expect(dropToast([a, d, t(6)], a)).toBe(d);
+  expect(dropToast([a, t(4)], a)).toBe(a);
+});
+
+test("where not all fit, one with an action is shown before plain ones", () => {
+  const t = (id: number, action = false): Toast => ({ id, text: `toast ${id}`, ms: 1, left: 1, since: 0, action: action ? { label: "Undo", run() {} } : undefined });
+  const area = { row: 3, col: 1, cols: 80, rows: 6 }; // room for two
+  expect(layoutToasts([t(1, true), t(2), t(3)], area, 1).map((b) => b.toast.id)).toEqual([3, 1]);
+  expect(layoutToasts([t(1), t(2), t(3)], area, 1).map((b) => b.toast.id)).toEqual([3, 2]);
+  expect(layoutToasts([t(1)], { ...area, rows: 1 }, 1)).toEqual([]);
+  expect(layoutToasts([t(1), { ...t(2), text: "word ".repeat(40) }], { ...area, rows: 3 }, 1)).toEqual([]);
+});
+
+test("control characters don't cut the text short", () => {
+  expect(wrap("saved x\x1b[31mred\x9b.txt", 60, 3)).toEqual(["saved x [31mred .txt"]);
 });

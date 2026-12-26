@@ -55,3 +55,24 @@ export function mapLeaves(n: SavedNode, url: (i: number, old: string) => string,
 export function countLeaves(n: SavedNode): number {
   return "url" in n ? 1 : countLeaves(n.a) + countLeaves(n.b);
 }
+
+/** Nothing in it but blank pages. */
+export function isBlank(n: SavedNode): boolean {
+  return "url" in n ? !n.url : isBlank(n.a) && isBlank(n.b);
+}
+
+/** An order key for something put at `index` in `list`: between its neighbours' keys. */
+export function posAt(list: { pos: number }[], index: number): number {
+  const a = list[index - 1]?.pos;
+  const b = list[index]?.pos;
+  if (a !== undefined && b !== undefined) return (a + b) / 2;
+  return a !== undefined ? a + 1 : b !== undefined ? b - 1 : 0;
+}
+
+/** Moves an item of `list`; the order keys stay in place, so closed ones still fit between the same places. */
+export function moveTo(list: { pos: number }[], from: number, to: number): void {
+  const keys = list.map((t) => t.pos);
+  const [item] = list.splice(from, 1);
+  list.splice(to, 0, item!);
+  list.forEach((t, i) => (t.pos = keys[i]!));
+}

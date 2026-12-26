@@ -45,7 +45,7 @@ def page_eval(expr):
 def hover(col, row):
     t.mouse((col - 1) * t.cell_w + 3, (row - 1) * t.cell_h + 3, action="move")
 
-t2 = None
+t2 = t3 = None
 t = Term(["bun", os.path.join(ROOT, "src/main.ts"), "--profile", profile,
           f"http://127.0.0.1:{PORT}/page.html"], cols=COLS, rows=ROWS, cwd=ROOT)
 try:
@@ -101,12 +101,51 @@ try:
     time.sleep(0.5)
     check("the corner is clear again", not any("▂" in l for l in t.screen.display[ROWS - 6:]), t.screen.display[ROWS - 6:])
 
+    # A double-click dismisses one toast; its second click doesn't reach the page.
+    hover(10, 10)
+    page_eval("window.__ev = []; 1")
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    col, row = toast_cell("Update news")
+    x, y = (col + 1) * t.cell_w + 5, (row - 1) * t.cell_h + 8
+    page_eval("(document.documentElement.addEventListener('mouseleave', () => { window.__left = 1; }), 1)")
+    t.mouse(400, y, action="move"); time.sleep(0.2); t.mouse(x, y, action="move"); time.sleep(0.3)
+    check("the page's hover ends as the pointer moves onto a toast", page_eval("window.__left") == 1)
+    t.click(x, y); time.sleep(0.2); t.click(x + t.cell_w, y); time.sleep(0.25); t.click(x, y); time.sleep(0.4)
+    check("a double or triple click on a toast: the page gets none of it", OFF not in t.text() and page_eval("__ev") == [], page_eval("__ev"))
+    time.sleep(0.5)
+
+    # A pointer left still on a toast holds it for a while, not forever.
+    t.key("ctrl+a"); t.key("ctrl+c"); t.wait_text("Copied", 5)
+    col, row = toast_cell("Copied"); hover(col + 2, row)
+    time.sleep(5)
+    check("a pointer still on a toast holds it", rows_with("Copied"))
+    check("...but not forever", t.wait_for(lambda: not rows_with("Copied"), 9))
+    hover(10, 10)
+
+    # A new toast doesn't move the one the pointer is on (a click meant for it would miss).
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    col, row = toast_cell("Update news"); hover(col + 2, row); time.sleep(0.2)
+    t.key("ctrl+a"); t.key("ctrl+c")
+    check("a new toast goes above the one under the pointer", t.wait_text("Copied", 5) and toast_cell("Update news") == (col, row)
+          and toast_cell("Copied")[1] < row, (toast_cell("Update news"), toast_cell("Copied"), (col, row)))
+    t.click((col + 1) * t.cell_w + 5, (row - 1) * t.cell_h + 8)
+    check("...which a click dismisses", t.wait_for(lambda: OFF not in t.text(), 2) and rows_with("Copied"))
+    hover(10, 10); t.wait_for(lambda: not rows_with("Copied"), 5)
+
     # Expiry: one left alone goes by itself (the pointer off it: a toast
     # that comes up under the pointer waits too).
     hover(10, 10)
     t.key("ctrl+b"); t.key("shift+u")
     t.wait_text(OFF, 5)
     check("an untouched toast expires", t.wait_for(lambda: OFF not in t.text(), 8))
+
+    # A mouse menu over the pages: toasts wait, and are back once it's closed.
+    t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
+    t.click((t.line(1).index("termium test") + 3) * t.cell_w, 5, button=2)
+    check("a menu opens, and the toast waits", t.wait_text("Close", 5) and t.wait_for(lambda: OFF not in t.text(), 2), t.text()[:800])
+    time.sleep(5.5); t.key("escape")
+    check("...and is back once it's closed", t.wait_text(OFF, 3), t.text()[-600:])
+    t.wait_for(lambda: OFF not in t.text(), 8)
 
     # While a long dialog message covers the page, toasts aren't drawn over it, and wait.
     t.key("ctrl+b"); t.key("shift+u"); t.wait_text(OFF, 5)
@@ -140,7 +179,48 @@ try:
                    "XDG_STATE_HOME": os.path.join(t.own_root, "state")})
     check("re-attached: the toast is still there", t2.wait_text(OFF, 10), t2.text()[-400:])
     check("...and expires with no pointer over it", t2.wait_for(lambda: OFF not in t2.text(), 8), t2.text()[-400:])
+
+    # Panes too small for a toast (the corner one is 11 columns wide): it goes over
+    # its neighbours, and the borders under it are there again once it's gone.
+    for _ in range(3):
+        t2.key("ctrl+b"); t2.key("v"); time.sleep(0.8); t2.key("escape"); time.sleep(0.2)
+    borders = lambda: [[x for x, c in enumerate(t2.line(y)) if c == "│"] for y in range(4, ROWS)]
+    before = borders()
+    t2.key("ctrl+b"); t2.key("shift+u")
+    check("a toast shows over small panes", t2.wait_for(lambda: OFF in t2.notes(), 5), t2.text()[-600:])
+    during = borders()
+    check("...in the corner", t2.wait_for(lambda: OFF not in t2.notes(), 8) and during != before and during[:20] == before[:20], (before, during))
+    check("...and the panes' borders are back after it", t2.wait_for(lambda: borders() == before, 3), (before, borders()))
+
+    # Chromeless: in the corner too, over the page (its line over the top is for what the bars would say).
+    t2.key("ctrl+b"); t2.key("shift+f"); time.sleep(4)
+    top = t2.line(1)
+    t2.key("ctrl+b"); t2.key("shift+u")
+    check("chromeless: a toast shows in the corner", t2.wait_for(lambda: OFF in t2.notes(), 5) and t2.wait_for(lambda: t2.line(1) == top, 3), t2.text()[-600:])
+    # Ctrl+L's box is drawn over it; it waits, and a click there is the box's.
+    t2.key("ctrl+l"); t2.wait_text("Go to an address", 5)
+    check("the Ctrl+L box hides it", t2.wait_for(lambda: OFF not in t2.notes(), 3), t2.text()[-600:])
+    time.sleep(5.5); t2.key("escape")
+    check("...and it's back after", t2.wait_for(lambda: OFF in t2.notes() and "Go to an address" not in t2.text(), 4), t2.text()[-600:])
+    y = next(i for i, l in enumerate(t2.screen.display) if "Update news" in l); x = t2.screen.display[y].index("Update news")
+    t2.click_cell(x + 3, y + 1)
+    check("...and a click dismisses it", t2.wait_for(lambda: OFF not in t2.notes(), 2), t2.text()[-600:])
+    t2.key("ctrl+b"); t2.key("shift+f"); t2.wait_text("SPACES", 5)
+
+    # What was noted while no terminal was attached, long over, isn't shown in the next.
+    # (Help, open as the terminal went, had it waiting.)
+    t2.key("ctrl+b"); t2.key("shift+u"); t2.wait_for(lambda: OFF in t2.notes(), 5)
+    t2.key("ctrl+b"); t2.key("question"); t2.wait_for(lambda: OFF not in t2.notes(), 3)
+    os.kill(t2.pid, 1)
+    t2.wait_for(lambda: os.waitpid(t2.pid, os.WNOHANG)[0] != 0, 10)
+    time.sleep(6)
+    t3 = Term(["bun", os.path.join(ROOT, "src/main.ts"), "attach"], cols=COLS, rows=ROWS, cwd=ROOT,
+              env={"XDG_RUNTIME_DIR": t.runtime_dir, "XDG_DATA_HOME": os.path.join(t.own_root, "data"),
+                   "XDG_STATE_HOME": os.path.join(t.own_root, "state")})
+    seen = t3.wait_text("New Tab", 10) and t3.wait_for(lambda: OFF in t3.notes(), 2)
+    check("a toast's time passes while detached", "New Tab" in t3.text() and not seen, t3.text()[-400:])
 finally:
+    if t3: t3.close()
     if t2: t2.close()
     t.close()
     srv.terminate()
