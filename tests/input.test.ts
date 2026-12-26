@@ -96,6 +96,14 @@ describe("robustness", () => {
     p.feed("\x1b_x");
     expect(events.map((e) => [e.key, e.mods.alt])).toEqual([["_", true], ["x", false]]);
   });
+  test("a graphics reply that comes late is still no typed text", () => {
+    const events: any[] = [];
+    const p = new InputParser((e) => events.push(e));
+    p.kittyActive = false;
+    p.expectApc = false;
+    p.feed("\x1b_Gi=1000001;OK\x1b\\x");
+    expect(events.map((e) => [e.type, e.id ?? e.key])).toEqual([["kittyGraphics", 1000001], ["key", "x"]]);
+  });
   test("legacy Alt+[ doesn't swallow the next key", async () => {
     const events: any[] = [];
     const p = new InputParser((e) => events.push(e));

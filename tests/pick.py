@@ -260,6 +260,38 @@ try:
     check("...and ctl click on it", r.returncode == 0 and js("window.farClicks") == 1, r.stderr)
     js("scrollTo(0, 0)"); time.sleep(0.3)
 
+    # 15e. Its double-click's second click isn't for the page.
+    js("window.clicks = 0")
+    pick_on(t); t.click(*center("#big")); t.click(*center("#big")); time.sleep(1.0)
+    check("a double-click picks, and doesn't click the page", js("window.clicks") == 0 and "PICK" not in t.text(), js("window.clicks"))
+    t.click(*center("#big")); time.sleep(0.5)
+    check("...a click after it does", js("window.clicks") == 1, js("window.clicks"))
+
+    # 15f. The scrollbar still scrolls in pick mode; the wheel over it too.
+    pick_on(t)
+    bar_x = t.cols * 10 - 5
+    t.click(bar_x, 43 * 20); time.sleep(0.8)
+    down = js("scrollY")
+    t.scroll(bar_x, 43 * 20, down=False); time.sleep(0.5)
+    check("scrollbar works in pick mode, which stays on", down > 0 and js("scrollY") < down and "PICK" in t.text(), (down, js("scrollY")))
+    t.key("escape"); js("scrollTo(0, 0)"); time.sleep(0.3)
+
+    # 15g. From the command palette and with the find bar open; chromeless, the mode shows on the top row.
+    t.key("ctrl+l"); time.sleep(0.4); t.type(">pick an el"); time.sleep(0.3); t.key("enter")
+    check("command palette turns pick mode on", t.wait_text("PICK", 5), t.text()[:300])
+    t.key("escape"); time.sleep(0.3)
+    t.key("ctrl+b"); t.key("f"); t.wait_text("Find:", 5)
+    check("Ctrl+B g with the find bar open", pick_on(t) and "Find:" not in t.text(), t.text()[:300])
+    t.key("escape"); time.sleep(0.3)
+    ctl("chromeless", "on"); time.sleep(1.0)
+    pick_on(t); time.sleep(4.5)  # (the toast is gone by then)
+    check("chromeless: the top row says pick mode is on", "PICK" in t.screen.display[0], t.screen.display[0])
+    c = js("(() => { const b = document.querySelector('#under').getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()")
+    t.click(int(c[0]), int(c[1])); time.sleep(0.8)
+    q = json.loads(ctl("picked", "--json").stdout or "{}")
+    check("chromeless: a click picks", q.get("selector") == "#under", q)
+    ctl("chromeless", "off"); time.sleep(1.0)
+
     # 15d. ctl pick waiting for a busy person joins the pick mode they turn on.
     t.key("ctrl+l"); time.sleep(0.3)
     w = ctl_bg("pick", "--timeout", "20"); time.sleep(1.0)
