@@ -61,7 +61,7 @@ try:
     r = row_with("› ")
     check("the address shows selected in the box", r > 0 and BASE in t.line(r), t.text())
     check("actions are listed with their shortcuts", row_with("New tab") and "Ctrl+T" in t.line(row_with("New tab")), t.text())
-    check("the list counts every action", "/31 " in t.text(), t.text())
+    check("the list counts every action", "/32 " in t.text(), t.text())
     t.shot(os.path.join(OUT, "palette-open.png"))
 
     # Typing filters; Enter on the default row searches/goes, never runs an action by surprise.
@@ -206,6 +206,13 @@ try:
     def rows(icon):
         return [l for l in u.screen.display if f" {icon} " in l]
     check("second session loads", u.wait_text("termium test page", 40)); u.wait_idle(0.8, 10)
+
+    # Find, from the palette: its bar takes the keys, and Ctrl+L from it opens the box again.
+    box(">find in"); u.key("enter")
+    check("'Find in page' opens the find bar", u.wait_for(lambda: not uopen() and "Find" in u.line(2), 4), u.line(2))
+    u.type("test"); time.sleep(0.5); box()
+    check("Ctrl+L from the find bar opens the box", uopen(), u.text())
+    u.key("escape"); time.sleep(0.4)
 
     # A page that changes its #fragment is one page in the history; a route is its own.
     value("for (let i = 0; i < 12; i++) location.hash = 'part' + i; 1"); time.sleep(0.5)
