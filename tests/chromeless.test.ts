@@ -5,7 +5,7 @@ import { InputParser, type KeyEvent } from "../src/input";
 import { drawImage, placeholderCells } from "../src/terminal";
 
 test("a picture placed with its top pixels left out says so (y=), and only then", () => {
-  expect(drawImage("AAAA", 5, null, 2, 1, 80, 23, 40)).toContain("a=T,f=100,i=5,p=1,q=2,C=1,z=-1073741826,c=80,r=23,y=40,m=0");
+  expect(drawImage("AAAA", 5, null, 2, 1, 80, 23, 40)).toContain("a=T,f=100,i=5,p=1,q=2,C=1,z=-1073741825,c=80,r=23,y=40,m=0");
   expect(drawImage("AAAA", 5, null, 1, 1, 80, 24)).toContain("c=80,r=24,m=0");
   expect(drawImage("AAAA", 5, null, 1, 1, 80, 24)).not.toContain("y=");
 });

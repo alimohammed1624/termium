@@ -63,7 +63,8 @@ def ev(js):
     return r.get("value") if isinstance(r, dict) else r
 
 def placed(term):
-    return sorted(term.frame_placements().values())
+    with term.lock:
+        return sorted(term.placements.values())
 
 def bars_shown(term):
     return "←" in term.line(2) and "→" in term.line(2)
