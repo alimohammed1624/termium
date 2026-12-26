@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import type { AgentTab, App, Page } from "./app";
 import type { DevToolsEndpoint } from "./browser";
 import type { CDP } from "./cdp";
+import { printableKey, shiftedChar } from "./input";
 import { decodePng, encodeRegion, type Raster } from "./png";
 
 /** A failure to report to the agent as is; `code` becomes the exit status. */
@@ -270,6 +271,10 @@ class Agent {
         return this.dialog(req);
       case "show":
         return this.show(req, timeoutMs);
+      case "chromeless":
+        // (A view setting, not an action on a page: no waiting for the person.)
+        if (req.value === undefined) return { chromeless: this.app.chromeless };
+        return { chromeless: this.app.setChromeless(req.value === "toggle" ? null : req.value === "on") };
       default:
         throw new CtlError(`unknown command "${req.cmd}"`, EXIT.usage);
     }
@@ -288,7 +293,8 @@ class Agent {
   private async personFree(page: Page | null, timeoutMs: number, what: string, dialogOf?: Page): Promise<number> {
     const t0 = Date.now();
     const deadline = Math.min(this.deadline, t0 + timeoutMs);
-    while (this.app.humanBusy(dialogOf) && (!page || page === this.app.activePage())) {
+    // (A page replaced meanwhile is still the one they're on.)
+    while (this.app.humanBusy(dialogOf) && (!page || this.app.currentPage(page) === this.app.activePage())) {
       if (Date.now() > deadline) {
         throw new CtlError(
           `the person at the terminal is busy (typing, or editing the address, a prompt or help); ${what}. ` +
@@ -366,10 +372,16 @@ class Agent {
       page = this.page(req.tab);
       await this.personFree(page, timeoutMs, "not navigated");
       this.step("not navigated");
-      this.app.agentNavigate(page, url);
+      page = this.app.currentPage(page); // (replaced while waiting for the person: that one goes)
+      if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
+      const going = await this.app.agentNavigate(page, url);
+      if (!going) throw new CtlError(`tab ${page.num} crashed, and couldn't be replaced`);
+      page = going;
       this.note(`going to ${url}`);
     }
-    if (req.wait !== false) await this.waitLoad(page, this.deadline, true);
+    if (req.wait !== false) page = await this.waitLoad(page, this.deadline, true);
+    // A new tab is navigated a moment after it's in place: on its way only then. (A crashed one never is: it's replaced.)
+    else while (page.navSeq === 0 && !page.crashed && this.app.isOpen(page) && Date.now() < this.deadline) await Bun.sleep(10);
     const t: Record<string, unknown> = { ...this.describe(page) };
     if (held) t.background = "the person at the terminal was busy: opened in the background, not shown";
     // The page stopped on a dialog (alert in its load): said at once; the page can't be asked anything until it's answered.
@@ -377,6 +389,8 @@ class Agent {
       this.note(`tab ${page.num} shows a ${page.dialog.type} dialog`);
       return { ...t, dialog: { type: page.dialog.type, message: page.dialog.message } };
     }
+    // Not waiting: the page, which may be busy for long, isn't asked anything.
+    if (req.wait === false) return { ...t, url };
     if (/^chrome-error:/.test(await this.evalValue(page, "location.href").catch(() => ""))) {
       throw new CtlError(`tab ${page.num}: couldn't load ${url} (${t.title || "error page"})`);
     }
@@ -436,6 +450,7 @@ class Agent {
     const name = req.name || (fromStdin ? "stdin" : path);
     const shown = shownPanes(this.app);
     let entry = shown.get(name);
+    if (entry) entry.page = this.app.currentPage(entry.page); // (a crashed or hung one was replaced)
     if (entry && !this.app.isOpen(entry.page)) {
       stopShowing(shown, name);
       entry = undefined;
@@ -468,12 +483,14 @@ class Agent {
     if (entry) {
       page = this.page(entry.page.num);
       await this.personFree(page, timeoutMs, "not shown");
+      page = this.app.currentPage(page);
       if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
       this.step("not shown");
       if (fromStdin) writeFileSync(path, req.html!, { mode: 0o600 });
       // The same file is reloaded (keeping its scroll position); another one replaces it.
-      if (withoutHash(page.url) === url) this.app.agentReload(page);
-      else this.app.agentNavigate(page, url);
+      const going = await (withoutHash(page.url) === url ? this.app.agentReload(page) : this.app.agentNavigate(page, url));
+      if (!going) throw new CtlError(`tab ${page.num} crashed, and couldn't be replaced`);
+      page = entry.page = going;
       if (entry.temp && entry.temp !== path) rmSync(entry.temp, { force: true });
       entry.temp = fromStdin ? path : undefined;
       entry.url = url;
@@ -500,7 +517,7 @@ class Agent {
     clearInterval(entry.timer);
     entry.timer = undefined;
     try {
-      await this.waitLoad(page, this.deadline, true);
+      page = entry.page = await this.waitLoad(page, this.deadline, true);
     } finally {
       // (Once it's on the file: till then the pane's address is still the one it had.)
       if (shown.get(name) === entry) watchShown(this.app, shown, name, entry, this.ctx.log);
@@ -1146,23 +1163,30 @@ class Agent {
 
   // ------------------------------------------------------------ waiting
 
-  private async waitLoad(page: Page, deadline: number, navigation: boolean): Promise<void> {
+  /** Waits until the page has loaded; resolves to it, or to the one that replaced it meanwhile (it had hung). */
+  private async waitLoad(page: Page, deadline: number, navigation: boolean): Promise<Page> {
     const started = Date.now();
     let settledAt = 0;
     // At least one look, however short the timeout.
     for (let first = true; first || Date.now() < deadline; first = false) {
+      const current = this.app.currentPage(page);
+      if (current !== page) {
+        // (It goes to the hung page's address from a blank one.)
+        page = current;
+        navigation = true;
+      }
       if (!this.app.isOpen(page)) throw new CtlError(`tab ${page.num} closed`);
-      if (page.dialog) return; // the page waits on its dialog: nothing more will load
+      if (page.dialog) return page; // the page waits on its dialog: nothing more will load
       const fresh = !navigation || page.navStarted === 0;
       const state = fresh ? await this.evalValue(page, "[document.readyState, location.href]").catch(() => null) : null;
       // (termium's own blank page isn't loaded yet; a page's real #termium-... fragment is.)
       // (A page opened blank, as a session started without a URL has, is loaded when not navigating.)
       const complete = state?.[0] === "complete" && (!navigation || !this.app.isPlaceholder(String(state?.[1] ?? "")));
-      if (complete && !page.loading) return;
+      if (complete && !page.loading) return page;
       // A same-document navigation (only the #fragment changed) never says it stopped loading.
       if (complete) {
         settledAt ||= Date.now();
-        if (Date.now() - settledAt > 1500 && Date.now() - started > 1500) return;
+        if (Date.now() - settledAt > 1500 && Date.now() - started > 1500) return page;
       } else settledAt = 0;
       await Bun.sleep(100);
     }
@@ -1175,8 +1199,8 @@ class Agent {
     const deadline = Date.now() + timeoutMs;
     const t0 = Date.now();
     if (what === "load") {
-      await this.waitLoad(page, deadline, false);
-      return { tab: page.num, waited: "load", ms: Date.now() - t0 };
+      const loaded = await this.waitLoad(page, deadline, false);
+      return { tab: loaded.num, waited: "load", ms: Date.now() - t0 };
     }
     const value = String(req.value ?? "");
     if (!value) throw new CtlError(`wait ${what} needs a value`, EXIT.usage);
@@ -1282,11 +1306,11 @@ const EDIT_COMMANDS: Record<string, string> = {
   "ctrl+y": "redo",
 };
 
-/** "Enter", "ctrl+a", "Shift+Tab", "a", "ArrowDown". */
+/** "Enter", "ctrl+a", "Shift+Tab", "a", "shift+1" (types "!"), "+", "ArrowDown". */
 export function parseKey(spec: string): Key {
   const parts = spec.split("+");
-  // "ctrl++" is Ctrl and "+".
-  if (spec.endsWith("++")) parts.splice(parts.length - 2, 2, "+");
+  // "ctrl++" is Ctrl and "+"; "+" alone is that key.
+  if (spec === "+" || spec.endsWith("++")) parts.splice(parts.length - 2, 2, "+");
   const name = parts.pop() ?? "";
   let modifiers = 0;
   const mods: string[] = [];
@@ -1302,12 +1326,8 @@ export function parseKey(spec: string): Key {
     const [key, code, vk, text] = named;
     k = { key, code, vk, text: text ?? "", modifiers };
   } else if ([...name].length === 1) {
-    const shifted = !!(modifiers & 8);
-    let ch = name;
-    if (/^[a-z]$/i.test(ch)) ch = shifted ? ch.toUpperCase() : ch;
-    const upper = ch.toUpperCase();
-    const code = /^[A-Z]$/.test(upper) ? `Key${upper}` : /^[0-9]$/.test(ch) ? `Digit${ch}` : "";
-    const vk = /^[A-Z0-9]$/.test(upper) ? upper.charCodeAt(0) : 0;
+    const ch = modifiers & 8 ? shiftedChar(name) : name;
+    const { code, vk } = printableKey(ch);
     k = { key: ch, code, vk, text: ch, modifiers };
   } else {
     throw new CtlError(`unknown key "${name}" (Enter, Tab, Escape, Backspace, Delete, Space, arrows, Home, End, PageUp, PageDown, F1-F12, or one character)`, EXIT.usage);
@@ -1386,6 +1406,7 @@ function watchShown(app: App, shown: Map<string, Shown>, name: string, e: Shown,
   e.timer = undefined;
   e.timer = setInterval(() => {
     if (shown.get(name) !== e) return clearInterval(e.timer);
+    e.page = app.currentPage(e.page);
     if (!app.isOpen(e.page)) return stopShowing(shown, name);
     // A dialog on it (a "Leave this page?" too: the navigation may yet be called off) or a
     // load under way: nothing to decide yet (a reload would answer the dialog for the person).
@@ -1414,7 +1435,7 @@ function watchShown(app: App, shown: Map<string, Shown>, name: string, e: Shown,
     if (!now || now === e.stamp) return; // (gone for a moment while it's replaced: wait for it)
     e.stamp = now;
     log(`show: ${e.path} changed; reloading tab ${e.page.num}`);
-    app.agentReload(e.page);
+    void app.agentReload(e.page);
   }, WATCH_MS);
   e.timer.unref?.();
 }

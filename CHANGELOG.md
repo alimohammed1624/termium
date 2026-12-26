@@ -13,6 +13,21 @@ All notable changes to termium are documented here. The format follows
   updates that pane instead of opening another, and a shown file reloads
   whenever it changes. `--down` stacks it below, `--new-tab` opens it in a
   background tab. Documented in the skill.
+- Ctrl+L opens a popup address bar that is also a command palette: type an
+  address or search, or filter every action (each with its shortcut), open
+  tabs and pages seen in the session; ↑/↓ and Enter or the mouse run them,
+  `>` lists only actions and tabs.
+- Chromeless mode hides the tab bar, address bar and sidebar, so the page
+  fills the terminal: Ctrl+B F, `--chromeless` or `termium ctl chromeless
+  on|off|toggle`. The session keeps it across restarts.
+
+### Changed
+- The chrome follows the terminal's colors (asked for with OSC 10, 11
+  and 4 as a terminal attaches) instead of always being Catppuccin
+  Mocha, so it is light and readable in a light terminal theme; the
+  `<select>` menu takes the same colors. `--theme catppuccin` or
+  `--theme catppuccin-latte` (or `$TERMIUM_THEME`) keeps a fixed look;
+  `--theme auto` is the default.
 
 ## [0.3.0] - 2026-11-25
 

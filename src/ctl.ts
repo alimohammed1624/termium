@@ -24,7 +24,8 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   tabs                          list tabs: id, title, address, space, tab, pane; * = focused
   open URL [--new-tab] [--background] [--no-wait]
                                 go to URL in the focused tab (or --tab N), or in a new tab;
-                                waits for it to load
+                                waits for it to load (--no-wait: returns once it's on its
+                                way, whether or not it will load)
   select TAB                    show that tab in the terminal and focus it
   close [TAB] [--force]         close a tab (--force: even if it asks "Leave this page?")
   snapshot [TAB]                the page's accessibility tree as text, with element ids
@@ -34,7 +35,8 @@ ID is an element id from \`snapshot\`, like 3:142@2):
   type ID TEXT [--append] [--submit]
                                 replace a field's text (--append adds to it; --submit
                                 presses Enter after); on a <select>, choose that option
-  key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a...
+  key KEY... [--tab N]          press keys: Enter, Tab, Escape, ctrl+a, shift+Tab, ArrowDown, a,
+                                shift+1 (types !), +...
   scroll [ID] up|down|left|right [PX]
                                 scroll the page (or the element's scroll area) by PX
                                 (default: most of a screen)
@@ -44,6 +46,8 @@ ID is an element id from \`snapshot\`, like 3:142@2):
                                 wait until the page has loaded, or the element / text /
                                 address appears (--gone: disappears)
   dialog accept|dismiss [TEXT]  answer a JavaScript dialog (TEXT for a prompt)
+  chromeless [on|off|toggle]    hide or show the tab bar, address bar and sidebar in the
+                                terminal (the session keeps it); without an argument, say which
   show FILE|- [--name NAME] [--new-tab] [--down]
                                 show a local file (an HTML plan or report), or HTML from
                                 stdin (-), in a pane beside the focused one (--down: below
@@ -140,8 +144,11 @@ export function parseCtl(argv: string[]): Parsed {
       }
       case "--xy": {
         const m = /^(-?[\d.]+),(-?[\d.]+)$/.exec(value());
-        if (!m) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
-        xy = [Number(m[1]), Number(m[2])];
+        const [x, y] = [Number(m?.[1]), Number(m?.[2])];
+        // (Not NaN, nor so large that the browser never answers the click.)
+        const ok = (n: number) => Math.abs(n) < 2 ** 31;
+        if (!ok(x) || !ok(y)) fail("--xy takes X,Y (CSS pixels), such as --xy 200,140");
+        xy = [x, y];
         break;
       }
       case "--new-tab":
@@ -228,6 +235,7 @@ export function parseCtl(argv: string[]): Parsed {
       else if (pos.length) req.ref = pos.shift();
       else fail("click needs an element ID (from snapshot) or --xy X,Y");
       maxArgs(0);
+      if (flags.has("--right") && flags.has("--middle")) fail("--right and --middle can't be used together");
       req.double = flags.has("--double");
       req.button = flags.has("--right") ? "right" : flags.has("--middle") ? "middle" : "left";
       break;
@@ -270,6 +278,13 @@ export function parseCtl(argv: string[]): Parsed {
         req.value = pos.shift();
       } else if (flags.has("--gone")) fail("--gone doesn't apply to wait load");
       req.gone = flags.has("--gone");
+      maxArgs(0);
+      break;
+    }
+    case "chromeless": {
+      const v = pos.shift();
+      if (v !== undefined && !["on", "off", "toggle"].includes(v)) fail(`chromeless on, off or toggle, not "${v}"`);
+      req.value = v;
       maxArgs(0);
       break;
     }
@@ -454,6 +469,8 @@ function human(req: CtlRequest, r: any): string {
       return `${r.reused ? "updated" : "showing"} tab ${r.id}${r.pane > 1 ? ` (pane ${r.pane})` : ""}: ${r.title || "(untitled)"}  ${r.url}`;
     case "dialog":
       return `${r.accepted ? "accepted" : "dismissed"} the ${r.type} dialog: ${r.message}`;
+    case "chromeless":
+      return `chromeless ${r.chromeless ? "on" : "off"}`;
     default:
       return JSON.stringify(r);
   }
