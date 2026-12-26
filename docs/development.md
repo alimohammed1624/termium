@@ -23,6 +23,7 @@ python3 tests/sessions.py                # detach, re-attach, takeover, ls/kill,
 python3 tests/agent.py                   # termium ctl / start / devtools / --skill, another DevTools client
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
+python3 tests/toast.py                   # toasts: stacking, timers, hover, clicks
 ```
 
 `tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
