@@ -2578,7 +2578,8 @@ export class App {
   /** Chromeless: the focused page's loading bar shows (until a click puts the line away, or LINE_MS). */
   private barShows(): boolean {
     const page = this.focused;
-    return !!page && !page.barAway && !!bar(page.load, Date.now());
+    // (Link hints label what's in the top row too: the line isn't over them.)
+    return !!page && this.mode !== "hints" && !page.barAway && !!bar(page.load, Date.now());
   }
 
   /** The update news (and what it was about) the chromeless line last showed. */
