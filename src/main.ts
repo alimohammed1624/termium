@@ -9,11 +9,11 @@ import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { killSession, listSessions, runClient, runningSessions, sessionInfo } from "./client";
 import { runCtl, runDevtools, startSession } from "./ctl";
+import { prepareSplit, type PreparedSplit, type SplitDir } from "./host-split";
 import { SKILL } from "./skill";
-import { prepareSplit, type PreparedSplit, type SplitDir } from "./split";
 import { runServer, stateDir, type LaunchOptions } from "./server";
 import { DEFAULT_SESSION, readRestore, savedLaunch, validSessionName } from "./session";
-import { parseLeader } from "./leader";
+import { chooseLeader, hostPrefixes, leaderLabel, parseLeader } from "./leader";
 import { restoreTerminal } from "./terminal";
 import { DEFAULT_SEARCH } from "./text";
 import { THEMES, isTheme, type ThemeName } from "./theme";
@@ -64,8 +64,9 @@ Options:
   --incognito           use a throwaway profile that is deleted when the session ends
   --scale <n>           device pixels per CSS pixel (default: follows the terminal's cell size)
   --search <url>        search URL with %s for the query (default: DuckDuckGo, or $TERMIUM_SEARCH)
-  --split right|down    (open) show the session in a new split of the host terminal,
-                        right of or below this pane, instead of in this one
+  --split right|down    (open) show the session in a new split of the terminal termium runs in
+                        (tmux, herdr or kitty), instead of in this pane. For termium's own
+                        splits, press the leader then v or -
   --leader <key>        the key that starts termium's key commands: ctrl-space, ctrl-a...
                         (default: Ctrl+B; Ctrl+Space inside tmux or herdr when they use
                         Ctrl+B; or $TERMIUM_LEADER). It's this terminal's, not the session's
@@ -92,7 +93,7 @@ interface Args extends LaunchOptions {
   /** The launch options given, by flag, for the "already running" message. */
   launchFlags: string[];
   noUpdateCheck: boolean;
-  /** --split: shown in a new split of the host terminal. */
+  /** --split: shown in a new split of the host terminal (not one of termium's own). */
   split: SplitDir | null;
   /** The leader asked for (--leader, else TERMIUM_LEADER), as a combo. */
   leader?: string;
@@ -342,7 +343,8 @@ async function update(): Promise<never> {
  */
 async function openSplit(args: Args): Promise<never> {
   const cannot = (why: string): never => {
-    console.error(`termium: ${why}. Use termium's own splits instead (Ctrl+B v or -), or run termium attach${args.session === DEFAULT_SESSION ? "" : ` ${args.session}`} in a split of your own.`);
+    const leader = leaderLabel(chooseLeader(args.leader, hostPrefixes()));
+    console.error(`termium: ${why}. Use termium's own splits instead (${leader} v or -), or run termium attach${args.session === DEFAULT_SESSION ? "" : ` ${args.session}`} in a split of your own.`);
     process.exit(1);
   };
   // The new pane runs this same termium without --split: it attaches to the
@@ -353,6 +355,10 @@ async function openSplit(args: Args): Promise<never> {
   // Given, if only to be refused by a running session (serverArgv leaves the default out).
   if (args.launchFlags.includes("--search") && !pane.includes("--search")) pane.push("--search", args.search);
   if (args.noUpdateCheck) pane.push("--no-update-check");
+  // The new terminal's own choices (TERMIUM_LEADER and TERMIUM_THEME are passed on in its environment).
+  if (args.leaderFlag && args.leader) pane.push("--leader", args.leader);
+  if (args.themeFromFlag) pane.push("--theme", args.theme);
+  if (args.chromeless) pane.push("--chromeless");
   if (args.url) pane.push(args.url);
   // Nothing is done unless the host can make the split.
   let split: PreparedSplit;

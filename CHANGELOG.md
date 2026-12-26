@@ -16,6 +16,12 @@ All notable changes to termium are documented here. The format follows
   on|off|toggle`. The session keeps it across restarts.
 - `--leader <key>` (or `$TERMIUM_LEADER`) picks the key that starts
   termium's key commands.
+- `termium open [URL] --split right|down` opens the session in a real
+  split of the terminal termium runs in, next to the current pane: tmux,
+  herdr, and kitty (with remote control). Agents get the same with
+  `termium ctl split right|down [URL]`, which keeps the focus where it
+  was. Elsewhere (Ghostty, WezTerm) it says why and suggests termium's
+  own splits.
 
 ### Changed
 - Inside tmux or herdr, when their prefix is Ctrl+B, the leader is
@@ -27,12 +33,6 @@ All notable changes to termium are documented here. The format follows
   `<select>` menu takes the same colors. `--theme catppuccin` or
   `--theme catppuccin-latte` (or `$TERMIUM_THEME`) keeps a fixed look;
   `--theme auto` is the default.
-- `termium open [URL] --split right|down` opens the session in a real
-  split of the terminal termium runs in, next to the current pane: tmux,
-  herdr, and kitty (with remote control). Agents get the same with
-  `termium ctl split right|down [URL]`, which keeps the focus where it
-  was. Elsewhere (Ghostty, WezTerm) it says why and suggests termium's
-  own splits.
 
 ## [0.3.0] - 2026-11-25
 

@@ -34,9 +34,9 @@ python3 tests/update.py                  # update check and self-update, with a 
 python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 ```
 
-`tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
-if herdr is installed); it starts its own tmux server and herdr session
-and removes them. `tests/ghostty-flicker.py` is a manual check in a real
+`tests/multiplexers.py` and `tests/host-splits.py` need tmux 3.3 or later
+(and run the herdr part if herdr is installed); they start their own tmux
+server and herdr session and remove them. `tests/ghostty-flicker.py` is a manual check in a real
 Ghostty window (see its header): it captures the window over and over while
 browsing and counts frames where a page shows no picture.
 

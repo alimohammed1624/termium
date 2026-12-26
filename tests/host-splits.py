@@ -22,6 +22,7 @@ from drive import Term
 
 failures = []
 def check(name, cond, detail=""):
+    detail = re.sub("\U0010eeee[^\x00-\x7f]*", "#", str(detail))  # (the pictures' placeholder cells)
     print(("PASS " if cond else "FAIL ") + name + (f"  [{detail}]" if detail and not cond else ""))
     if not cond:
         failures.append(name)
@@ -73,6 +74,9 @@ try:
     r = cli("open", "--split", "right", "-s", "pr4-nohost", PAGE, env=dict(CLI_ENV, TERM_PROGRAM="ghostty"))
     check("ghostty: --split fails clearly (exit 1)", r.returncode == 1 and "Ghostty" in r.stderr and "own splits" in r.stderr, r.stderr)
     check("ghostty: ...and starts no session", "pr4-nohost" not in cli("ls").stdout)
+    check("ghostty: ...pointing at termium's own splits by the leader in use", "(Ctrl+B v or -)" in r.stderr, r.stderr)
+    r = cli("open", "--split", "right", "--leader", "ctrl-a", PAGE, env=dict(CLI_ENV, TERM_PROGRAM="ghostty"))
+    check("ghostty: ...or by the one asked for", r.returncode == 1 and "(Ctrl+A v or -)" in r.stderr, r.stderr)
     r = cli("open", "--split", "left", PAGE)
     check("--split left is a usage error", r.returncode == 2 and "right or down" in r.stderr, r.stderr)
     r = cli("attach", "--split", "right")
@@ -83,7 +87,8 @@ try:
     with open(conf, "w") as f:
         f.write("set -g status off\nset -g escape-time 10\nset -g allow-passthrough on\nset -g default-shell /bin/bash\n")
     t = Term(["tmux", "-L", TMUX_SOCK, "-f", conf, "new-session", "-s", "main", "-x", "160", "-y", "45"], cols=160, rows=45)
-    time.sleep(1.5)
+    prompt = lambda target: t.wait_for(lambda: tmux("capture-pane", "-p", "-t", target).stdout.strip(), 30)
+    prompt("main"); time.sleep(0.5)
     tmux("send-keys", "-t", "main", EXPORTS, "Enter")
     tmux("send-keys", "-t", "main", f"bun src/main.ts open -s pr4-tmux '{PAGE}' --split right; echo OPEN_EXIT=$?", "Enter")
     sessions.append("pr4-tmux")
@@ -124,6 +129,38 @@ try:
           shows_page(t, f"{OUT}/tmux-ctl-split-url.png", 40, GREEN)[1])
     tabs = cli("ctl", "-s", "pr4-tmux", "tabs").stdout
     check("tmux: ...in a new tab, the focused one", any(l.startswith("*") and "229944" in l for l in tabs.splitlines()), tabs)
+
+    # The new pane is a terminal like any other: --chromeless, --theme and
+    # --leader reach it, and termium's own splits and palette work in it.
+    tmux("new-window", "-t", "main:1"); prompt("main:1"); time.sleep(0.5)
+    tmux("send-keys", "-t", "main:1", EXPORTS, "Enter")
+    sessions.append("pr4-tmux-opts")
+    tmux("send-keys", "-t", "main:1", f"bun src/main.ts open -s pr4-tmux-opts '{PAGE}' --split right --chromeless --theme catppuccin-latte --leader ctrl-a", "Enter")
+    ok = t.wait_for(lambda: shows_page(t, f"{OUT}/tmux-options.png", 80)[0], 60)
+    imgs = []
+    def fills():  # (once the hint that says how to get the bars back has gone from the first row)
+        imgs[:] = t.placeholder_images().values()
+        return len(imgs) == 1 and imgs[0][0] == 1 and imgs[0][3] == 45
+    check("tmux: --chromeless reaches the new pane: the page fills it, from its first row", ok and t.wait_for(fills, 20), imgs)
+    left = int(tmux("display-message", "-p", "-t", "main:1.1", "#{pane_left}").stdout)
+    check("tmux: ...and all its columns", bool(imgs) and imgs[0][1] == left + 1 and imgs[0][1] + imgs[0][2] - 1 == 160, (left, imgs))
+    pane1 = lambda *a: tmux("capture-pane", "-p", *a, "-t", "main:1.1").stdout
+    keys = lambda *a: tmux("send-keys", "-t", "main:1.1", *a)
+    keys("C-a"); time.sleep(0.2); keys("F")
+    check("tmux: --leader reaches it: Ctrl+A F brings the bars back", t.wait_for(lambda: "←" in pane1() and "→" in pane1(), 10), pane1())
+    time.sleep(0.5)
+    check("tmux: --theme reaches it: the bars are Catppuccin Latte's", "48;2;239;241;245" in pane1("-e") or "48;2;230;233;239" in pane1("-e"),
+          sorted(set(re.findall(r"48;2;\d+;\d+;\d+", pane1("-e")))))
+    t.shot(f"{OUT}/tmux-options-bars.png")
+    keys("C-l"); time.sleep(0.5); keys("-l", ">split right")
+    check("tmux: the palette there lists termium's own split, by that leader", t.wait_for(lambda: re.search(r"Split right.*Ctrl\+A v", pane1()), 10), pane1())
+    t.shot(f"{OUT}/tmux-options-palette.png")
+    keys("Enter"); time.sleep(1.0); keys("-l", PAGE2); keys("Enter")
+    two = lambda: [r for r in t.placeholder_images().values() if r[1] > left]
+    check("tmux: ...which splits the tab inside the new pane, not the terminal", t.wait_for(lambda: len(two()) == 2, 30)
+          and len(tmux("list-panes", "-t", "main:1").stdout.splitlines()) == 2, two())
+    t.shot(f"{OUT}/tmux-options-own-split.png")
+    tmux("kill-window", "-t", "main:1"); tmux("select-window", "-t", "main:0")
 
     # allow-passthrough off: termium couldn't show anything in the pane; said here, nothing started.
     sessions.append("pr4-tmux-off")
@@ -177,6 +214,9 @@ try:
             except (ValueError, KeyError):
                 return []
         h.wait_for(lambda: bool(panes()), 60, 0.5)
+        if "did not become ready" in h.text():  # (a busy machine: the client gave up, the server came up later)
+            h.close()
+            h = Term([HERDR, "--session", HERDR_SESSION], cols=160, rows=45, env=HENV); time.sleep(3)
         for _ in range(6):  # the first-run introduction: continue, then close it
             if not h.wait_for(lambda: "continue" in h.text() or "integration" in h.text().lower(), 3):
                 break

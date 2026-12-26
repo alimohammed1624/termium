@@ -4,6 +4,7 @@
 // `termium attach NAME`. One small adapter per host: tmux and herdr, and
 // kitty (through its remote control). Hosts with no command to ask for a
 // split (Ghostty, WezTerm for now) fail with a message saying what to do.
+// (termium's own split panes, inside its window, are in layout.ts.)
 
 export type SplitDir = "right" | "down";
 export type HostKind = "tmux" | "herdr" | "kitty";
@@ -37,7 +38,7 @@ export function detectHost(env: Record<string, string | undefined>): Host | { er
   if (prog === "wezterm" || env.WEZTERM_PANE) {
     return { error: "WezTerm splits aren't supported yet (run termium attach in a split of your own: wezterm cli split-pane)" };
   }
-  if (prog === "ghostty") return { error: "Ghostty has no command to make a split (make one yourself, Ctrl+Shift+O by default, and run termium attach in it)" };
+  if (prog === "ghostty") return { error: "Ghostty has no command to make a split (make one yourself, Ctrl+Shift+O by default, Cmd+D on macOS, and run termium attach in it)" };
   if (kitty) return kitty;
   return { error: "no terminal to ask for a split: --split works inside tmux, herdr or kitty" };
 }

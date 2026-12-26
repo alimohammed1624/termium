@@ -12,7 +12,7 @@ import { EXIT, type CtlRequest } from "./agent";
 import { lockHolder } from "./browser";
 import { sessionInfo } from "./client";
 import type { Hello } from "./server";
-import { prepareSplit, splitArgv, type PreparedSplit, type SplitDir } from "./split";
+import { prepareSplit, splitArgv, type PreparedSplit, type SplitDir } from "./host-split";
 import { DEFAULT_SESSION, FrameReader, PROTOCOL, dial, jsonFrame, sessionPaths, sweepErrFiles, validSessionName } from "./session";
 
 export const CTL_HELP = `Usage: termium ctl [-s NAME] [--json] [--timeout SEC] COMMAND [ARGS]
@@ -412,7 +412,7 @@ export async function runCtl(argv: string[], self: string[]): Promise<never> {
 /** `ctl split DIR [URL]`: a split of the host terminal attaches to the session. */
 async function ctlSplit(p: Parsed, self: string[]): Promise<never> {
   const cannot = (why: string): never =>
-    fail(`${why}; the person can run termium attach ${p.session} in a pane of their own, or use termium's own splits (Ctrl+B v or -)`, EXIT.failed);
+    fail(`${why}; the person can run termium attach ${p.session} in a pane of their own, or use termium's own splits (its leader key, then v or -)`, EXIT.failed);
   // Whether the host can split, before anything is done.
   let split: PreparedSplit;
   try {

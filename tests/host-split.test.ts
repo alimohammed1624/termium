@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { detectHost, holdOnFailure, kittyLayout, shellQuote, splitPlan, type Host } from "../src/split";
+import { detectHost, holdOnFailure, kittyLayout, shellQuote, splitPlan, type Host } from "../src/host-split";
 
 describe("detectHost", () => {
   test("tmux, herdr, kitty", () => {
