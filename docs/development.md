@@ -24,7 +24,10 @@ python3 tests/agent.py                   # termium ctl / start / devtools / --sk
 python3 tests/multiplexers.py /tmp/mux   # inside a private tmux server and herdr session
 python3 tests/mouse.py                   # menus, close buttons, dialogs, tab bar: mouse only
 python3 tests/history.py                 # the ← / → history menu
+python3 tests/scrollbar.py               # each pane's scrollbar: wheel, clicks, drags, dialogs
+python3 tests/find.py                    # find in page and its marks on the scrollbar
 python3 tests/update.py                  # update check and self-update, with a fake GitHub
+python3 tests/theme.py                   # chrome colors: the terminal's own, --theme, <select> menus
 ```
 
 `tests/multiplexers.py` needs tmux 3.3 or later (and runs the herdr part
