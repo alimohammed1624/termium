@@ -178,15 +178,19 @@ try:
 
     # ------------------------------------------------------------ everything goes through the host
     t = Term([*MAIN, "-s", SESSION, "--ssh", "far", f"{BASE}/home"], cols=COLS, rows=ROWS, cwd=ROOT, env=ENV, colors=LIGHT)
-    check("a page of the remote's localhost loads", t.wait_for(lambda: "far home" in t.line(1), 60) and t.wait_frames(1, 20), t.text()[:400])
+    check("a page of the remote's localhost loads", t.wait_for(lambda: "far home" in t.line(1), 60) and t.wait_for(lambda: t.frames > 0), t.text()[:400])
     check("...through ssh", ("localhost", str(WEB)) in forwarded(), forwarded())
     check("the address bar shows the host", t.wait_for(lambda: f"⇄ far   {BASE}/home" in t.line(2), 5), t.line(2))
     ink = tag_ink(t, 2)
     check("...in a light terminal: on its light field, not in red", ink and int(ink[1][:2], 16) > 0xc0 and not reddish(ink[0]), ink)
     t.shot(os.path.join(OUT, "light.png"))
     check("ls says so", "via ssh far" in cli("ls").stdout and "tunnel down" not in cli("ls").stdout, cli("ls").stdout)
-    ctl("open", f"http://127.0.0.1:{WEB}/ip")
-    check("127.0.0.1 goes through it too", ("127.0.0.1", str(WEB)) in forwarded() and ev("document.title") == "far ip", forwarded())
+    # (Helium reloads the first page by itself moments after it starts, --ssh or not, which can undo an open right then: ask again.)
+    for _ in range(3):
+        r = cli("ctl", "-s", SESSION, "open", f"http://127.0.0.1:{WEB}/ip")
+        if ev("document.title") == "far ip":
+            break
+    check("127.0.0.1 goes through it too", ("127.0.0.1", str(WEB)) in forwarded() and ev("document.title") == "far ip", (forwarded(), r.stdout, r.stderr, ev("document.title")))
     r = cli("ctl", "-s", SESSION, "open", "http://name.invalid/")
     check("names are looked up on the far side", ("name.invalid", "80") in forwarded(), (forwarded()[-3:], r.stderr))
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
