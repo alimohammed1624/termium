@@ -249,8 +249,10 @@ try:
         return len(workers)
 
     check("worker: the split tab is muted and playing", tab(split).get("muted") is True and tab(split).get("audible") is True, json.dumps(tab(split)))
+    # (Into a file: a pipe nobody reads meanwhile fills up, and sound is lost.)
+    raw_path = os.path.join(tmp, "worker.raw")
     rec = subprocess.Popen(["timeout", "-s", "INT", "45", "parec", "--latency-msec=20", "-d", "termiumtest.monitor",
-                            "--format=s16le", "--channels=1", "--rate=8000", "--raw"], env=AENV, stdout=subprocess.PIPE)
+                            "--format=s16le", "--channels=1", "--rate=8000", "--raw"], env=AENV, stdout=open(raw_path, "wb"))
     check("worker: found and closed", close_worker() == 1)
     t0 = time.time()
     r = ctl("mute", str(ids["media"]), "--timeout", "40")
@@ -262,7 +264,9 @@ try:
     check("worker: ... and never unmutes later", tab(split).get("muted") is True, json.dumps(tab(split)))
     check("worker: mutes kept", tab(ids["media"]).get("muted") is True, json.dumps(tab(ids["media"])))
     rec.send_signal(signal.SIGINT)
-    raw = rec.communicate()[0]
+    rec.wait()
+    with open(raw_path, "rb") as f:
+        raw = f.read()
     a = array.array("h", raw[: len(raw) // 2 * 2])
     loud = [i for i in range(len(a) // 400) if math.sqrt(sum(x * x for x in a[i * 400:(i + 1) * 400]) / 400) > 200]
     check("worker: not a sound from the muted tab throughout (50 ms windows)", len(a) > 8000 * 20 and not loud, f"{len(a)} samples, loud windows {loud[:5]}")
