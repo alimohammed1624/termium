@@ -4,7 +4,7 @@ in a PTY, driven with SGR mouse motion and clicks.
 
 Usage: python3 tests/hover.py [outdir]
 """
-import os, shutil, socket, subprocess, sys, tempfile, time
+import os, re, shutil, socket, subprocess, sys, tempfile, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 from drive import Term
@@ -179,7 +179,9 @@ try:
             act()
             time.sleep(0.4)
             with t.lock:
-                return PRESS_SGR in bytes(t.raw[n:])
+                w = bytes(t.raw[n:])
+            # (Not the divider handle's " = ", drawn on the accent color too.)
+            return any(not re.match(rb"[\d;]*m(?:\x1b\[[\d;]*m)* = ", part) for part in w.split(PRESS_SGR)[1:])
         check("a lower pane's title flashes when clicked", flashed(lambda: t.click_cell(60, lower)))
         def wobble():
             x, y = 60 * t.cell_w, (lower - 1) * t.cell_h + 5
@@ -215,13 +217,63 @@ try:
     time.sleep(0.06)
     check("the tab taking the closed one's place doesn't flash", bg(t, tab + 3, 1) != ACCENT, bg(t, tab + 3, 1))
 
+    # Buttons: each lights under the pointer and goes back after.
+    def button(name, text, row, off=0, col=None):
+        c = col or (t.line(row).rfind(text) + 1 + off)
+        move(t, 70, 25)
+        was = bg(t, c, row)
+        move(t, c, row)
+        lit = bg(t, c, row)
+        ch = t.line(row)[c - 1]
+        move(t, 70, 25)
+        check(f"{name} lights and goes back", c > 0 and lit != was and bg(t, c, row) == was and ch in text, (c, row, ch, was, lit, bg(t, c, row)))
+    button("the sidebar's «", "«", 1)
+    button("^B ? for keys", "^B ? for keys", t.rows)
+    button("≡", "≡", 2)
+    button("a tab's ×", "×", 1)
+    x = t.line(1).rfind("×") + 1
+    move(t, x, 1)
+    check("...alone, not its tab", bg(t, x, 1) == HOVER and bg(t, x - 4, 1) != HOVER, (bg(t, x, 1), bg(t, x - 4, 1)))
+
+    # Stacked panes again: a header's buttons, and the divider's handle on a lit title.
+    move(t, 70, 25)
+    t.key("ctrl+b"); t.key("-"); time.sleep(1.5); t.key("escape"); time.sleep(0.5); t.wait_idle(0.8)
+    button("a pane's ×", "×", 3)
+    button("a pane's ⊞", "⊞", 3)
+    lower = next(y for y in range(5, t.rows) if "New Tab" in t.line(y))
+    move(t, 30, lower); time.sleep(0.4)
+    eq = t.line(lower).find("━ = ━")
+    check("a stacked divider's handle shows on its lit title", eq >= 0 and bg(t, 30, lower) != bg(t, 30, 3), (t.line(lower), bg(t, 30, lower)))
+    move(t, 31, lower); move(t, eq + 3, lower); move(t, 32, lower)
+    check("...and stays there", t.line(lower).find("━ = ━") == eq, t.line(lower))
+    w = move(t, eq + 3, lower)
+    check("...its = lights", bg(t, eq + 3, lower) != ACCENT, bg(t, eq + 3, lower))
+    move(t, 70, 25); time.sleep(0.4)
+    check("...and the title goes back", "=" not in t.line(lower), t.line(lower))
+    t.key("ctrl+w"); time.sleep(1)
+
+    # A question's answers.
+    move(t, 70, 25)
+    subprocess.run(MAIN + ["ctl", "-s", "pr16-hover", "eval", "setTimeout(() => confirm('sure?'), 100); 1"], env={**os.environ, **ENV}, capture_output=True, timeout=30)
+    check("a question shows", t.wait_text("sure?", 5)); t.wait_idle(0.5)
+    button("OK", "OK", 2)
+    button("Cancel", "Cancel", 2)
+    t.key("escape"); time.sleep(0.8)
+
+    # An open menu has the mouse to itself.
+    t.click_cell(t.line(2).rfind("≡") + 1, 2); time.sleep(0.6)
+    plus = find(t, 1, " + ")
+    move(t, plus + 1, 1)
+    check("under an open menu the bars don't light", bg(t, plus + 1, 1) == BACKDROP, bg(t, plus + 1, 1))
+    t.key("escape"); time.sleep(0.6)
+
     # The popup address bar's rows (and the bars around it, which still take clicks).
     move(t, 70, 20)
     t.key("ctrl+l"); t.wait_text("run a command", 5); t.wait_idle(0.5)
     row = next(y for y in range(5, t.rows) if "Close" in t.line(y))
     col = t.line(row).index("Close") + 1
     move(t, col, row)
-    check("a popup row lights", bg(t, col, row) == HOVER, bg(t, col, row))
+    check("a popup row lights, less than the highlighted one", bg(t, col, row) == SURFACE, bg(t, col, row))
     plus = find(t, 1, " + ")
     move(t, plus + 1, 1)
     check("...and goes back; the bars still light", bg(t, col, row) == BACKGROUND and bg(t, plus + 1, 1) == HOVER, (bg(t, col, row), bg(t, plus + 1, 1)))

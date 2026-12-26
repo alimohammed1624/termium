@@ -229,6 +229,13 @@ try:
     move(t, col, band(0.5), 0.6)
     check("divider's hint gone off it", "Drag to resize" not in t.line(2) and "equal" not in t.line(2), t.line(2))
 
+    # Stacked panes: the lower one's title is the divider.
+    t.key("ctrl+b"); t.key("minus"); time.sleep(0.5); t.type(URL); t.key("enter"); t.wait_idle(1.5)
+    low = next((r for r in range(header + 3, t.rows) if "termium links" in t.line(r)), -1)
+    check("a stacked pane's title", low > 0)
+    hint_after(t.line(low).rfind("termium links") + 3, low, "Focus pane · drag to resize  ^B h", "stacked pane's title")
+    t.key("ctrl+w"); time.sleep(0.5); t.wait_idle(1.0)
+
     # Chromeless: no address row, so a bubble on the panes' last row, away from the pointer.
     t.key("ctrl+b"); t.key("shift+f"); time.sleep(3.2); t.wait_idle(0.8)  # (its hint covers the top row for 2.5 s)
     blank = t.line(t.rows)

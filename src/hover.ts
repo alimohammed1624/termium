@@ -30,8 +30,8 @@ export interface Zone {
   style: string;
   /** The SGR it is hovered with, if not the usual (its normal background is the hover color already, say). */
   over?: string;
-  /** Drawn over the span it's on, whatever that one's state (a divider's grip on a pane title). */
-  top?: boolean;
+  /** It shows by itself that it's pointed at: only the pointer's shape changes. */
+  own?: boolean;
   /** What a click does, for a status line. */
   hint?: string;
 }
@@ -66,8 +66,6 @@ export function paintZone(z: Zone, state: ZoneState | null, styles: HoverStyles)
   if (state === "hover") return go + z.style + (z.over ?? styles.hover) + (z.hovered ?? z.text) + RESET;
   return go + z.style + z.text + RESET;
 }
-
-const overlap = (a: Zone, b: Zone) => a.row === b.row && a.col < b.col + b.width && b.col < a.col + a.width;
 
 export class Hover {
   private zones: Zone[] = [];
@@ -105,7 +103,7 @@ export class Hover {
     return this.pointer ? this.at(this.pointer.col, this.pointer.row) ?? null : null;
   }
 
-  /** The zone at a cell: the newest there (a tab's × is a zone on the tab's). */
+  /** The zone at a cell: the newest, where one lies on another (a tab's ×). */
   at(col: number, row: number): Zone | undefined {
     return this.zones.findLast((z) => z.row === row && col >= z.col && col < z.col + z.width);
   }
@@ -119,6 +117,16 @@ export class Hover {
   add(zone: Omit<Zone, "width"> & { width?: number }): void {
     const w = zone.width ?? width(zone.text.replace(SGR, ""));
     if (w > 0) this.zones.push({ ...zone, width: w });
+  }
+
+  /** `text` was drawn at a cell of a zone, over its own: part of what it shows from now on (`hovered` when lit). */
+  overlay(row: number, col: number, text: string, hovered: string): void {
+    const z = this.at(col, row);
+    if (!z) return;
+    const w = width(text.replace(SGR, ""));
+    const over = (on: string, t: string) => Bun.sliceAnsi(on, 0, col - z.col) + t + Bun.sliceAnsi(on, col - z.col + w, z.width);
+    z.hovered = over(z.hovered ?? z.text, hovered);
+    z.text = over(z.text, text);
   }
 
   /** Something drawn over row `row` hides the spans recorded there. */
@@ -192,27 +200,20 @@ export class Hover {
     const hovered = this.current;
     const p = this.pressed;
     const pressed = p === null ? undefined : typeof p === "string" ? this.zones.find((z) => z.id === p) : this.at(p.col, p.row);
-    if (hovered) want.set(hovered.id, { zone: hovered, state: "hover" });
-    if (pressed) want.set(pressed.id, { zone: pressed, state: "press" });
+    if (hovered && !hovered.own) want.set(hovered.id, { zone: hovered, state: "hover" });
+    if (pressed && !pressed.own) want.set(pressed.id, { zone: pressed, state: "press" });
     const styles = this.styles();
     let s = "";
-    const painted: Zone[] = [];
-    const paint = (z: Zone, state: ZoneState | null) => {
-      s += paintZone(z, state, styles);
-      painted.push(z);
-      for (const t of this.zones) if (t.top && t.id !== z.id && !want.has(t.id) && overlap(t, z)) s += paintZone(t, null, styles);
-    };
-    // Spans going back to normal first.
+    // Spans going back to normal first, as one may lie on another that lights now.
     for (const [id, was] of this.shown) {
       if (want.get(id)?.state !== was.state || want.get(id)?.zone !== was.zone) {
-        if (!want.has(id)) paint(was.zone, null);
+        if (!want.has(id)) s += paintZone(was.zone, null, styles);
         this.shown.delete(id);
       }
     }
-    // The widest first: a span on another (a tab's ×) goes over it, again if the other was just drawn.
-    for (const [id, now] of [...want].sort(([, a], [, b]) => b.zone.width - a.zone.width)) {
-      if (this.shown.has(id) && !painted.some((z) => overlap(z, now.zone))) continue;
-      paint(now.zone, now.state);
+    for (const [id, now] of want) {
+      if (this.shown.has(id)) continue;
+      s += paintZone(now.zone, now.state, styles);
       this.shown.set(id, now);
     }
     if (!!hovered !== this.hand) {

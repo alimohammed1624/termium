@@ -57,34 +57,6 @@ describe("Hover", () => {
     expect(writes[1]).toBe("\x1b[1;1H<tab> 1 one \x1b[0m\x1b[1;9H<tab><H> 2 \x1b[1mtwo \x1b[0m");
   });
 
-  test("a span on another (a tab's ×): the newest is the one hovered, and is drawn over the other", () => {
-    const writes: string[] = [];
-    const h = new Hover((s) => (writes.push(s), true), styles, 10_000);
-    h.begin();
-    h.add({ id: "tab", row: 1, col: 1, text: " one × ", style: "<tab>" });
-    h.add({ id: "x", row: 1, col: 6, text: "×", style: "<x>" });
-    h.end();
-    h.move(2, 1);
-    h.move(6, 1);
-    expect(h.current?.id).toBe("x");
-    expect(writes[1]).toBe("\x1b[1;1H<tab> one × \x1b[0m\x1b[1;6H<x><H>×\x1b[0m");
-    // The tab flashes with the pointer on its ×: that goes back on top.
-    h.press({ id: "tab", row: 1, col: 1, width: 7, text: " one × ", style: "<tab>" });
-    expect(writes[2]).toBe("\x1b[1;1H<tab><P> one × \x1b[0m\x1b[1;6H<x><H>×\x1b[0m");
-    h.reset();
-  });
-
-  test("a `top` span stays over the one it's on, whatever is lit", () => {
-    const writes: string[] = [];
-    const h = new Hover((s) => (writes.push(s), true), styles);
-    h.begin();
-    h.add({ id: "title", row: 1, col: 1, text: " a title ", style: "<t>" });
-    h.add({ id: "grip", row: 1, col: 4, text: "=", style: "<g>", over: "", top: true });
-    h.end();
-    h.move(2, 1);
-    expect(writes[0]).toBe("\x1b[1;1H<t><H> a title \x1b[0m\x1b[1;4H<g>=\x1b[0m" + POINTER_HAND);
-  });
-
   test("a span with its own hover color uses that", () => {
     const { h, writes, draw } = setup();
     draw();
@@ -124,6 +96,44 @@ describe("Hover", () => {
     expect(writes.at(-1)).toContain("<tab><H> LO\x1b[0m");
     h.move(30, 30);
     expect(writes.at(-1)).toContain("<tab> lo\x1b[0m");
+  });
+
+  test("a button on a longer span lights alone", () => {
+    const { h, writes, draw } = setup();
+    draw();
+    h.begin();
+    h.add({ id: "tab", row: 1, col: 1, text: " 1 one x", style: "<tab>" });
+    h.add({ id: "close", row: 1, col: 8, text: "x", style: "<tab>" });
+    h.end();
+    h.move(2, 1);
+    expect(writes.at(-1)).toContain("\x1b[1;1H<tab><H> 1 one x");
+    h.move(8, 1);
+    expect(writes.at(-1)).toBe("\x1b[1;1H<tab> 1 one x\x1b[0m\x1b[1;8H<tab><H>x\x1b[0m");
+    h.move(2, 1);
+    expect(writes.at(-1)).toBe("\x1b[1;8H<tab>x\x1b[0m\x1b[1;1H<tab><H> 1 one x\x1b[0m");
+  });
+
+  test("a span that lights by itself only gets the hand", () => {
+    const { h, writes } = setup();
+    h.begin();
+    h.add({ id: "arrow", row: 1, col: 1, text: "<", style: "<tab>", own: true });
+    h.end();
+    h.move(1, 1);
+    h.press(h.at(1, 1));
+    expect(writes).toEqual([POINTER_HAND]);
+    h.reset();
+  });
+
+  test("text drawn over a span stays on it, lit or not", () => {
+    const { h, writes } = setup();
+    h.begin();
+    h.add({ id: "pane", row: 1, col: 1, text: "title     ", style: "<tab>" });
+    h.overlay(1, 7, "==", "##");
+    h.end();
+    h.move(1, 1);
+    expect(writes.at(-1)).toContain("<tab><H>title ##  \x1b[0m");
+    h.move(1, 5);
+    expect(writes.at(-1)).toContain("<tab>title ==  \x1b[0m");
   });
 
   test("a flash pinned to the clicked cell stays there when the button moves", () => {
