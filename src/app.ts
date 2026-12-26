@@ -10,18 +10,24 @@ import type { InputEvent, KeyEvent, MouseEvent, Mods } from "./input";
 import {
   computeLayout,
   enclosingSplit,
+  equalize,
   inRect,
   leaf,
   leaves,
   neighbor,
   removeLeaf,
   replaceLeaf,
+  rowOf,
+  sideDir,
   splitLeaf,
+  splitPreview,
   type Dir,
   type Node,
   type PaneGeom,
   type Rect,
   type SepGeom,
+  type Side,
+  type Split,
 } from "./layout";
 import {
   PLACEHOLDER_IDS,
@@ -43,8 +49,9 @@ import { decodePng, encodeRegion, pngHeight, type Raster } from "./png";
 import { SELECT_POPUP, selectPopupColors } from "./select-popup";
 import { HIDE_PAGE_SCROLLBAR, barCells, markRow, offsetFor, scrollScript, thumb, topFor, type ScrollMetrics } from "./scrollbar";
 import { CLEAR_FIND, findCount, findScript, type FindMode, type FindResult } from "./find";
-import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuStyle } from "./menu";
+import { CONTEXT_PROBE, ClickAreas, Menu, around, type MenuEntry, type MenuItem, type MenuStyle } from "./menu";
 import { CATPPUCCIN_MOCHA, resolvePalette, type Palette, type TermColors } from "./theme";
+import { DEFAULT_LEADER, leaderLabel as labelOf } from "./leader";
 import { actionItem, paletteRows, type PaletteAction, type PaletteItem } from "./palette";
 import { AGAIN_MS, HOVER_MS, TOAST_MAX, dropToast, layoutToasts, pause, remaining, resume, sameBox, timerBar, type Toast, type ToastAction, type ToastBox } from "./toast";
 import { DEFAULT_SEARCH, LineEdit, fade, fadeFit, fit, splitPaths, toUrl, truncate, width } from "./text";
@@ -185,7 +192,7 @@ interface Space {
 
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
-  | { kind: "split"; tab: Tab; next: Page; dir: Dir; editUrl: boolean; url?: string }
+  | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string }
   | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
@@ -268,6 +275,14 @@ const fg = (hex: string) => `\x1b[38;2;${rgb(hex)}m`;
 const bg = (hex: string) => `\x1b[48;2;${rgb(hex)}m`;
 const BOLD = "\x1b[1m";
 const RESET = "\x1b[0m";
+/** The split arrows in a pane header, in order. */
+const SIDES: [Side, string][] = [["left", "←"], ["up", "↑"], ["down", "↓"], ["right", "→"]];
+/** Their width: " ← ↑ ↓ → ". */
+const PAD_W = 1 + SIDES.length * 2;
+/** Two presses this close together are a double-click (as on pages). */
+const DOUBLE_CLICK_MS = 450;
+type SepPress = { split: Split<any> | null; time: number; col: number; row: number; undo?: Map<Split<any>, number> };
+const NO_SEP_PRESS: SepPress = { split: null, time: 0, col: 0, row: 0 };
 const at = (row: number, col: number) => `\x1b[${row};${col}H`;
 
 /** The attached terminal shows 24-bit color: cut-off titles and URLs fade out then, else they end in "…". */
@@ -311,13 +326,18 @@ const BROWSER_SHORTCUTS = new Set([
   "alt+shift+p", "ctrl+1", "ctrl+2", "ctrl+3", "ctrl+4", "ctrl+5", "ctrl+6", "ctrl+7", "ctrl+8", "ctrl+9",
 ]);
 
-/** The key behind a palette or menu action that wants one (none of them read it, except Ctrl+B's). */
+/** The key behind a palette or menu action that wants one (only the leader's own action reads it, see leaderKey). */
 const PALETTE_KEY: KeyEvent = {
   type: "key", key: "", code: "", vk: 0, text: "", event: "press", location: 0, legacy: false,
   mods: { shift: false, alt: false, ctrl: false, meta: false },
 };
-/** "Send Ctrl+B to the page", from the palette or a menu. */
-const PALETTE_CTRL_B: KeyEvent = { ...PALETTE_KEY, key: "b", code: "KeyB", vk: 66, mods: { ...PALETTE_KEY.mods, ctrl: true } };
+/** The key press the leader `combo` is ("ctrl+b", "ctrl+space"), to send it to a page. */
+function leaderKey(combo: string): KeyEvent {
+  const name = combo.replace(/^ctrl\+/, "");
+  const letter = name.toUpperCase();
+  const [key, code, vk] = name === "space" ? [" ", "Space", 32] : [name, `Key${letter}`, letter.charCodeAt(0)];
+  return { ...PALETTE_KEY, key, code, vk, mods: { ...PALETTE_KEY.mods, ctrl: true } };
+}
 /** A plain letter key, for a click that does what that key does. */
 const letterKey = (k: string): KeyEvent => ({ ...PALETTE_KEY, key: k, code: `Key${k.toUpperCase()}`, vk: k.toUpperCase().charCodeAt(0), text: k });
 
@@ -341,12 +361,12 @@ const menuStyle = (): MenuStyle => ({
 type Answer = [label: string, key: string, run: () => void];
 
 const SIDEBAR_W = 22;
-const CHROMELESS_HINT = "Chromeless: Ctrl+L for the address, Ctrl+B F shows the bars";
 const TOP_ROWS = 2;
 /** URL fragment that marks pages termium created; random so real URLs never match. */
 const MARKER = `#termium-${crypto.randomUUID().slice(0, 8)}-`;
 
-const HELP: [string, string][] = [
+/** The key reference, for the leader shown as `leader` ("Ctrl+B", "Ctrl+Space"). */
+const helpTable = (leader: string): [string, string][] => [
   ["Ctrl+L / F6 / Alt+D", "address & commands"],
   ["Ctrl+T", "new tab"],
   ["Ctrl+W", "close pane"],
@@ -357,7 +377,7 @@ const HELP: [string, string][] = [
   ["Ctrl+F", "find in page (Enter / Shift+Enter, Esc)"],
   ["Ctrl+Q", "quit"],
   ["", ""],
-  ["Ctrl+B then…", ""],
+  [`${leader} then…`, ""],
   ["c", "new tab"],
   ["n / p / 1-9", "next / previous / go to tab"],
   ["X", "close tab"],
@@ -371,7 +391,7 @@ const HELP: [string, string][] = [
   ["b", "toggle sidebar"],
   ["f", "find in page"],
   ["F", "chromeless (hide tab & address bars)"],
-  ["Ctrl+B", "send Ctrl+B to the page"],
+  [leader, `send ${leader} to the page`],
   ["d", "detach (termium attach resumes)"],
   ["U", "update termium / restart into it"],
   ["q", "quit"],
@@ -397,6 +417,8 @@ export class App {
   cwd = process.cwd();
   /** Draw pages with unicode placeholders (inside tmux) rather than placing images at cells. */
   placeholders = false;
+  /** The key that starts key commands, for the attached terminal (a combo, "ctrl+b"; see src/leader.ts). */
+  leader = DEFAULT_LEADER;
   /** Whether a terminal is attached; detached, nothing is drawn and screencasts stop. */
   attached = false;
   private phInUse = new Set<number>();
@@ -445,14 +467,15 @@ export class App {
   private toastClicked: { col: number; row: number; at: number } | null = null;
   /** A press on a toast: the rest of that click (moves, release) is the toast's too. */
   private toastPressed = false;
-  /** Toasts can't be seen (a dialog's message, an overlay or a menu over the pages): their timers wait. */
+  /** Toasts can't be seen (a dialog's message, an overlay, a menu or a split preview over the pages): their timers wait. */
   private toastsHeld = false;
   /**
    * What the chromeless line over the top says in place of the hidden bars.
    * `nav`: only that a page is loading or loaded, or a hint (anything else
-   * outranks it). `tab`: that this page's tab shows.
+   * outranks it). `tab`: that this page's tab shows. `hint`: how to get the
+   * bars, since then.
    */
-  private said: { text: string; until: number; nav?: boolean; tab?: Page } | null = null;
+  private said: { text: string; until: number; nav?: boolean; tab?: Page; hint?: number } | null = null;
   private saidTimer: ReturnType<typeof setTimeout> | null = null;
 
   private geom = new Map<Page, PaneGeom<Page>>();
@@ -499,7 +522,36 @@ export class App {
   private mouseCapture: Page | null = null;
   private mouseButtons = 0;
   private lastClick = { time: 0, x: 0, y: 0, button: -1, count: 0 };
-  private drag: { sep: SepGeom<Page>; moved: boolean } | null = null;
+  /**
+   * A divider being dragged: where it was pressed, whether the pointer left
+   * that cell, whether that was its `=`, and whether it's a double-click's second press.
+   */
+  private drag: { sep: SepGeom<Page>; moved: boolean; at: { col: number; row: number; time: number }; travelled: boolean; equal: boolean; double: boolean; undo?: SepPress["undo"] } | null = null;
+  /** Where the `=` of the divider pointed at is, from the last draw. */
+  private equalHit: Rect | null = null;
+  /** Where the last press was. */
+  private clickedAt = { col: 0, row: 0 };
+  /** The last split arrow clicked: a double-click's second press there does nothing (the panes moved under it). */
+  private arrowPress: { col: number; row: number; time: number } | null = null;
+  /**
+   * The last click (press and release in one cell) on a divider: a second one there soon after resets it to
+   * 50/50. `undo`: the sizes before that click, on `=`, made the row equal (only the divider is reset).
+   */
+  private sepPress: SepPress = NO_SEP_PRESS;
+  /** The divider under the pointer: it shows a grip and an equalize button. */
+  private sepHover: Split<Page> | null = null;
+  /** The pane whose header shows the four split arrows (the pointer went to its ⊞), and the arrow pointed at. */
+  private splitPad: { page: Page; side: Side | null } | null = null;
+  /** Where the panes and dividers were at the last relayout. */
+  private layoutKey = "";
+  /** Each header's title area (left of its buttons), from the last draw: where a divider's grip can go. */
+  private headerFree = new Map<Page, { row: number; col: number; cols: number; on: string; mark: string }>();
+  /** Where the ⊞ buttons and split arrows are, from the last draw. */
+  private padHits: { page: Page; side: Side | null; row: number; col: number; cols: number }[] = [];
+  /** The split being pointed at (an arrow or a menu item): its new divider is drawn over the pane. */
+  private preview: { page: Page; side: Side; menu: boolean } | null = null;
+  /** Menu items that split a pane, for the preview while one is highlighted. */
+  private menuSplits = new WeakMap<MenuItem, { page: Page; side: Side }>();
   /** A scrollbar thumb being dragged, held `grab` eighths of a cell below its (unrounded) top. */
   private barDrag: { page: Page; grab: number; sent?: number } | null = null;
   private hoverPage: Page | null = null;
@@ -1129,7 +1181,7 @@ export class App {
     } else {
       const tab = placement.tab;
       if (this.locateTab(tab)) {
-        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir);
+        tab.root = splitLeaf(tab.root, placement.next, page, placement.dir, placement.before);
         tab.focused = page;
         tab.zoomed = false;
       } else {
@@ -1649,12 +1701,14 @@ export class App {
    * A terminal attached: draw everything for it from scratch, at its size.
    * Image ids and positions from an earlier terminal mean nothing to it.
    */
-  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean }): void {
+  attach(t: { cols: number; rows: number; cellW: number; cellH: number; pixelMouse: boolean; placeholders: boolean; rgbIds?: boolean; cwd?: string; theme?: string; colors?: TermColors; truecolor?: boolean; leader?: string }): void {
     if (t.cwd) this.cwd = t.cwd;
     TRUECOLOR = !!t.truecolor;
     this.setPalette(resolvePalette(t.theme, t.colors));
+    this.noteHint();
+    this.leader = t.leader ?? DEFAULT_LEADER;
     // Nothing half-typed on the previous terminal carries over (a pending
-    // Ctrl+B prefix would turn this one's first key into a command), nor
+    // leader key would turn this one's first key into a command), nor
     // anything it had open that takes keys (the update box, help, address
     // editing, a yes/no question): this terminal starts typing into the
     // page. (A page's own dialog or file chooser stays: the page waits on it.)
@@ -1698,6 +1752,7 @@ export class App {
     this.rows = t.rows;
     this.cellW = t.cellW;
     this.cellH = t.cellH;
+    if (this.chromeless && this.ready && this.hintedFor !== this.leader) this.sayNav(this.chromelessHint(), 4000, true);
     if (this.started) {
       this.relayoutAndRedraw();
       this.repaintSoon();
@@ -1757,6 +1812,10 @@ export class App {
     this.menu = null;
     this.reorder = null;
     this.tabHover = -1;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
+    this.sepPress = NO_SEP_PRESS;
     for (const { page, ev } of this.pageKeysDown.values()) {
       if (this.pages.has(page.sessionId)) this.sendKey(page, { ...ev, event: "release" });
     }
@@ -1842,33 +1901,53 @@ export class App {
 
   /**
    * Turns chromeless mode on or off (null: the other way round); says so
-   * on the line over the top. Without `redraw`, a terminal about to attach draws it.
+   * on the line over the top.
    */
-  setChromeless(on: boolean | null = null, redraw = true): boolean {
+  setChromeless(on: boolean | null = null): boolean {
     const next = on ?? !this.chromeless;
     if (next !== this.chromeless) {
       this.chromeless = next;
       // (The bars showed any update news so far.)
-      if (redraw) this.newsSaid = this.newsKey();
-      // (The toast first: one redraw shows it. Only a hint: any other toast, or a page's loading, outranks it.)
-      if (next) this.hinted = this.sayNav(CHROMELESS_HINT, 2500) || this.hinted;
-      else if (this.said?.text === CHROMELESS_HINT) this.said = null;
-      if (redraw) this.relayoutAndRedraw();
+      this.newsSaid = this.newsKey();
+      // (This first: one redraw shows it. Only a hint: anything else said, or a page loading, outranks it.)
+      // (With no terminal attached, the next one gets it.)
+      if (next) this.hintedFor = "";
+      if (next) this.sayNav(this.chromelessHint(), 2500, true);
+      else if (this.said?.hint) this.said = null;
+      this.relayoutAndRedraw();
     }
     return this.chromeless;
   }
 
-  /** The hint was shown since this session started (termium --chromeless: with the first page's title, or its first address box). */
-  private hinted = false;
+  /** Chromeless from the start for a terminal about to attach (termium --chromeless), which draws it and shows the hint. */
+  startChromeless(): void {
+    if (this.chromeless) return;
+    this.chromeless = true;
+    this.hintedFor = "";
+  }
+
+  private chromelessHint(): string {
+    const full = `Chromeless: Ctrl+L for the address, ${this.leaderLabel()} F shows the bars`;
+    return width(full) + 2 <= this.cols ? full : `Ctrl+L: address · ${this.leaderLabel(true)} F: bars`;
+  }
+
+  /** The hint counts as shown once it was up for a moment (a page starting to load can replace it before it's even drawn). */
+  private noteHint(): void {
+    if (this.said?.hint && Date.now() - this.said.hint > 800) this.hintedFor = this.leader;
+  }
+
+  /** The leader the hint last named (termium --chromeless: with the first page's title, or its first address box): another terminal's may be another key. */
+  private hintedFor = "";
 
   /** Chromeless: a page finished loading (a blank one has nothing to say). */
   private sayTitle(page: Page): void {
     if (!displayUrl(page)) return;
     if (this.said?.tab === page && this.saidShows()) return this.sayTab();
     const title = pageTitle(page);
-    if (this.hinted) return void this.sayNav(title, 1500);
-    const hint = " · Ctrl+B F shows the bars";
-    this.hinted = this.sayNav(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000);
+    this.noteHint();
+    if (this.hintedFor === this.leader) return void this.sayNav(title, 1500);
+    const hint = ` · ${this.leaderLabel()} F shows the bars`;
+    this.sayNav(truncate(title, Math.max(8, this.cols - width(hint) - 2)) + hint, 3000, true);
   }
 
   /** Chromeless: something needs the address line for now (something to say, a question, a key prefix). */
@@ -1932,6 +2011,25 @@ export class App {
       }
       this.seps = tab.zoomed ? [] : seps;
     }
+    // Panes or dividers moved: what the pointer was on (an arrow, a divider) may be elsewhere now; it shows again on the next move.
+    const key = [...[...this.geom.values()].map((g) => g.rect), ...this.seps.map((x) => x.rect)]
+      .map((r) => `${r.col},${r.row},${r.cols},${r.rows}`).join(";");
+    if (key !== this.layoutKey) {
+      this.layoutKey = key;
+      const shown = !!this.preview && !this.preview.menu;
+      if (this.splitPad || this.sepHover) this.queueChrome();
+      this.splitPad = null;
+      this.sepHover = null;
+      if (shown) {
+        this.preview = null;
+        setTimeout(() => this.fullRedraw(), 0);
+      }
+    }
+    // (Another tab may be laid out just the same: its panes and dividers aren't the ones pointed at.)
+    if (this.preview && !this.geom.has(this.preview.page)) this.preview = null;
+    if (this.splitPad && !this.geom.has(this.splitPad.page)) this.splitPad = null;
+    if (this.sepHover && !this.seps.some((x) => x.split === this.sepHover)) this.sepHover = null;
+    if (this.drag && !this.seps.some((x) => x.split === this.drag!.sep.split)) this.drag = null;
     // The page a button is held on isn't shown any more, so it wouldn't get the release either.
     if (this.mouseCapture && !visible.has(this.mouseCapture)) this.releaseMouse(true);
     for (const page of this.pages.values()) {
@@ -2410,9 +2508,10 @@ export class App {
       out(this.sync(this.takeStale() + this.cursorSeq()));
       return false;
     }
-    // An open menu over the pane: the picture goes around it (it would hide the menu's text).
+    // An open menu or a split preview over the pane: the picture goes around it (it would hide the text).
     const whole: Rect = { ...r, row: r.row + skip, rows: r.rows - skip };
-    const pieces = this.menu ? around(whole, this.menu.rect) : [whole];
+    let pieces = [whole];
+    for (const hole of this.holes()) pieces = pieces.flatMap((p) => around(p, hole));
     const size = pieces.length === 1 && pieces[0] === whole ? null : pngSize(page.lastFrame);
     const draw = size
       ? drawImagePieces(page.lastFrame, id, replaces, pieces.map((p) => {
@@ -2443,7 +2542,7 @@ export class App {
       if (r.row !== 1 || page === this.panelPage) continue;
       const skip = this.strip ? 1 : 0;
       const id = page.imageIds[0];
-      if (this.menu || !page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
+      if (this.holes().length || !page.placed || page.placed.rows !== r.rows || page.placed.cols !== r.cols || id === undefined || r.rows - skip < 1) {
         this.paint(page);
       } else if (!this.placeholders) {
         const skipY = skip ? Math.round(page.placedHeight / r.rows) : 0;
@@ -2526,8 +2625,8 @@ export class App {
     // Placeholder cells written over toasts: draw those again.
     if (moved) s += this.toastSeq();
     this.phTiles.set(page, tiles.map((t, i) => ({ row: t.row, col: t.col, cols: t.cols, rows: t.rows, index: indexes[i]! })));
-    // Cells written just now over an open menu: the menu goes back on top.
-    if (moved && this.menu) s += this.drawMenu();
+    // Cells written just now over an open menu or a preview: they go back on top.
+    if (moved) s += this.drawOverlays();
     out(this.sync(s + this.cursorSeq()), done);
     page.imageIds = ids;
     page.placed = { ...r };
@@ -2599,6 +2698,7 @@ export class App {
     this.syncFind();
     let s = "\x1b[?25l";
     this.clicks.clear();
+    this.padHits = [];
     const mainCol = this.mainCol();
     const mainW = this.cols - mainCol + 1;
     if (mainCol > 1) s += this.drawSidebar();
@@ -2624,6 +2724,7 @@ export class App {
     // (Drawn last, over pane headers and a dialog's panel on that row: what those have to click isn't there meanwhile.)
     const stripLine = () => {
       this.clicks.clearRow(1);
+      this.padHits = this.padHits.filter((h) => h.row !== 1);
       return this.stripIsSaid() ? this.saidLine(mainCol, mainW) : this.drawUrlBar(mainCol, mainW, 1);
     };
     if (strip) s += stripLine();
@@ -2655,7 +2756,7 @@ export class App {
     const panel = this.dialogPanel();
     s += this.placeToasts() + this.drawPaneChrome() + panel + this.toastSeq();
     if (strip) s += stripLine();
-    if (this.menu) s += this.drawMenu();
+    s += this.drawOverlays();
     out(this.sync(s + RESET + this.takeStale() + this.cursorSeq()));
   }
 
@@ -2702,7 +2803,7 @@ export class App {
     this.newSpaceRow = row <= this.rows - 1 ? row : -1;
     if (this.newSpaceRow > 0) line(row++, " + new space", base + fg(C.dim));
     for (; row < this.rows; row++) line(row, "", base);
-    const hint = this.mode === "spaces" ? " j/k Enter Esc" : " ^B ? for keys";
+    const hint = this.mode === "spaces" ? " j/k Enter Esc" : ` ${this.leaderLabel(true)} ? for keys`;
     line(this.rows, hint, base + fg(C.dim));
     if (this.mode !== "spaces") this.clicks.add(this.rows, 1, width(hint) + 1, (b) => b === 0 && this.chromeAction("?"));
     return s;
@@ -2798,9 +2899,23 @@ export class App {
     return s + RESET;
   }
 
+  /**
+   * The attached terminal's leader as shown: "Ctrl+B" / "Ctrl+Space", or
+   * `short`, "^B" / "^Space". Text naming the leader uses this, never a
+   * fixed "Ctrl+B": inside tmux or herdr it may be another key.
+   */
+  leaderLabel(short = false): string {
+    return labelOf(this.leader, short);
+  }
+
+  /** The keys of a leader command as menus show them ("^B v"). */
+  private leaderKeys(key: string): string {
+    return `${this.leaderLabel(true)} ${key}`;
+  }
+
   private modeLabel(): string {
     switch (this.mode) {
-      case "prefix": return " ^B ";
+      case "prefix": return ` ${this.leaderLabel(true)} `;
       case "resize": return " RESIZE ";
       case "spaces": return " SPACES ";
       case "help": return " HELP ";
@@ -2819,7 +2934,7 @@ export class App {
     // Update news; the address keeps 20 columns.
     const notice = this.notice(Math.max(0, w - 30 - modeW - width(zoom)));
     const right = notice.text + zoom;
-    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.floor(w / 2)));
+    const rightW = Math.min(width(right), Math.max(0, notice.text ? w - 30 - modeW : Math.min(Math.floor(w / 2), w - 18 - modeW)));
 
     const prompt = this.prompt;
     // Clickable answers, each with its key; in a narrow line (less than `need` left) without.
@@ -2970,6 +3085,8 @@ export class App {
 
   private drawPaneChrome(): string {
     let s = "";
+    this.headerFree.clear();
+    this.equalHit = null;
     const tab = this.tab;
     for (const [page, g] of this.geom) {
       if (!g.header) continue;
@@ -2985,16 +3102,82 @@ export class App {
         s += at(row, col) + style + clip(text, cols, ink, on, true) + RESET;
         continue;
       }
-      // A close button at the right end (right-click the header for more).
-      s += at(row, col) + style + clip(text, cols - 3, ink, on, true) + " × " + RESET;
+      // A close button at the right end (right-click the header for more),
+      // and ⊞ beside it: pointed at, it shows four arrows, one per side to split on.
+      const splitBtn = cols >= 14;
+      const pad = splitBtn && this.splitPad?.page === page && cols >= 7 + PAD_W;
+      const textW = cols - 3 - (splitBtn ? 3 : 0) - (pad ? PAD_W : 0);
+      // (The accent reads on a plain title; on the focused one's color, not in every theme.)
+      const mark = focused ? C.text : C.accent;
+      this.headerFree.set(page, { row, col, cols: textW, on, mark });
+      s += at(row, col) + style + clip(text, textW, ink, on, true);
+      if (pad) {
+        const start = col + textW;
+        s += " ";
+        SIDES.forEach(([side, arrow], i) => {
+          const lit = this.splitPad?.side === side;
+          s += (lit ? bg(C.accent) + fg(C.onAccent) : style + fg(mark)) + arrow + style + " ";
+          this.padHits.push({ page, side, row, col: start + i * 2, cols: 2 });
+          this.clicks.add(row, start + i * 2, 2, (b) => (b === 0 ? this.splitSide(page, side) : this.headerButton(start + i * 2, row, b)));
+        });
+      }
+      if (splitBtn) {
+        s += style + " ⊞ ";
+        this.padHits.push({ page, side: null, row, col: col + cols - 6, cols: 3 });
+        this.clicks.add(row, col + cols - 6, 3, (b) => (b === 0 ? this.splitMenu(page, col + cols - 4, row) : this.headerButton(col + cols - 6, row, b)));
+      }
+      s += style + " × " + RESET;
       this.clicks.add(row, col + cols - 3, 3, (b) => (b === 2 ? this.paneMenu(page, col + cols - 3, row) : this.closePage(page)));
     }
     for (const [page, g] of this.geom) if (g.bar) s += this.scrollbarSeq(page, g.bar);
     for (const sep of this.seps) {
-      if (sep.split.dir !== "h") continue;
-      for (let r = 0; r < sep.rect.rows; r++) {
-        s += at(sep.rect.row + r, sep.rect.col) + bg(C.backdrop) + fg(C.line) + "│";
+      const hover = sep.split === this.sepHover;
+      const { row, col, cols, rows } = sep.rect;
+      if (sep.split.dir === "h") {
+        // A thick line while pointed at, with an equalize button half way down.
+        const mid = row + Math.floor(rows / 2);
+        for (let r = 0; r < rows; r++) {
+          const button = hover && rows >= 3 && row + r === mid;
+          s += at(row + r, col) + (button ? bg(C.accent) + fg(C.onAccent) + BOLD + "=" + RESET : hover ? bg(C.backdrop) + fg(C.accent) + "┃" : bg(C.backdrop) + fg(C.line) + "│");
+          if (button) this.equalHit = { row: mid, col, cols: 1, rows: 1 };
+        }
+      } else if (hover) {
+        // Stacked panes: the lower pane's header is the divider; a grip in the
+        // middle of its title (clear of the header's buttons and arrows).
+        const mid = col + Math.floor(cols / 2);
+        const frees = [...this.headerFree.values()].filter((f) => f.row === row && f.col >= col && f.col < col + cols);
+        const free = frees.find((f) => mid >= f.col && mid < f.col + f.cols) ?? frees[0];
+        if (!free) continue;
+        const grip = free.cols >= 13 ? "━━━" : "";
+        if (free.cols < 5) continue;
+        const c = free.col + Math.floor((free.cols - 3 - grip.length * 2) / 2);
+        s += at(row, c) + fg(free.mark) + bg(free.on) + grip + bg(C.accent) + fg(C.onAccent) + BOLD + " = " + RESET + fg(free.mark) + bg(free.on) + grip;
+        this.equalHit = { row, col: c + grip.length, cols: 3, rows: 1 };
       }
+    }
+    return s + RESET;
+  }
+
+  /** The new divider of the split being pointed at, drawn over the pane (the picture goes around it). */
+  private previewRect(): Rect | null {
+    const p = this.preview;
+    // (A zoomed pane isn't where the split will put it: the split unzooms the tab.
+    // A menu's preview goes with the menu, however it went away.)
+    if (!p || this.tab?.zoomed || (p.menu && !this.menu) || p.page === this.panelPage) return null;
+    const g = this.geom.get(p.page);
+    return g ? splitPreview(g.rect, g.content, sideDir(p.side).dir) : null;
+  }
+
+  private drawPreview(): string {
+    const r = this.previewRect();
+    if (!r || !this.preview) return "";
+    const style = bg(C.background) + fg(C.accent) + BOLD;
+    let s = "";
+    if (sideDir(this.preview.side).dir === "h") {
+      // (Not over the chromeless address line.)
+      for (let i = this.strip && r.row === 1 ? 1 : 0; i < r.rows; i++) s += at(r.row + i, r.col) + style + "┊";
+    } else {
+      s += at(r.row, r.col) + style + "┄".repeat(r.cols);
     }
     return s + RESET;
   }
@@ -3062,6 +3245,15 @@ export class App {
     return s + RESET;
   }
 
+  /** Cells the pages' pictures leave uncovered: an open menu, a split preview. */
+  private holes(): Rect[] {
+    const holes: Rect[] = [];
+    if (this.menu) holes.push(this.menu.rect);
+    const p = this.previewRect();
+    if (p) holes.push(p);
+    return holes;
+  }
+
   /** The page whose pane shows a long dialog message in full (its picture is hidden meanwhile). */
   private panelPage: Page | null = null;
 
@@ -3115,6 +3307,7 @@ export class App {
    */
   private helpOverlay(): string {
     let area = this.paneArea();
+    const HELP = helpTable(this.leaderLabel());
     const keyW = Math.max(...HELP.map(([k]) => width(k)));
     const descW = Math.max(...HELP.map(([, d]) => width(d)));
     const colW = keyW + descW + 6;
@@ -3126,10 +3319,10 @@ export class App {
       // This terminal opted out of update news.
     } else if (this.updateInstalled) {
       news.push([{ color: C.yellow, bold: true }, `  restart to update  termium ${cur} → ${displayVersion(this.updateInstalled)}`]);
-      news.push([{ color: C.text }, "  installed; this session runs the old one until it restarts: Ctrl+B U"]);
+      news.push([{ color: C.text }, `  installed; this session runs the old one until it restarts: ${this.leaderLabel()} U`]);
     } else if (this.updateLatest) {
       news.push([{ color: C.green, bold: true }, `  update available  termium ${cur} → ${displayVersion(this.updateLatest)}`]);
-      news.push([{ color: C.text }, "  Ctrl+B U updates, or run:"]);
+      news.push([{ color: C.text }, `  ${this.leaderLabel()} U updates, or run:`]);
     }
     const cmd = news.length && !this.updateInstalled;
     const wantW = Math.max(colW, cmd ? width(UPGRADE_CMD) + 4 : 0, ...news.map(([, t]) => width(t) + 2));
@@ -3223,7 +3416,10 @@ export class App {
       }
       const style = index === p.sel ? bg(C.hover) + fg(C.text) + BOLD : panel;
       // (An address keeps its end, where pages of one site differ.)
-      const hint = item.kind === "history" ? truncateStart(item.hint ?? "", Math.floor(boxW / 2)) : truncate(item.hint ?? "", Math.floor(boxW / 2));
+      let keys = item.hint ?? "";
+      // Short of room, "^Space v" rather than cutting what the action is.
+      if (item.kind === "action" && width(item.text) + width(keys) + 6 > boxW) keys = keys.replaceAll(this.leaderLabel(), this.leaderLabel(true));
+      const hint = (item.kind === "history" ? truncateStart : truncate)(keys, Math.floor(boxW / 2));
       const textW = Math.max(1, boxW - 4 - (hint ? width(hint) + 2 : 0));
       s += at(row, left) + style + fg(index === p.sel ? C.accent : C.dim) + ` ${icons[item.kind]} ` +
         fg(C.text) + fit(item.text, textW) + RESET + style + "\x1b[22m" + dim + (hint ? `  ${hint}` : "") + " " + RESET;
@@ -3248,7 +3444,10 @@ export class App {
   private paletteList(p: UrlPrompt): PaletteItem[] {
     const typed = p.edit.text.trim();
     const commands = !p.edit.selectAll && typed.startsWith(">");
-    const query = p.edit.selectAll ? "" : commands ? typed.slice(1) : typed;
+    let query = p.edit.selectAll ? "" : commands ? typed.slice(1).trim() : typed;
+    // ("^Space v", as a narrow box shows it, finds "Ctrl+Space v".)
+    const short = this.leaderLabel(true).toLowerCase();
+    query = query.split(/\s+/).map((k) => (k.toLowerCase() === short ? this.leaderLabel() : k)).join(" ");
     let go: PaletteItem | null = null;
     const url = commands ? null : toUrl(typed, this.opts.search);
     if (url) {
@@ -3292,7 +3491,7 @@ export class App {
       space.tabs.forEach((tab, i) => {
         for (const page of leaves(tab.root)) {
           if (page === this.focused) continue;
-          let where = space === this.space ? (i < 9 ? `Ctrl+B ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
+          let where = space === this.space ? (i < 9 ? `${this.leaderLabel()} ${i + 1}` : `tab ${i + 1}`) : `${space.name} · tab ${i + 1}`;
           // A pane its tab's shortcut wouldn't focus.
           if (tab === this.tab) where = "in this tab";
           else if (page !== tab.focused) where = `${space === this.space ? "" : `${space.name} · `}tab ${i + 1}, other pane`;
@@ -3333,20 +3532,21 @@ export class App {
 
   /**
    * Everything termium can do from the keyboard, with its shortcut: the
-   * command palette's actions (every Ctrl+B action and the global ones).
+   * command palette's actions (every one after the leader and the global ones).
    */
   commandActions(): PaletteAction[] {
     const g = (combo: string) => () => void this.globalShortcut(combo);
+    const L = this.leaderLabel();
     const b = (combo: string, ev?: KeyEvent) => () => this.prefixAction(combo, ev ?? PALETTE_KEY);
     return [
-      { label: "New tab", keys: "Ctrl+T", keywords: "Ctrl+B c open", run: g("ctrl+t") },
-      { label: "Close pane", keys: "Ctrl+W", keywords: "Ctrl+B x", run: g("ctrl+w") },
-      { label: "Close tab", keys: "Ctrl+B X", run: b("shift+x") },
+      { label: "New tab", keys: "Ctrl+T", keywords: `${L} c open`, run: g("ctrl+t") },
+      { label: "Close pane", keys: "Ctrl+W", keywords: `${L} x`, run: g("ctrl+w") },
+      { label: "Close tab", keys: `${L} X`, run: b("shift+x") },
       { label: "Back", keys: "Alt+←", keywords: "history previous page", run: g("alt+arrowleft") },
       { label: "Forward", keys: "Alt+→", keywords: "history next page", run: g("alt+arrowright") },
       { label: "Reload", keys: "Ctrl+R", keywords: "F5 refresh", run: g("ctrl+r") },
       { label: "Reload, bypassing the cache", keys: "Ctrl+Shift+R", keywords: "hard refresh", run: g("ctrl+shift+r") },
-      { label: "Find in page", keys: "Ctrl+B f", keywords: "search text", run: b("f") },
+      { label: "Find in page", keys: `${L} f`, keywords: "search text", run: b("f") },
       { label: "Copy selection", keys: "Ctrl+C", keywords: "clipboard", run: () => this.focused && void this.copySelection(this.focused) },
       {
         label: "Copy page address", keys: "", keywords: "url link clipboard",
@@ -3355,27 +3555,30 @@ export class App {
       { label: "Zoom in", keys: "Alt+=", keywords: "bigger larger", run: g("alt+=") },
       { label: "Zoom out", keys: "Alt+-", keywords: "smaller", run: g("alt+-") },
       { label: "Reset zoom", keys: "Alt+0", keywords: "actual size", run: g("alt+0") },
-      { label: "Next tab", keys: "Ctrl+B n", run: b("n") },
-      { label: "Previous tab", keys: "Ctrl+B p", run: b("p") },
-      { label: "Split right", keys: "Ctrl+B v", keywords: "pane vertical", run: b("v") },
-      { label: "Split down", keys: "Ctrl+B -", keywords: "pane horizontal", run: b("-") },
-      { label: "Focus pane left", keys: "Ctrl+B h", run: b("h") },
-      { label: "Focus pane down", keys: "Ctrl+B j", run: b("j") },
-      { label: "Focus pane up", keys: "Ctrl+B k", run: b("k") },
-      { label: "Focus pane right", keys: "Ctrl+B l", run: b("l") },
-      { label: "Zoom pane", keys: "Ctrl+B z", keywords: "maximize fullscreen", run: b("z") },
-      { label: "Resize panes", keys: "Ctrl+B r", run: b("r") },
-      { label: "Switch space", keys: "Ctrl+B w", keywords: "spaces workspace", run: b("w") },
-      { label: "New space", keys: "Ctrl+B N", keywords: "workspace", run: b("shift+n") },
-      { label: "Rename space", keys: "Ctrl+B W", keywords: "workspace", run: b("shift+w") },
-      { label: "Close space", keys: "Ctrl+B D", keywords: "workspace", run: b("shift+d") },
-      { label: "Toggle sidebar", keys: "Ctrl+B b", keywords: "spaces hide show", run: b("b") },
-      { label: "Toggle chromeless", keys: "Ctrl+B F", keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
-      { label: "Send Ctrl+B to the page", keys: "Ctrl+B Ctrl+B", run: b("ctrl+b", PALETTE_CTRL_B) },
-      { label: "Detach", keys: "Ctrl+B d", keywords: "attach background", run: b("d") },
-      { label: "Update termium", keys: "Ctrl+B U", keywords: "upgrade restart", run: b("shift+u") },
-      { label: "Keyboard shortcuts", keys: "Ctrl+B ?", keywords: "help keys", run: b("?") },
-      { label: "Quit", keys: "Ctrl+Q", keywords: "Ctrl+B q exit", run: g("ctrl+q") },
+      { label: "Next tab", keys: `${L} n`, run: b("n") },
+      { label: "Previous tab", keys: `${L} p`, run: b("p") },
+      { label: "Split right", keys: `${L} v`, keywords: "pane vertical", run: b("v") },
+      { label: "Split down", keys: `${L} -`, keywords: "pane horizontal", run: b("-") },
+      { label: "Split left", keys: "", keywords: "pane vertical", run: () => this.focused && this.splitSide(this.focused, "left") },
+      { label: "Split up", keys: "", keywords: "pane horizontal", run: () => this.focused && this.splitSide(this.focused, "up") },
+      { label: "Equalize panes", keys: "", keywords: "even same size reset", run: () => this.equalizeTab() },
+      { label: "Focus pane left", keys: `${L} h`, run: b("h") },
+      { label: "Focus pane down", keys: `${L} j`, run: b("j") },
+      { label: "Focus pane up", keys: `${L} k`, run: b("k") },
+      { label: "Focus pane right", keys: `${L} l`, run: b("l") },
+      { label: "Zoom pane", keys: `${L} z`, keywords: "maximize fullscreen", run: b("z") },
+      { label: "Resize panes", keys: `${L} r`, run: b("r") },
+      { label: "Switch space", keys: `${L} w`, keywords: "spaces workspace", run: b("w") },
+      { label: "New space", keys: `${L} N`, keywords: "workspace", run: b("shift+n") },
+      { label: "Rename space", keys: `${L} W`, keywords: "workspace", run: b("shift+w") },
+      { label: "Close space", keys: `${L} D`, keywords: "workspace", run: b("shift+d") },
+      { label: "Toggle sidebar", keys: `${L} b`, keywords: "spaces hide show", run: b("b") },
+      { label: "Toggle chromeless", keys: `${L} F`, keywords: "hide show bars tab address fullscreen full page", run: b("shift+f") },
+      { label: `Send ${L} to the page`, keys: `${L} ${L}`, run: b(this.leader, leaderKey(this.leader)) },
+      { label: "Detach", keys: `${L} d`, keywords: "attach background", run: b("d") },
+      { label: "Update termium", keys: `${L} U`, keywords: "upgrade restart", run: b("shift+u") },
+      { label: "Keyboard shortcuts", keys: `${L} ?`, keywords: "help keys", run: b("?") },
+      { label: "Quit", keys: "Ctrl+Q", keywords: `${L} q exit`, run: g("ctrl+q") },
     ];
   }
 
@@ -3618,7 +3821,7 @@ export class App {
           void this.requestRestart();
         } else if (combo === "l") {
           this.closeUpdate(true);
-          this.showToast(`This session runs termium ${this.opts.version} until it restarts (Ctrl+B U restarts it)`, 5000);
+          this.showToast(`This session runs termium ${this.opts.version} until it restarts (${this.leaderLabel()} U restarts it)`, 5000);
         } else pass();
         return;
       case "failed":
@@ -3678,18 +3881,20 @@ export class App {
     if (!box || !this.updatesShown || !quiet || this.prompt) return { text: "", style: "" };
     const nv = displayVersion(box.tag);
     const cur = this.opts.version;
+    const L = this.leaderLabel();
+    const S = this.leaderLabel(true);
     const [style, options] =
       box.state === "offer" ? [fg(C.green) + BOLD, [
-        `↑ termium ${nv} is available (you have ${cur}) · Ctrl+B U`,
-        `↑ termium ${nv} is available · Ctrl+B U`,
-        `↑ ${nv} · ^B U`,
+        `↑ termium ${nv} is available (you have ${cur}) · ${L} U`,
+        `↑ termium ${nv} is available · ${L} U`,
+        `↑ ${nv} · ${S} U`,
       ]] :
       box.state === "working" ? [fg(C.yellow), [`updating to termium ${nv}: ${stepLabel(box.step ?? "downloading")}`, `updating…`]] :
-      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · Ctrl+B U`, `✗ update failed · ^B U`, `✗ ^B U`]] :
+      box.state === "failed" ? [fg(C.red) + BOLD, [`✗ update to termium ${nv} failed · ${L} U`, `✗ update failed · ${S} U`, `✗ ${S} U`]] :
       [fg(C.yellow) + BOLD, [
-        `↻ termium ${nv} is installed; this session runs ${cur} · Ctrl+B U restarts`,
-        `↻ termium ${nv} installed · Ctrl+B U restarts`,
-        `↻ ${nv} · ^B U`,
+        `↻ termium ${nv} is installed; this session runs ${cur} · ${L} U restarts`,
+        `↻ termium ${nv} installed · ${L} U restarts`,
+        `↻ ${nv} · ${S} U`,
       ]];
     const text = (options as string[]).map((t) => ` ${t} `).find((t) => width(t) <= room) ?? "";
     return { text, style: style as string };
@@ -3781,7 +3986,7 @@ export class App {
         blank();
         choice("r", "restart now: reopens your spaces, tabs and splits");
         add([txt, "       (pages reload; text typed into them is lost)"]);
-        choice("l", "later: Ctrl+B U restarts it any time");
+        choice("l", `later: ${this.leaderLabel()} U restarts it any time`);
         footer = "r restart · l later · Esc close";
         break;
       case "failed":
@@ -3829,19 +4034,20 @@ export class App {
 
   /** Chromeless: says it on the line over the top, as the hidden bars would (see stripWanted). */
   private say(text: string, ms = 3000): void {
+    this.noteHint();
     this.said = { text, until: Date.now() + ms };
     if (this.saidTimer) clearTimeout(this.saidTimer);
     this.saidTimer = setTimeout(() => this.queueChrome(), ms + 20);
     this.queueChrome();
   }
 
-  /** Says that a page is loading or loaded (or a hint): never in place of anything else still showing (then false). */
-  private sayNav(text: string, ms: number): boolean {
+  /** Says that a page is loading or loaded (or a hint): never in place of anything else still showing. */
+  private sayNav(text: string, ms: number, hint = false): void {
     const t = this.said;
-    if (t && !t.nav && t.until > Date.now()) return false;
+    if (t && !t.nav && t.until > Date.now()) return;
     this.say(text, ms);
     this.said!.nav = true;
-    return true;
+    if (hint && this.attached) this.said!.hint = Date.now();
   }
 
   /** Chromeless, there's no tab bar to say which tab shows: the line over the top does. (Call before the redraw: one redraw shows it.) */
@@ -3900,7 +4106,7 @@ export class App {
   /** Stops the toasts' timers while they can't be seen, and starts them again after. */
   private holdToasts(): void {
     // (With no terminal attached they run on: what happened then is old news in the next one.)
-    const held = this.attached && (this.covered() || !!this.panelPage || !!this.menu);
+    const held = this.attached && (this.covered() || !!this.panelPage || !!this.menu || !!this.preview);
     if (held === this.toastsHeld) return;
     this.toastsHeld = held;
     const now = Date.now();
@@ -4101,7 +4307,7 @@ export class App {
     }
     if (this.mode === "resize") return this.resizeKey(combo);
     if (this.mode === "spaces") return this.spacesKey(combo);
-    if (combo === "ctrl+b") {
+    if (combo === this.leader) {
       this.mode = "prefix";
       this.queueChrome();
       return;
@@ -4192,14 +4398,16 @@ export class App {
     const page = this.focused;
     const space = this.space;
     if (/^[1-9]$/.test(combo)) return this.selectTab(Number(combo) - 1);
+    if (combo === this.leader) {
+      // The leader twice: the page gets it.
+      if (page) {
+        this.sendKey(page, ev);
+        this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
+        this.sendKey(page, { ...ev, event: "release" });
+      }
+      return;
+    }
     switch (combo) {
-      case "ctrl+b":
-        if (page) {
-          this.sendKey(page, ev);
-          this.pageKeysDown.delete(ev.code || ev.key); // its release is sent right here
-          this.sendKey(page, { ...ev, event: "release" });
-        }
-        return;
       case "c": return this.newTab();
       case "n": return this.selectTab((space?.active ?? 0) + 1, true);
       case "p": return this.selectTab((space?.active ?? 0) - 1, true);
@@ -4233,7 +4441,7 @@ export class App {
         return;
       case "b":
         this.sidebar = !this.sidebar;
-        if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (Ctrl+B F)`);
+        if (this.chromeless) return this.say(`The sidebar will be ${this.sidebar ? "shown" : "hidden"} with the bars (${this.leaderLabel()} F)`);
         return this.relayoutAndRedraw();
       case "f":
         if (page) this.openFind(page);
@@ -4407,7 +4615,8 @@ export class App {
   private openUrlPrompt(page: Page, text?: string): void {
     const current = text ?? (page.url === "about:blank" || page.url.includes(MARKER) ? "" : page.url);
     this.prompt = { kind: "url", edit: new LineEdit(current, true), page, sel: -1, picked: null, selFor: null, first: 0 };
-    if (this.chromeless && !this.hinted) this.hinted = this.sayNav(CHROMELESS_HINT, 4000);
+    this.noteHint();
+    if (this.chromeless && this.hintedFor !== this.leader) this.sayNav(this.chromelessHint(), 4000, true);
     this.queueChrome();
   }
 
@@ -4894,6 +5103,7 @@ export class App {
     const py = this.pixelMouse ? ev.y - 1 : (ev.y - 0.5) * this.cellH;
     const col = Math.floor(px / this.cellW) + 1;
     const row = Math.floor(py / this.cellH) + 1;
+    if (ev.action === "press") this.clickedAt = { col, row };
 
     // A thumb drag ends when the button is let go, wherever (a move without
     // it held means the release went elsewhere).
@@ -4929,6 +5139,18 @@ export class App {
       return;
     }
 
+    // The same for a split arrow: the new pane's popup is up by then. (Presses
+    // wait while the pane opens: more than a double-click's time may have passed.)
+    const arrow = this.arrowPress;
+    if (arrow && ev.action !== "release") {
+      const same = arrow.col === col && arrow.row === row;
+      if (ev.action === "press" || !same) this.arrowPress = null;
+      if (ev.action === "press" && ev.button === 0 && same && Date.now() - arrow.time < 2000) {
+        this.paletteHeld.add(ev.button);
+        return;
+      }
+    }
+
     if (this.mode === "help") {
       if (ev.action === "press") {
         this.mode = "normal";
@@ -4954,10 +5176,37 @@ export class App {
     }
 
     if (this.drag) {
-      if (ev.action === "move") return this.dragTo(col, row);
-      if (ev.action === "release") {
+      const d = this.drag;
+      if (ev.action === "move" && ev.button === 3) {
+        // No button down: the release went elsewhere (outside the window or tmux pane).
         this.drag = null;
         this.relayoutAndRedraw();
+        return this.chromeHover(col, row);
+      }
+      if (ev.action === "move") {
+        if (col !== d.at.col || row !== d.at.row) d.travelled = true;
+        if (d.travelled) this.dragTo(col, row);
+        return;
+      }
+      // Another button pressed meanwhile: not a click any more.
+      if (ev.action === "press") d.travelled = true;
+      if (ev.action === "release") {
+        this.drag = null;
+        // A left click that stayed in its cell (released there too).
+        const still = !d.travelled && ev.button === 0 && col === d.at.col && row === d.at.row;
+        const quick = still && Date.now() - d.at.time < DOUBLE_CLICK_MS;
+        if (quick && d.double) {
+          d.undo?.forEach((ratio, split) => (split.ratio = ratio));
+          d.sep.split.ratio = 0.5;
+        } else {
+          const undo = still && d.equal ? new Map(this.seps.map((x) => [x.split, x.split.ratio])) : undefined;
+          if (undo) this.equalizeSplit(d.sep.split);
+          // Only a quick click can be the first half of a double-click.
+          if (quick) this.sepPress = { split: d.sep.split, ...d.at, undo };
+        }
+        this.relayoutAndRedraw();
+        // The pointer may have left the divider while dragging.
+        this.chromeHover(col, row);
       }
       return;
     }
@@ -5018,11 +5267,27 @@ export class App {
         this.tabHover = hover;
         this.queueChrome();
       }
+      if (ev.button === 3) this.chromeHover(col, row); // (not while a button is held)
     }
     if (ev.action === "wheel" && row === 1 && !this.chromeless && col >= this.mainCol()) {
       return this.scrollTabs(ev.wheel === "up" || ev.wheel === "left" ? -1 : 1);
     }
-    if (ev.action === "press" && this.chromeClick(ev, col, row)) return;
+    if (ev.action === "press") {
+      // Any other press in between: the next divider press isn't a double-click.
+      const { split, undo, ...first } = this.sepPress;
+      this.sepPress = NO_SEP_PRESS;
+      const now = Date.now();
+      if (ev.button === 0 && first.col === col && first.row === row && now - first.time < DOUBLE_CLICK_MS) {
+        // A double-click (in the same cell, without moving) resets the divider to half way, on its
+        // release; also when its first click, on `=`, moved the divider away from the pointer.
+        const sep = this.seps.find((s) => s.split === split);
+        if (sep) {
+          this.drag = { sep, moved: false, at: { col, row, time: now }, travelled: false, equal: false, double: true, undo };
+          return;
+        }
+      }
+      if (this.chromeClick(ev, col, row)) return;
+    }
 
     const barPane = [...this.geom.values()].find((p) => p.bar && inRect(p.bar, col, row));
     const g = barPane ?? [...this.geom.values()].find((p) => this.onPage(p, col, row));
@@ -5062,9 +5327,11 @@ export class App {
 
   private barClick(ev: MouseEvent, col: number, row: number): boolean {
     const asked = this.prompt;
+    const pads = this.padHits;
     if (this.clicks.click(col, row, ev.button)) {
       // A button that answered a prompt: a double-click's second click isn't for the address line now there.
       if (asked && row === this.barRow() && this.prompt !== asked) this.rowClick = { time: Date.now(), col, row };
+      if (ev.button === 0 && pads.some((h) => h.side && h.row === row && col >= h.col && col < h.col + h.cols)) this.arrowPress = { col, row, time: Date.now() };
       return true;
     }
     const mainCol = this.mainCol();
@@ -5104,6 +5371,7 @@ export class App {
     }
     if (row === 1 && this.strip && this.stripIsSaid()) {
       // It may have come up just under the pointer: a click only puts it away.
+      this.noteHint();
       this.said = null;
       this.queueChrome();
       return true;
@@ -5111,7 +5379,13 @@ export class App {
     if (row === this.barRow() && (!this.chromeless || this.strip)) {
       const page = this.focused;
       const n = this.navHits;
-      if (!page || !n || ev.button !== 0) return true;
+      if (!page || !n) return true;
+      if (ev.button === 2) {
+        if (col >= n.back[0] && col < n.back[1]) void this.historyMenu(page, -1, n.back[0]);
+        else if (col >= n.fwd[0] && col < n.fwd[1]) void this.historyMenu(page, 1, n.fwd[0]);
+        return true;
+      }
+      if (ev.button !== 0) return true;
       if (col >= n.back[0] && col < n.back[1]) void this.history(page, -1);
       else if (col >= n.fwd[0] && col < n.fwd[1]) void this.history(page, 1);
       else if (col >= n.reload[0] && col < n.reload[1]) {
@@ -5133,17 +5407,22 @@ export class App {
       // Stacked panes share the lower pane's header as their divider.
       const pane = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
       if (pane) this.focusPage(pane.item);
-      this.drag = { sep, moved: false };
+      // (On its `=` too: a click there makes the panes equal, on release; a drag still drags.)
+      const equal = !!this.equalHit && inRect(this.equalHit, col, row);
+      this.drag = { sep, moved: false, at: { col, row, time: Date.now() }, travelled: false, equal, double: false };
       return true;
     }
+    return this.headerButton(col, row, ev.button);
+  }
+
+  /** A click on a pane header: middle closes the pane, right opens its menu, left focuses it. */
+  private headerButton(col: number, row: number, button: number): boolean {
     const header = [...this.geom.values()].find((p) => p.header && inRect(p.header, col, row));
-    if (header) {
-      if (ev.button === 1) this.closePage(header.item);
-      else if (ev.button === 2) this.paneMenu(header.item, col, row);
-      else this.focusPage(header.item);
-      return true;
-    }
-    return false;
+    if (!header) return false;
+    if (button === 1) this.closePage(header.item);
+    else if (button === 2) this.paneMenu(header.item, col, row);
+    else this.focusPage(header.item);
+    return true;
   }
 
   private dragTo(col: number, row: number): void {
@@ -5161,6 +5440,93 @@ export class App {
     // Keep dragging the same split after the relayout rebuilt the handles.
     const same = this.seps.find((s) => s.split === split);
     if (same) d.sep = same;
+  }
+
+  /** The pointer over the pane chrome: split arrows on a header's ⊞, a divider's grip. */
+  private chromeHover(col: number, row: number): void {
+    const hit = this.padHits.find((h) => h.row === row && col >= h.col && col < h.col + h.cols);
+    let pad = this.splitPad;
+    if (hit) pad = { page: hit.page, side: hit.side };
+    else if (pad) {
+      // The arrows stay while the pointer is on that header.
+      const header = this.geom.get(pad.page)?.header;
+      pad = header && inRect(header, col, row) ? { page: pad.page, side: null } : null;
+    }
+    const sep = this.seps.find((s) => inRect(s.rect, col, row))?.split ?? null;
+    if (pad?.page === this.splitPad?.page && pad?.side === this.splitPad?.side && sep === this.sepHover) return;
+    this.splitPad = pad;
+    this.sepHover = sep;
+    this.queueChrome();
+    this.updatePreview();
+  }
+
+  /** Shows the divider of the split pointed at (an arrow, or a highlighted menu item); a redraw when it changes. */
+  private updatePreview(): void {
+    const m = this.menu;
+    const pad = this.splitPad;
+    const entry = m ? m.entries[m.active] : undefined;
+    const item = m && entry && entry !== "-" ? this.menuSplits.get(entry) : undefined;
+    const next = item ? { ...item, menu: true } : !m && pad?.side ? { page: pad.page, side: pad.side, menu: false } : null;
+    if (next?.page === this.preview?.page && next?.side === this.preview?.side && next?.menu === this.preview?.menu) return;
+    this.preview = next;
+    this.fullRedraw();
+  }
+
+  /** Splits `page` with a new pane on `side` (it gets focus and the address bar). */
+  private splitSide(page: Page, side: Side): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    if (this.mode !== "normal") this.setMode("normal");
+    this.splitPad = null;
+    this.updatePreview();
+    this.focusPage(page);
+    const { dir, before } = sideDir(side);
+    void this.createPage({ kind: "split", tab, next: page, dir, before, editUrl: true });
+  }
+
+  /** Gives every pane in the row (or column) a divider is in the same size. */
+  private equalizeSplit(split: Split<Page>): void {
+    const row = this.tab && rowOf(this.tab.root, split);
+    const parent = this.seps.find((s) => s.split === row)?.parent;
+    if (row && parent) equalize(row, parent);
+  }
+
+  /** The split items of a menu for `page` (each previews its divider while highlighted). */
+  private splitItems(page: Page, live: (run: () => void) => () => void): MenuEntry[] {
+    const keys: Partial<Record<Side, string>> = { right: this.leaderKeys("v"), down: this.leaderKeys("-") };
+    return SIDES.map(([side, arrow]) => {
+      const item: MenuItem = {
+        label: `${arrow} Split ${side}`,
+        key: keys[side],
+        run: live(() => this.splitSide(page, side)),
+      };
+      this.menuSplits.set(item, { page, side });
+      return item;
+    });
+  }
+
+  /** A click on a pane's ⊞: the four splits (and equalize) as a menu, for when there's no pointing at the arrows. */
+  private splitMenu(page: Page, col: number, row: number): void {
+    const tab = this.tab;
+    if (!tab || !leaves(tab.root).includes(page)) return;
+    this.focusPage(page);
+    const live = (run: () => void) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    };
+    this.openMenu([
+      ...this.splitItems(page, live),
+      "-",
+      { label: "Equalize panes", disabled: leaves(tab.root).length < 2, run: () => this.equalizeTab() },
+    ], { col, row: row + 1 }, { title: "Split", under: row });
+    this.rowClick = { time: Date.now(), col: this.clickedAt.col, row: this.clickedAt.row }; // (a double-click opens it, no more)
+  }
+
+  /** Every pane in the tab the same size along its row or column. */
+  private equalizeTab(): void {
+    const tab = this.tab;
+    if (!tab) return;
+    equalize(tab.root, this.paneArea(), true);
+    this.relayoutAndRedraw();
   }
 
   /** Moves the tab or space being dragged to where the pointer is (it may have closed meanwhile). */
@@ -5198,39 +5564,57 @@ export class App {
   // Right-click menus (tabs, spaces, pane headers, pages) and the ≡ menu:
   // every action has a click, and each shows its keys.
 
-  /** Where each page's placeholder images are (tmux): see drawMenu. */
+  /** Where each page's placeholder images are (tmux): see drawOverlays. */
   private phTiles = new Map<Page, (Rect & { index: number })[]>();
 
   /**
-   * The open menu. With placeholders, a placeholder cell carries on from the
-   * one to its left: the cells right of the menu (on its rows) are written
-   * again, each row starting from an explicit column.
+   * Text over the pages' pictures: a split preview, then the open menu.
+   * With placeholders, a placeholder cell carries on from the one to its
+   * left, which the text replaced: the picture cells right of each piece of
+   * text (up to the next piece) are written again, each from an explicit column.
    */
-  private drawMenu(): string {
-    const m = this.menu!;
-    let s = m.draw(menuStyle());
-    if (!this.placeholders) return s;
-    const right = m.rect.col + m.rect.cols;
+  private drawOverlays(): string {
+    let s = this.drawPreview();
+    if (this.menu) s += this.menu.draw(menuStyle());
+    const holes = this.placeholders ? this.holes() : [];
+    if (!holes.length) return s;
     for (const page of this.geom.keys()) {
+      if (page === this.panelPage) continue; // (its pane shows a dialog message, not its picture)
       for (const t of this.phTiles.get(page) ?? []) {
-        if (right <= t.col || right >= t.col + t.cols) continue;
         const colour = this.phColour(t.index);
-        for (let row = Math.max(t.row, m.rect.row); row < Math.min(t.row + t.rows, m.rect.row + m.rect.rows); row++) {
+        const tileEnd = t.col + t.cols;
+        for (let row = t.row; row < t.row + t.rows; row++) {
           if (this.strip && row === 1) continue; // (the chromeless address line is there)
-          s += placeholderSpan(this.phHigh, colour, this.phRgb, row, right, row - t.row, right - t.col, t.col + t.cols - right);
+          const cuts = holes
+            .filter((h) => row >= h.row && row < h.row + h.rows && h.col < tileEnd && h.col + h.cols > t.col)
+            .map((h) => [Math.max(h.col, t.col), Math.min(h.col + h.cols, tileEnd)] as const)
+            .sort((a, b) => a[0] - b[0]);
+          let end = 0;
+          cuts.forEach(([, cutEnd], k) => {
+            end = Math.max(end, cutEnd);
+            const next = k + 1 < cuts.length ? cuts[k + 1]![0] : tileEnd;
+            if (next > end) s += placeholderSpan(this.phHigh, colour, this.phRgb, row, end, row - t.row, end - t.col, next - end);
+          });
         }
       }
     }
     return s;
   }
 
-  private openMenu(entries: MenuEntry[], point: { col: number; row: number }, opts: { title?: string; align?: "left" | "right" } = {}): void {
+  private openMenu(
+    entries: MenuEntry[],
+    point: { col: number; row: number },
+    opts: { title?: string; align?: "left" | "right"; under?: number; bounds?: Rect } = {},
+  ): void {
     if (!this.attached || this.covered()) return;
     if (this.mode !== "normal") this.setMode("normal");
     // A button still held on a page: the menu takes its release.
     this.releaseMouse(true);
-    this.menu = new Menu(entries, point, { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
+    this.menu = new Menu(entries, point, opts.bounds ?? { col: 1, row: 1, cols: this.cols, rows: this.rows }, opts);
     this.menuTab = this.tab;
+    this.splitPad = null;
+    this.sepHover = null;
+    this.preview = null;
     this.menuPrompt = this.prompt;
     // Pages under it are drawn around it from now on.
     this.fullRedraw();
@@ -5239,6 +5623,7 @@ export class App {
   private closeMenu(): void {
     if (!this.menu) return;
     this.menu = null;
+    this.preview = null;
     this.fullRedraw();
   }
 
@@ -5249,10 +5634,12 @@ export class App {
       if (i !== m.active && m.contains(col, row)) {
         m.active = i;
         this.queueChrome();
+        this.updatePreview();
       }
     } else if (ev.action === "wheel") {
       m.scroll(ev.wheel === "up" ? -1 : ev.wheel === "down" ? 1 : 0);
       this.queueChrome();
+      this.updatePreview();
     } else if (ev.action === "press") {
       // A click outside only closes the menu; inside, only the left button chooses.
       if (m.contains(col, row) && ev.button !== 0) return;
@@ -5266,15 +5653,18 @@ export class App {
       else if (page) {
         m.scroll(page * m.visible);
         this.queueChrome();
-      }
-      else if (!m.contains(col, row)) this.closeMenu();
+        this.updatePreview();
+      } else if (!m.contains(col, row)) this.closeMenu();
     }
   }
 
   /** Arrows, Enter and Escape work the menu; any other key closes it and does what it does. */
   private menuKey(ev: KeyEvent, combo: string): void {
     const r = this.menu!.key(combo);
-    if (r === "handled") return this.queueChrome();
+    if (r === "handled") {
+      this.updatePreview();
+      return this.queueChrome();
+    }
     if (r && r !== "close") {
       // Held down, Enter mustn't answer what the item opens ("Quit anyway?").
       if (ev.key === "Enter") {
@@ -5293,7 +5683,7 @@ export class App {
     this.queueChrome();
   }
 
-  /** What Ctrl+B then `combo` does, from a button or menu. */
+  /** What the leader then `combo` does, from a button or menu. */
   private chromeAction(combo: string): void {
     if (this.mode !== "normal") this.setMode("normal");
     this.prefixAction(combo, PALETTE_KEY);
@@ -5319,7 +5709,7 @@ export class App {
         if (!a) continue;
         left.delete(label);
         const blank = label === "Copy page address" && !!page?.url.includes(MARKER);
-        entries.push({ label, key: a.keys.replaceAll("Ctrl+B", "^B"), disabled: disabled || blank, run: () => this.runAction(a.run) });
+        entries.push({ label, key: a.keys.replaceAll(this.leaderLabel(), this.leaderLabel(true)), disabled: disabled || blank, run: () => this.runAction(a.run) });
       }
     };
     group(!page, "Back", "Forward", "Reload", "Reload, bypassing the cache", "Find in page", "Copy selection", "Copy page address");
@@ -5327,15 +5717,19 @@ export class App {
     group(false, "New tab", "Next tab", "Previous tab");
     group(!tab, "Close tab");
     entries.push("-");
-    group(!page, "Split right", "Split down");
-    group(!tab || leaves(tab.root).length < 2, "Focus pane left", "Focus pane down", "Focus pane up", "Focus pane right", "Zoom pane", "Resize panes");
+    // (With arrows, and a preview of the new divider while one is highlighted.)
+    if (page) entries.push(...this.splitItems(page, (run) => () => {
+      if (this.pages.has(page.sessionId) && this.tab && leaves(this.tab.root).includes(page)) run();
+    }));
+    for (const [side] of SIDES) left.delete(`Split ${side}`);
+    group(!tab || leaves(tab.root).length < 2, "Equalize panes", "Focus pane left", "Focus pane down", "Focus pane up", "Focus pane right", "Zoom pane", "Resize panes");
     group(!page, "Close pane");
     entries.push("-");
     group(false, "Zoom in", "Zoom out", "Reset zoom");
     entries.push("-");
     group(false, "Switch space", "New space", "Rename space", "Close space", "Toggle sidebar", "Toggle chromeless");
     entries.push("-");
-    group(!page, "Send Ctrl+B to the page");
+    group(!page, `Send ${this.leaderLabel()} to the page`);
     group(false, ...left.keys()); // (the rest, any added later included)
     this.openMenu(entries, { col: rightCol, row: this.barRow() + 1 }, { align: "right", title: "termium" });
   }
@@ -5356,13 +5750,13 @@ export class App {
       { label: "Duplicate", run: live(() => this.newTab(url)) },
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
       "-",
-      { label: "Split right", key: "^B v", run: live(() => this.chromeAction("v")) },
-      { label: "Split down", key: "^B -", run: live(() => this.chromeAction("-")) },
+      { label: "Split right", key: this.leaderKeys("v"), run: live(() => this.chromeAction("v")) },
+      { label: "Split down", key: this.leaderKeys("-"), run: live(() => this.chromeAction("-")) },
       "-",
       ...this.spaces.filter((s) => s !== space).map((s): MenuEntry => ({ label: `Move to ${s.name}`, run: live(() => this.moveTab(tab, s)) })),
       { label: "Move to a new space", disabled: space.tabs.length < 2, run: live(() => this.moveTab(tab, null)) },
       "-",
-      { label: "Close tab", key: "^B X", run: live(() => this.closeTab(tab)) },
+      { label: "Close tab", key: this.leaderKeys("X"), run: live(() => this.closeTab(tab)) },
       {
         label: "Close other tabs",
         disabled: space.tabs.length < 2,
@@ -5377,10 +5771,10 @@ export class App {
     this.switchSpace(i);
     this.openMenu([
       { label: "New tab", key: "Ctrl+T", run: () => this.newTab() },
-      { label: "Rename space", key: "^B W", run: () => this.chromeAction("shift+w") },
-      { label: "Close space", key: "^B D", run: () => this.chromeAction("shift+d") },
+      { label: "Rename space", key: this.leaderKeys("W"), run: () => this.chromeAction("shift+w") },
+      { label: "Close space", key: this.leaderKeys("D"), run: () => this.chromeAction("shift+d") },
       "-",
-      { label: "New space", key: "^B N", run: () => this.chromeAction("shift+n") },
+      { label: "New space", key: this.leaderKeys("N"), run: () => this.chromeAction("shift+n") },
     ], { col, row: row + 1 }, { title: this.spaces[i]?.name });
   }
 
@@ -5395,12 +5789,12 @@ export class App {
       run();
     };
     this.openMenu([
-      { label: "Split right", key: "^B v", run: live(() => this.chromeAction("v")) },
-      { label: "Split down", key: "^B -", run: live(() => this.chromeAction("-")) },
-      { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: "^B z", run: live(() => this.chromeAction("z")) },
+      ...this.splitItems(page, live),
+      { label: "Equalize panes", disabled: !tab || leaves(tab.root).length < 2, run: () => this.equalizeTab() },
+      { label: tab?.zoomed ? "Unzoom pane" : "Zoom pane", key: this.leaderKeys("z"), run: live(() => this.chromeAction("z")) },
       "-",
       { label: "Close pane", key: "Ctrl+W", run: live(() => this.closePage(page)) },
-    ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30) });
+    ], { col, row: row + 1 }, { title: truncate(pageTitle(page), 30), under: row });
   }
 
   private menuSeq = 0;
@@ -5466,8 +5860,54 @@ export class App {
       ...(info.selection ? [{ label: "Copy", key: "Ctrl+C", run: live(() => void this.copySelection(page)) }] : []),
       { label: "Copy page address", disabled: page.url.includes(MARKER), run: live(() => this.copyText(page.url, "address")) },
       // Chromeless there's no ≡: the way back to it.
-      ...(this.chromeless ? ["-" as const, { label: "Show the bars", key: "^B F", run: () => void this.setChromeless(false) }] : []),
+      ...(this.chromeless ? ["-" as const, { label: "Show the bars", key: this.leaderKeys("F"), run: () => void this.setChromeless(false) }] : []),
     ], { col, row });
+  }
+
+  /** Right-click on ← or →: the tab's earlier (or later) pages, nearest first; a row goes straight there. */
+  private async historyMenu(page: Page, dir: -1 | 1, col: number): Promise<void> {
+    // (A Ctrl+B still waiting for its key ends with the click: first, or the change would call this off.)
+    if (this.mode !== "normal") this.setMode("normal");
+    const seq = ++this.menuSeq;
+    const t = this.ticket();
+    const input = this.lastKeyAt;
+    let h: { currentIndex: number; entries: HistoryEntry[] };
+    try {
+      h = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+    } catch (e) {
+      return this.opts.log(`history: ${e}`);
+    }
+    if (this.lastKeyAt !== input) return; // (the person has gone on to something else)
+    if (seq !== this.menuSeq || !t.valid() || this.menu || this.focused !== page || !this.pages.has(page.sessionId)) return;
+    // (A menu needs a title, a row and a bottom line: a shorter terminal has no room for one.)
+    if (this.rows < 3) return;
+    // The history may have changed since it was read (a pushState drops the forward entries): looked up again.
+    // (An entry keeps its id through replaceState: its address must match too.)
+    const go = (entryId: number, url: string) => async () => {
+      if (!this.pages.has(page.sessionId)) return;
+      try {
+        const now = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+        const i = now.entries.findIndex((e: HistoryEntry) => e.id === entryId && e.url === url);
+        if (i < 0) return this.showToast("That page is no longer in this tab's history");
+        if (i !== now.currentIndex) await this.cdp.send("Page.navigateToHistoryEntry", { entryId }, page.sessionId);
+      } catch (e) {
+        this.opts.log(`history: ${e}`);
+      }
+    };
+    const rows = historyRows(h.entries, h.currentIndex, dir);
+    const top = this.barRow() + 1;
+    this.openMenu(
+      rows.length
+        ? rows.map((r): MenuEntry => ({ label: truncate(r.title, 40), key: r.host ? truncate(r.host, 30) : undefined, run: go(r.id, r.url) }))
+        : [{ label: dir < 0 ? "No earlier pages" : "No later pages", disabled: true, run: () => {} }],
+      { col, row: top },
+      // Under the address bar: a long history scrolls rather than covering the bars (and their buttons).
+      // (A terminal too short for a menu there: the whole screen, as other menus.)
+      {
+        title: dir < 0 ? "Back" : "Forward",
+        bounds: this.rows - top >= 2 ? { col: 1, row: top, cols: this.cols, rows: this.rows - top + 1 } : undefined,
+      },
+    );
   }
 
   private copyText(text: string, what: string): void {
@@ -5940,6 +6380,27 @@ function pageTitle(page: Page): string {
   const blank = (s: string) => !s || s.includes(MARKER) || s === "about:blank";
   if (!blank(page.title)) return page.title;
   return blank(page.url) ? "New Tab" : page.url.replace(/^https?:\/\//, "");
+}
+
+export interface HistoryEntry {
+  id: number;
+  url: string;
+  title: string;
+}
+
+/**
+ * The ← / → history dropdown's rows: the entries before (dir -1) or after
+ * (dir 1) the current one, nearest first, each with a title and host.
+ */
+export function historyRows(entries: HistoryEntry[], current: number, dir: -1 | 1): { id: number; url: string; title: string; host: string }[] {
+  const blank = (s: string) => !s || s.includes(MARKER) || s === "about:blank";
+  const rows: { id: number; url: string; title: string; host: string }[] = [];
+  for (let i = current + dir; i >= 0 && i < entries.length; i += dir) {
+    const e = entries[i]!;
+    const title = !blank(e.title) ? e.title : blank(e.url) ? "New Tab" : e.url.replace(/^https?:\/\//, "");
+    rows.push({ id: e.id, url: e.url, title, host: blank(e.url) ? "" : hostOf(e.url) });
+  }
+  return rows;
 }
 
 /** One page whatever part of it is shown: its address without the #fragment (kept if it looks like a route: "#/inbox", "#inbox/1", "#!inbox"). */

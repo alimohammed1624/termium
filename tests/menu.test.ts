@@ -82,6 +82,12 @@ describe("menu", () => {
     expect([m.mark(3, 1), m.mark(3, 24)]).toEqual([-1, 0]);
   });
 
+  test("a menu under a row that has no room below ends above that row", () => {
+    const m = new Menu(items(6), { col: 60, row: 21 }, screen, { under: 20 });
+    expect(m.rect.row + m.rect.rows).toBe(20);
+    expect(new Menu(items(6), { col: 60, row: 6 }, screen, { under: 5 }).rect.row).toBe(6);
+  });
+
   test("on a narrow screen the label stays and its keys go", () => {
     const m = new Menu([{ label: "Edit address", key: "Ctrl+L", run: noop }], { col: 1, row: 1 }, { col: 1, row: 1, cols: 16, rows: 10 });
     const row = plain(m.draw({ panel: "", active: "", key: "", disabled: "", separator: "", title: "" }));

@@ -12,6 +12,7 @@ import { runCtl, runDevtools, startSession } from "./ctl";
 import { SKILL } from "./skill";
 import { runServer, stateDir, type LaunchOptions } from "./server";
 import { DEFAULT_SESSION, readRestore, savedLaunch, validSessionName } from "./session";
+import { parseLeader } from "./leader";
 import { restoreTerminal } from "./terminal";
 import { DEFAULT_SEARCH } from "./text";
 import { THEMES, isTheme, type ThemeName } from "./theme";
@@ -59,8 +60,11 @@ Options:
   --incognito           use a throwaway profile that is deleted when the session ends
   --scale <n>           device pixels per CSS pixel (default: follows the terminal's cell size)
   --search <url>        search URL with %s for the query (default: DuckDuckGo, or $TERMIUM_SEARCH)
+  --leader <key>        the key that starts termium's key commands: ctrl-space, ctrl-a...
+                        (default: Ctrl+B; Ctrl+Space inside tmux or herdr when they use
+                        Ctrl+B; or $TERMIUM_LEADER). It's this terminal's, not the session's
   --chromeless          hide the tab bar, address bar and sidebar: the page fills the terminal
-                        (the session keeps it; Ctrl+B F or termium ctl chromeless off turns it off)
+                        (the session keeps it; the leader then F or termium ctl chromeless off turns it off)
   --theme <name>        chrome colors: auto (follow the terminal's colors; default, or
                         $TERMIUM_THEME), catppuccin (Mocha), catppuccin-latte
   --no-update-check     don't check GitHub for a newer termium, nor offer to update
@@ -70,9 +74,9 @@ Options:
   --skill               print a SKILL.md that teaches an agent to use termium
 
 --browser, --profile, --incognito, --scale and --search apply when a session starts.
-Ctrl+B d detaches (the browser keeps running); Ctrl+Q ends the session.
+The leader then d detaches (the browser keeps running); Ctrl+Q ends the session.
 Needs a terminal with the kitty graphics protocol, such as Ghostty, kitty or WezTerm
-(inside tmux: set -g allow-passthrough on). Press Ctrl+B then ? inside termium for keys.`;
+(inside tmux: set -g allow-passthrough on). Press the leader then ? inside termium for keys.`;
 
 type Command = "open" | "attach" | "ls" | "kill" | "server" | "check-update" | "update" | "start";
 
@@ -82,6 +86,10 @@ interface Args extends LaunchOptions {
   /** The launch options given, by flag, for the "already running" message. */
   launchFlags: string[];
   noUpdateCheck: boolean;
+  /** The leader asked for (--leader, else TERMIUM_LEADER), as a combo. */
+  leader?: string;
+  /** Whether it came from --leader (a restart passes it on). */
+  leaderFlag: boolean;
   chromeless: boolean;
   /** The chrome theme for this terminal (not a launch option: each terminal picks its own). */
   theme: ThemeName;
@@ -94,6 +102,7 @@ function parseArgs(argv: string[]): Args {
     session: DEFAULT_SESSION,
     launchFlags: [],
     noUpdateCheck: false,
+    leaderFlag: false,
     chromeless: false,
     theme: "auto",
     themeFromFlag: false,
@@ -144,6 +153,13 @@ function parseArgs(argv: string[]): Args {
         sessionGiven = true;
         break;
       case "--no-update-check": args.noUpdateCheck = true; break;
+      case "--leader": {
+        const p = parseLeader(value());
+        if ("error" in p) fail(p.error);
+        args.leader = p.combo;
+        args.leaderFlag = true;
+        break;
+      }
       case "--chromeless": args.chromeless = true; break;
       case "--theme": {
         const t = value();
@@ -201,6 +217,13 @@ function parseArgs(argv: string[]): Args {
   }
   if (!validSessionName(args.session)) fail(`bad session name "${args.session}" (letters, digits, . _ -; up to 64)`);
   if (!searchFromFlag && !args.search.includes("%s")) fail("TERMIUM_SEARCH needs a %s placeholder");
+  const terminal = args.command === "open" || args.command === "attach";
+  if (terminal && !args.leaderFlag && process.env.TERMIUM_LEADER) {
+    const p = parseLeader(process.env.TERMIUM_LEADER);
+    if ("error" in p) fail(`TERMIUM_LEADER: ${p.error}`);
+    args.leader = p.combo;
+  }
+  if (args.leaderFlag && args.command !== "open" && args.command !== "attach") fail("--leader only applies to a terminal that attaches");
   if (args.incognito && args.profile) fail("--incognito and --profile can't be used together");
   if (args.chromeless && args.command !== "open" && args.command !== "attach") fail("--chromeless only applies with a terminal (termium or termium attach)");
   if (args.command !== "open" && args.command !== "server" && args.command !== "start" && args.launchFlags.length) {
@@ -288,7 +311,7 @@ async function update(): Promise<never> {
     const names = old.map((s) => s.name).join(", ");
     console.log(
       `Running session${old.length === 1 ? "" : "s"} (${names}) keep${old.length === 1 ? "s" : ""} running the old termium until restarted: ` +
-        `attach (termium attach NAME) and press Ctrl+B U, then r (offered even with update checks off), which reopens its spaces and tabs; ` +
+        `attach (termium attach NAME) and press U after the leader key its sidebar shows (^B, or ^Space in tmux or herdr), then r (offered even with update checks off), which reopens its spaces and tabs; ` +
         `or end it with termium kill NAME.`,
     );
   }
@@ -332,6 +355,8 @@ async function main(): Promise<void> {
       }
       const restartArgv = [...selfArgv(), "--session", args.session];
       if (args.noUpdateCheck) restartArgv.push("--no-update-check");
+      // (A leader from TERMIUM_LEADER carries over in the environment.)
+      if (args.leaderFlag && args.leader) restartArgv.push("--leader", args.leader);
       if (args.themeFromFlag) restartArgv.push("--theme", args.theme);
       return runClient({
         name: args.session,
@@ -344,6 +369,7 @@ async function main(): Promise<void> {
         chromeless: args.chromeless,
         restartArgv,
         selfArgv: selfArgv(),
+        leader: args.leader,
         theme: args.theme,
       });
     }
