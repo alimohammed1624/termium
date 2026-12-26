@@ -224,6 +224,13 @@ They apply when a session starts. `--no-update-check` turns off the
 [update check](#updates). `--chromeless` turns on chromeless mode (see
 below), in a new session or one that's running.
 
+The chrome (sidebar, tabs, address bar, dialogs and `<select>` menus)
+takes its colors from the terminal it's attached to, so it's light in a
+light terminal theme. `--theme catppuccin` (Mocha) or `--theme
+catppuccin-latte` (or `$TERMIUM_THEME`) picks a fixed look instead; each
+terminal that attaches picks its own. A terminal that doesn't report its
+colors gets Catppuccin Mocha.
+
 ### Sessions
 
 termium runs the browser in a background session, so it survives the
@@ -383,6 +390,7 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | Ctrl+R, F5 (Ctrl+Shift+R hard) | reload |
 | Alt+= / Alt+- / Alt+0 | zoom in / out / reset |
 | Ctrl+C | copy the selection to the clipboard |
+| Ctrl+F (or `Ctrl+B f`) | find in page: Enter / Shift+Enter for the next / previous match, Esc closes; the scrollbar marks every match (click one to go there) |
 | Ctrl+Q | quit (works everywhere, even mid-prompt) |
 
 | Ctrl+B then | Action |
@@ -396,6 +404,7 @@ Browser keys work directly; layout keys follow herdr's `Ctrl+B` prefix.
 | `w` | pick a space: `j` / `k`, Enter, `1`-`9`, Esc |
 | `N` / `W` / `D` | new / rename / close space |
 | `b` | show or hide the sidebar |
+| `f` | find in page (also Ctrl+F, unless the page takes it) |
 | `F` | chromeless: hide the tab bar, address bar and sidebar |
 | `Ctrl+B` | send Ctrl+B to the page |
 | `d` | detach (the session keeps running; `termium attach` resumes) |
@@ -412,7 +421,7 @@ and tabs.
 
 Chromeless mode (`Ctrl+B F`, the palette's "Toggle chromeless",
 `termium --chromeless` or `termium ctl chromeless on|off|toggle`) gives the
-page every row and column of the terminal. Ctrl+L still opens the box above;
+page every row and column of the terminal (no scrollbar either). Ctrl+L still opens the box above;
 `Ctrl+B n` / `p` / `1`-`9` switch tabs. A line over the top shows briefly
 for a toast, a tab switch, a page loading, a question or the `Ctrl+B`
 prefix. The session keeps the setting across restarts and updates.
@@ -426,6 +435,12 @@ Ctrl+←/→ (move by word).
 The mouse works on everything: click tabs (middle click closes), spaces,
 the back, forward and reload buttons, the address, pane titles, and drag the
 divider between panes.
+
+Each pane's last column is a scrollbar: drag its thumb to scroll the page,
+or click above or below the thumb to scroll by a page. It replaces the
+browser's own scrollbar of the page (scroll boxes inside the page keep
+theirs), the sideways one included: Shift+wheel and the arrow keys still
+scroll a wide page. `TERMIUM_NATIVE_SCROLLBAR=1` keeps the browser's as well.
 
 ### Updates
 

@@ -26,8 +26,8 @@ BASE = f"http://127.0.0.1:{PORT}"
 SESSION = "pr7-chromeless"
 COLS, ROWS = 160, 45
 FULL = [(1, 1, COLS, ROWS)]
-# With the bars: below the tab and address bars, right of the sidebar.
-BARS = [(3, 23, COLS - 22, ROWS - 2)]
+# With the bars: below the tab and address bars, right of the sidebar, left of the scrollbar.
+BARS = [(3, 23, COLS - 23, ROWS - 2)]
 
 # A newer termium (this checkout claiming the next version) to restart into.
 newer = os.path.join(tmp, "newer")
@@ -96,7 +96,8 @@ try:
 
     # ---------------------------------------------------- Ctrl+B F
     t.key("ctrl+b"); t.key("f"); time.sleep(1.0)
-    check("Ctrl+B f (lower case) leaves chromeless off", ctl("chromeless") == {"chromeless": False} and bars_shown(t), (ctl("chromeless"), t.line(2)))
+    check("Ctrl+B f (lower case) is find, and leaves chromeless off", ctl("chromeless") == {"chromeless": False} and bars_shown(t) and "Find" in t.line(2), (ctl("chromeless"), t.line(2)))
+    t.key("escape"); time.sleep(0.3)
     t.key("ctrl+b"); t.key("shift+f")
     check("Ctrl+B F: a line over the top says how to get back", t.wait_for(lambda: "Ctrl+B F shows the bars" in t.line(1), 5), t.line(1))
     check("...while it shows, the picture leaves that row out (cut, not squeezed)",
@@ -110,6 +111,10 @@ try:
     t.shot(os.path.join(OUT, "chromeless.png"))
     mouse_lines_up(t, "chromeless")
     check("the Ctrl+B prefix shows over the top while it waits", (t.key("ctrl+b"), t.wait_for(lambda: "^B" in t.line(1), 3))[1], t.line(1))
+    t.key("escape"); check("...and goes after", wait_placed(t, FULL, 5), placed(t))
+
+    t.key("ctrl+b"); t.key("f"); t.wait_for(lambda: "Find" in t.line(1), 4); t.type("middle"); t.key("enter")
+    check("find shows over the top, with its count, the picture under it", t.wait_for(lambda: re.search(r"1/1|1 of 1", t.line(1)), 6) and placed(t) == [(2, 1, COLS, ROWS - 1)], (t.line(1), placed(t)))
     t.key("escape"); check("...and goes after", wait_placed(t, FULL, 5), placed(t))
 
     # ---------------------------------------------------- Ctrl+L navigates
