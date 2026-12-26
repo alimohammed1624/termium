@@ -144,6 +144,16 @@ try:
           t.graphics_files and all(_re.fullmatch(r"termium-tty-graphics-protocol-[0-9]+-[0-9a-f]{32}", n) and m == 0o600 and not l
                                    for n, m, l in t.graphics_files), t.graphics_files[:3])
 
+    # hover: lighting a span is a small write, not a repaint of the pane
+    def point(col, row):
+        t.write(f"\x1b[<35;{col};{row}M"); time.sleep(0.5)  # (tmux reads cells, not pixels)
+    point(l0 + w0 // 2, 20)
+    mark = len(t.raw)
+    point(l0 + 5, 3)  # the sidebar's first space
+    seg = bytes(t.raw[mark:])
+    check("tmux: lighting a hovered row is a small write", b"space" in seg and len(seg) < 1500, (len(seg), seg[:200]))
+    point(l0 + w0 // 2, 20)
+
     # keyboard through tmux: address bar, then a page with state
     t.write("\x0c"); time.sleep(0.4)  # Ctrl+L
     t.write(f"{BASE}/page.html\r")
