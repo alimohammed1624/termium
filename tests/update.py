@@ -530,6 +530,7 @@ try:
     stop("rf")
     rpath = snapshot("rf2", os.path.join(tmp, "prof-resume2"))
     rf2 = term(cur_bin, "-s", "rf2", "--incognito", state="st-rf")
+    rf2.wait_text("Go to an address", 40); rf2.key("escape")  # (toasts wait while the box is open)
     check("restart snapshot: started with other options, it says the snapshot is kept",
           rf2.wait_for(lambda: "Snapshot kept (it was started without --incognito)" in rf2.notes(), 40), rf2.notes())
     check("restart snapshot: ...keeps it, and starts as asked", os.path.exists(rpath) and "(incognito)" in ls_row("rf2", "st-rf") and "kept space" not in rf2.text(), ls_row("rf2", "st-rf"))
@@ -543,6 +544,7 @@ try:
         return path
     rpath = raw_snapshot("rf3", {"incognito": True, "scale": 1, "search": "https://duckduckgo.com/?q=%s"})
     rf3 = term(cur_bin, "-s", "rf3", "--incognito", "--scale", "1.5", state="st-rf")
+    rf3.wait_text("Go to an address", 40); rf3.key("escape")  # (toasts wait while the box is open)
     check("restart snapshot: another --scale keeps it, and says so", rf3.wait_for(lambda: "Snapshot kept (it was started with --scale 1)" in rf3.notes(), 40) and os.path.exists(rpath), rf3.notes())
     stop("rf3")
     # Not every page reopened: kept, and the user told.

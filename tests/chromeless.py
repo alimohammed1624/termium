@@ -298,8 +298,7 @@ try:
     check("...says so", u.wait_for(lambda: f"→ {NEXT}" in u.notes(), 40), u.notes())
     check("...and is still chromeless", wait_placed(u, FULL, 20) and not bars_shown(u), placed(u))
     check("...ctl agrees", ctl("chromeless", main=os.path.join(newer, "src/main.ts")) == {"chromeless": True})
-    tabs = ctl("tabs", main=os.path.join(newer, "src/main.ts"))
-    check("...both tabs came back", len(tabs) == 2, tabs)
+    check("...both tabs came back", len(ctl("tabs", main=os.path.join(newer, "src/main.ts"))) == 2)
     u.shot(os.path.join(OUT, "after-restart.png"))
     mouse_lines_up(u, "after the restart")
 
