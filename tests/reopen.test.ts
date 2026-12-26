@@ -26,6 +26,11 @@ describe("a closed page's history", () => {
     expect(at(0, [e(10, "about:blank#y")])).toEqual([[2, 3, 0, 5], 0]);
   });
 
+  test("on the way to a kept entry, that one is where the page is", () => {
+    const h = withKept({ currentIndex: 1, entries: [e(10, "about:blank#y"), e(11)] }, { back: [e(2)], forward: [e(11), e(5)] }, blank, e(0), e(3));
+    expect([ids(h.entries), h.entries[h.currentIndex]!.id]).toEqual([[10, 2, 3, 11, 5], 3]);
+  });
+
   test("moves along as the person goes through it", () => {
     const kept = { back: [e(2), e(3)], forward: [e(5)] };
     const back = stepKept(kept, 3, e(11))!;

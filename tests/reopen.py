@@ -25,6 +25,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if "nocontent" in self.path and NOCONTENT:
             self.send_response(204); self.end_headers(); return
         super().do_GET()
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store"); super().end_headers()  # (every load asks here)
     def log_message(self, *a):
         pass
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=os.path.join(ROOT, "tests", "fixtures")))
@@ -58,9 +60,13 @@ def tabs():
     return [(x["spaceName"], x["tab"], x["url"].split("?", 1)[-1]) for x in ts] if isinstance(ts, list) else ts
 
 def active():
+    """The active tab, with the address its page has loaded ("..." until it has)."""
     ts = ctl("tabs")
     a = [x for x in ts if x.get("active")] if isinstance(ts, list) else []
-    return (a[0]["spaceName"], a[0]["tab"], a[0]["url"].split("?", 1)[-1]) if a else ts
+    if not a: return ts
+    v = ctl("eval", "document.readyState === 'complete' ? location.href : ''")
+    v = v.get("value") if isinstance(v, dict) else None
+    return (a[0]["spaceName"], a[0]["tab"], v.split("?", 1)[-1] if v else "...")
 
 def go(url):
     t.key("ctrl+l"); time.sleep(0.2); t.type(url); t.key("enter")
@@ -166,6 +172,10 @@ try:
     t.key("alt+left"); wait(lambda: active()[2] == "f=2"); t.key("alt+left")
     check("...with its history", wait(lambda: active()[2] == "f=1"), active())
 
+    # (Two quick presses count as two.)
+    t.write("\x1b[1;3C\x1b[1;3C"); check("two quick Forwards go two on", wait(lambda: active()[2] == "f=cur"), active())
+    t.write("\x1b[1;3D\x1b[1;3D"); check("...and two quick Backs back", wait(lambda: active()[2] == "f=1"), active())
+
     # 5b. Following a link from there drops what was ahead, as in any browser; Back still works.
     ctl("eval", "location.href = '?person'; 1")
     check("a link followed", wait(lambda: active()[2] == "person"), active())
@@ -227,6 +237,7 @@ try:
     # 6d. Undo on an older toast, then the newer: both back in their order.
     for r in ("o=a", "o=b", "o=c"):
         new_tab(f"{BASE}?{r}")
+    t.mouse(5, 5, action="move"); t.wait_for(lambda: "Undo" not in t.text(), 12)  # (those above)
     order = tabs()
     num = {x[2]: x[1] for x in order}
     t.key("ctrl+b"); t.key(str(num["o=a"])); wait(lambda: active()[2] == "o=a")

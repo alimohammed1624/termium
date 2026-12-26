@@ -72,8 +72,10 @@ export interface Page {
   sizeRecheck?: ReturnType<typeof setTimeout>;
   /** Reopened: what it had behind and ahead of it, loaded only when gone to (see pageHistory). */
   kept?: KeptHistory;
-  /** What `kept` is once the page is on the entry it's being taken to. */
-  keptNext?: { kept: KeptHistory; url: string; at: number };
+  /** The kept entry it's being taken to, and what `kept` is once it's there; `loading`: that has begun, `moved`: it's on another address since (a redirect). */
+  keptNext?: { entry: HistoryEntry; kept: KeptHistory; loading?: boolean; moved?: boolean };
+  /** Steps through `kept`, one at a time (see inTurn). */
+  keptSteps?: Promise<unknown>;
   /** The fresh page now in its place, once it crashed or hung (see recover). */
   replacedBy?: Page;
   /** That fresh page while it's on its way (its `placement.url` is where it will go). */
@@ -631,7 +633,7 @@ export class App {
       const page = this.ownerOf(sid);
       if (page) page.docGen = (page.docGen ?? 0) + 1;
       if (!page || p.frame?.id !== page.targetId) return;
-      if (page.kept) void this.settleKept(page, p.frame.url);
+      if (page.kept) this.keptMoved(page, p.frame.url + (p.frame.urlFragment ?? ""));
       // A new document in the page: what find found there is gone.
       if (this.prompt?.kind === "find" && this.prompt.page === page) {
         this.prompt = null;
@@ -648,8 +650,7 @@ export class App {
     cdp.on("Page.navigatedWithinDocument", (p, sid) => {
       const page = sid ? this.pages.get(sid) : undefined;
       if (page && p.frameId === page.targetId) void this.refreshInfo(page);
-      // (An entry gone to may differ from this one by its #fragment only.)
-      if (page?.kept && p.frameId === page.targetId) void this.settleKept(page, page.keptNext?.url === p.url ? p.url : undefined);
+      if (page?.kept && p.frameId === page.targetId) this.keptMoved(page, p.url);
     });
     cdp.on("Page.javascriptDialogOpening", (p, sid) => this.onDialog(sid, p));
     cdp.on("Page.javascriptDialogClosed", (_p, sid) => {
@@ -1377,6 +1378,9 @@ export class App {
     const page = sid ? this.pages.get(sid) : undefined;
     if (!page || frameId !== page.targetId) return;
     page.loading = loading;
+    const next = page.keptNext;
+    if (loading && next) next.loading = true;
+    else if (next?.loading) void this.inTurn(page, () => this.settleKept(page, next.moved ? next : null, next));
     if (loading) page.crashed = false;
     // Chromeless, a brief line over the top says the focused page is loading, then what it is.
     const say = this.chromeless && page === this.focused;
@@ -1503,9 +1507,11 @@ export class App {
 
   private async history(page: Page, delta: number): Promise<void> {
     try {
-      const h = await this.pageHistory(page);
-      const entry = h.entries[h.currentIndex + delta];
-      if (entry) await this.goHistory(page, entry.id);
+      await this.inTurn(page, async () => {
+        const h = await this.pageHistory(page);
+        const entry = h.entries[h.currentIndex + delta];
+        if (entry) await this.goHistory(page, entry.id);
+      });
     } catch (e) {
       this.opts.log(`history: ${e}`);
     }
@@ -1618,7 +1624,7 @@ export class App {
   private closedTab(tab: Tab): ClosedTab {
     const node = (n: Node<Page>): SavedNode =>
       n.kind === "leaf"
-        ? { url: n.item.url.includes(MARKER) || n.item.url === "about:blank" ? "" : n.item.url }
+        ? { url: n.item.keptNext?.entry.url ?? (isBlankUrl(n.item.url) ? "" : n.item.url) }
         : { dir: n.dir, ratio: n.ratio, a: node(n.a), b: node(n.b) };
     const pages = leaves(tab.root);
     const history = pages.map((p) =>
@@ -1715,19 +1721,36 @@ export class App {
    * addresses do (log out, buy). Each loads only once the person goes to it.
    */
   private async pageHistory(page: Page): Promise<NavHistory> {
-    const h: NavHistory = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
-    return page.kept ? withKept(h, page.kept, isBlankUrl, { id: 0, url: page.url, title: page.title }) : h;
+    if (!page.kept) return this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+    const h = await this.ownHistory(page);
+    // (On its way to an entry: from there, so quick presses each count, as in the browser's own list.)
+    const next = page.keptNext;
+    return withKept(h, next?.kept ?? page.kept, isBlankUrl, { id: 0, url: page.url, title: page.title }, next?.entry);
+  }
+
+  /** The browser's own list for a page. (Asked just as the page turns into another document, it may refuse for a moment.) */
+  private async ownHistory(page: Page): Promise<NavHistory> {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+      } catch (e) {
+        if (tries === 10 || !this.pages.has(page.sessionId)) throw e;
+        await Bun.sleep(30);
+      }
+    }
   }
 
   /** Goes to an entry of pageHistory. */
   private async goHistory(page: Page, id: number): Promise<void> {
     const own = async (): Promise<{ h: NavHistory; base: number }> => {
-      const h: NavHistory = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId);
+      const h = await this.ownHistory(page);
       return { h, base: h.entries.findIndex((e) => !isBlankUrl(e.url)) };
     };
     let { h, base } = await own();
     const at = h.entries[base];
-    const step = page.kept && at ? stepKept(page.kept, id, at) : null;
+    const next = page.keptNext;
+    const kept = next?.kept ?? page.kept;
+    const step = kept && at ? stepKept(kept, id, next?.entry ?? at) : null;
     if (!step || !at) {
       await this.cdp.send("Page.navigateToHistoryEntry", { entryId: id }, page.sessionId);
       return;
@@ -1741,23 +1764,41 @@ export class App {
       }
     }
     const { url } = step.entry;
-    page.keptNext = { kept: step.kept, url, at: Date.now() };
+    page.keptNext = step;
     const scheme = (u: string) => (URL.canParse(u) ? new URL(u).protocol.replace("https:", "http:") : "");
     // (A page may only send itself to its own kind of address; to another it's a navigation like any, after this entry.)
     if (page.crashed || scheme(url) !== scheme(at.url) || scheme(url) === "chrome:") this.go(page, url);
-    else await this.evalApart(page, `location.replace(${JSON.stringify(url)})`);
+    // (A hung page never answers.)
+    else await Promise.race([this.evalApart(page, `location.replace(${JSON.stringify(url)})`), Bun.sleep(1000)]);
   }
 
-  /** A reopened page is on another entry: what's kept of its history moves along, or its forward part goes (the page went on from there). */
-  private async settleKept(page: Page, url?: string): Promise<void> {
-    const next = url === undefined ? undefined : page.keptNext;
-    if (url !== undefined) page.keptNext = undefined;
-    const h: NavHistory | null = await this.cdp.send("Page.getNavigationHistory", {}, page.sessionId).catch(() => null);
+  /** A reopened page's history steps and what they lead to, strictly in order: each goes by what the one before left. */
+  private inTurn<T>(page: Page, step: () => Promise<T>): Promise<T> {
+    if (!page.kept) return step();
+    const turn = (page.keptSteps ?? Promise.resolve()).then(step);
+    page.keptSteps = turn.catch(() => {});
+    return turn;
+  }
+
+  /** A reopened page is on another address. */
+  private keptMoved(page: Page, url: string): void {
+    void this.inTurn(page, async () => {
+      const next = page.keptNext;
+      if (next && next.entry.url !== url) next.moved = true;
+      await this.settleKept(page, next?.entry.url === url ? next : null, next?.entry.url === url ? next : undefined);
+    });
+  }
+
+  /**
+   * What's kept of a reopened page's history moves along to `arrived`, or its
+   * forward part goes if the page went on from there. `done`: that step is over.
+   */
+  private async settleKept(page: Page, arrived: Page["keptNext"] | null, done?: Page["keptNext"]): Promise<void> {
+    if (done && page.keptNext === done) page.keptNext = undefined;
+    if (arrived) page.kept = arrived.kept;
+    const h = await this.ownHistory(page).catch(() => null);
     if (!h || !page.kept) return;
-    const base = h.entries.findIndex((e) => !isBlankUrl(e.url));
-    if (h.currentIndex > base) page.kept = { ...page.kept, forward: [] };
-    // (Elsewhere than asked: a redirect, unless that was a while ago.)
-    else if (h.currentIndex === base && next && (next.url === url || Date.now() - next.at < 10_000)) page.kept = next.kept;
+    if (h.currentIndex > h.entries.findIndex((e) => !isBlankUrl(e.url))) page.kept = { ...page.kept, forward: [] };
   }
 
   /**
@@ -6106,7 +6147,7 @@ export class App {
         const now = await this.pageHistory(page);
         const i = now.entries.findIndex((e: HistoryEntry) => e.id === entryId && e.url === url);
         if (i < 0) return this.showToast("That page is no longer in this tab's history");
-        if (i !== now.currentIndex) await this.goHistory(page, entryId);
+        if (i !== now.currentIndex) await this.inTurn(page, () => this.goHistory(page, entryId));
       } catch (e) {
         this.opts.log(`history: ${e}`);
       }

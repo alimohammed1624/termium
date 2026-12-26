@@ -49,15 +49,16 @@ export function keepAround(h: NavHistory, blank: (url: string) => boolean): Kept
 /**
  * A reopened page's history as the person sees it: what's kept goes either
  * side of the first real entry of its own. Before there is one, `loading`
- * (where the page is going) stands for it.
+ * (where the page is going) stands for it; `next` does while the page is on
+ * its way to a kept entry, which takes that place.
  */
-export function withKept(h: NavHistory, kept: KeptHistory, blank: (url: string) => boolean, loading: HistoryEntry): NavHistory {
+export function withKept(h: NavHistory, kept: KeptHistory, blank: (url: string) => boolean, loading: HistoryEntry, next?: HistoryEntry): NavHistory {
   const base = h.entries.findIndex((e) => !blank(e.url));
   const { back, forward } = kept;
   if (base < 0) return { entries: [...back, loading, ...forward], currentIndex: back.length };
   const past = h.currentIndex < base ? 0 : back.length + (h.currentIndex > base ? forward.length : 0);
   return {
-    entries: [...h.entries.slice(0, base), ...back, h.entries[base]!, ...forward, ...h.entries.slice(base + 1)],
+    entries: [...h.entries.slice(0, base), ...back, next ?? h.entries[base]!, ...forward, ...h.entries.slice(base + 1)],
     currentIndex: h.currentIndex + past,
   };
 }
