@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CtlError, parseKey } from "../src/agent";
+import { resolve } from "node:path";
 import { parseCtl } from "../src/ctl";
 
 describe("parseKey", () => {
@@ -72,5 +73,11 @@ describe("parseCtl", () => {
     expect(parseCtl(["mute", "3"]).req).toMatchObject({ cmd: "mute", tab: 3 });
     expect(parseCtl(["unmute", "--tab", "2"]).req).toMatchObject({ cmd: "unmute", tab: 2 });
     expect(parseCtl(["mute"]).req).toMatchObject({ cmd: "mute", tab: undefined });
+  });
+
+  test("show: a file made absolute, a name, where the pane goes", () => {
+    expect(parseCtl(["show", "plan.html"]).req).toMatchObject({ cmd: "show", path: resolve("plan.html"), newTab: false, down: false });
+    expect(parseCtl(["show", "/tmp/r.html", "--name", "report", "--down"]).req).toMatchObject({ path: "/tmp/r.html", name: "report", down: true });
+    expect(parseCtl(["show", "--new-tab", "/tmp/r.html"]).req).toMatchObject({ path: "/tmp/r.html", newTab: true });
   });
 });

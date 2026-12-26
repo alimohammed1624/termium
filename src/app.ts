@@ -5,6 +5,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, renameSync, r
 import { homedir } from "node:os";
 import { randomInt } from "node:crypto";
 import { basename, dirname, extname, join, resolve as resolvePath } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { CDP } from "./cdp";
 import type { InputEvent, KeyEvent, MouseEvent, Mods } from "./input";
 import {
@@ -208,7 +209,7 @@ interface Space {
 
 type Placement =
   | { kind: "tab"; space: Space; index: number; editUrl: boolean; url?: string; background?: boolean; agent?: boolean }
-  | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string }
+  | { kind: "split"; tab: Tab; next: Page; dir: Dir; before?: boolean; editUrl: boolean; url?: string; keepFocus?: boolean }
   | { kind: "replace"; old: Page; url?: string };
 
 type Prompt =
@@ -729,11 +730,18 @@ export class App {
       this.queueChrome();
     });
     cdp.on("Browser.downloadWillBegin", (p) => {
+      // A file `ctl show` opened that the browser won't show: not copied into the person's downloads.
+      if (this.agentShows && filePath(p.url) === this.agentShows.path) {
+        this.agentShows.declined();
+        cdp.send("Browser.cancelDownload", { guid: p.guid }).catch(() => {});
+        return;
+      }
       this.downloads.set(p.guid, p.suggestedFilename || "download");
       this.showToast(`Downloading ${p.suggestedFilename}…`);
     });
     cdp.on("Browser.downloadProgress", (p) => {
-      if (p.state === "completed") this.finishDownload(p.guid);
+      if (p.state !== "inProgress" && !this.downloads.has(p.guid)) rmSync(join(this.opts.downloadStaging, p.guid), { force: true });
+      else if (p.state === "completed") this.finishDownload(p.guid);
       else if (p.state === "canceled") {
         this.downloads.delete(p.guid);
         rmSync(join(this.opts.downloadStaging, p.guid), { force: true });
@@ -1265,7 +1273,7 @@ export class App {
       const tab = placement.tab;
       if (this.locateTab(tab)) {
         tab.root = splitLeaf(tab.root, placement.next, page, placement.dir, placement.before);
-        tab.focused = page;
+        if (!placement.keepFocus) tab.focused = page;
         tab.zoomed = false;
       } else {
         const space = this.space!;
@@ -1487,7 +1495,7 @@ export class App {
   }
 
   /** Title and URL; targetInfoChanged alone can lag behind the page. */
-  private async refreshInfo(page: Page): Promise<void> {
+  async refreshInfo(page: Page): Promise<void> {
     try {
       page.infoAt = Date.now();
       const { targetInfo } = await this.cdp.send("Target.getTargetInfo", { targetId: page.targetId });
@@ -1558,6 +1566,9 @@ export class App {
     this.queueChrome();
   }
 
+  /** The file `ctl show` is opening, and what to do should the browser download it instead. */
+  agentShows: { path: string; declined: () => void } | null = null;
+
   /** Moves a finished download into the download dir under a name that is free. */
   private finishDownload(guid: string): void {
     const suggested = this.downloads.get(guid) ?? "download";
@@ -1619,12 +1630,22 @@ export class App {
     if (page.dialog) return;
     const seq = ++page.navSeq;
     page.navStarted = Date.now();
-    this.cdp
-      .send("Page.reload", { ignoreCache }, page.sessionId)
-      .then(() => {
-        if (page.navSeq === seq) page.navStarted = 0;
-      })
-      .catch(() => {});
+    // Refused while another reload is swapping the document ("Not attached to an active page"):
+    // asked again, as that one may have read the file or page before it last changed.
+    const send = (tries: number): void => {
+      this.cdp
+        .send("Page.reload", { ignoreCache }, page.sessionId)
+        .then(() => {
+          if (page.navSeq === seq) page.navStarted = 0;
+        })
+        .catch(async () => {
+          await Bun.sleep(150);
+          if (page.navSeq !== seq) return;
+          if (tries > 1 && this.pages.has(page.sessionId) && !page.crashed && !page.dialog) send(tries - 1);
+          else page.navStarted = 0;
+        });
+    };
+    send(8);
     this.watchHang(page, seq, page.url);
   }
 
@@ -6794,6 +6815,42 @@ export class App {
   }
 
   /**
+   * Splits the tab on screen, opening `url` beside its focused pane (or
+   * beside `near`, if that's in the same tab); the focus (and the person's
+   * keys) stay where they are.
+   */
+  agentSplit(url: string, dir: Dir, near?: Page): Promise<Page | null> {
+    const tab = this.tab;
+    const next = near && tab && leaves(tab.root).includes(near) ? near : this.focused;
+    if (!tab || !next) return Promise.resolve(null);
+    return this.placePage({ kind: "split", tab, next, dir, editUrl: false, url, keepFocus: true });
+  }
+
+  /** The tab on screen, if one of its panes is zoomed. */
+  agentZoomed(): Tab | null {
+    return this.tab?.zoomed ? this.tab : null;
+  }
+
+  /** Zooms a tab's focused pane again (what unzoomed it came to nothing). */
+  agentRezoom(tab: Tab): void {
+    if (!this.locateTab(tab) || leaves(tab.root).length < 2) return;
+    tab.zoomed = true;
+    this.relayoutAndRedraw();
+  }
+
+  /** How many rows a page's pane has on screen (its header too); undefined if it isn't there. */
+  agentPaneRows(page: Page): number | undefined {
+    return this.geom.get(page)?.rect.rows;
+  }
+
+  /** Reloads a page as F5 does, resolving to the page that loads it (see agentNavigate). */
+  agentReload(page: Page): Promise<Page | null> {
+    if (this.wedged(page)) return this.recover(page, page.url);
+    this.reload(page);
+    return Promise.resolve(page);
+  }
+
+  /**
    * Navigates a page, resolving to the page that loads it: a crashed one is
    * replaced (null: that failed), as from the address bar. One found hung
    * only later is replaced then (see currentPage).
@@ -7021,6 +7078,15 @@ export function historyRows(entries: HistoryEntry[], current: number, dir: -1 | 
     rows.push({ id: e.id, url: e.url, title, host: blank(e.url) ? "" : hostOf(e.url) });
   }
   return rows;
+}
+
+/** The path of a file:// address, else "". */
+function filePath(url: string): string {
+  try {
+    return fileURLToPath(url);
+  } catch {
+    return "";
+  }
 }
 
 /** One page whatever part of it is shown: its address without the #fragment (kept if it looks like a route: "#/inbox", "#inbox/1", "#!inbox"). */
